@@ -25,53 +25,33 @@
 
 ## 🎬 Gameplay Showcase (Native 60fps Stereo Audio)
 
-> Every clip is captured directly from the real Sega Mega Drive engine at **native 60fps with original stereo audio**, zero cuts, and zero speedup. Pixel-art HUD badges (`V5.0` / `V6.4`) appear above every AI-controlled fighter's health bar. Click any preview card below to watch/download the `<10 MB` 60fps stereo MP4.
+> Every clip is captured directly from the real Sega Mega Drive engine at **native 60fps with original stereo audio**, zero cuts, and zero speedup. Pixel-art HUD badges (`V5.0` / `V6.4`) appear above every AI-controlled fighter's health bar. **Hit play right here in your browser (unmute for authentic MD stereo audio)!**
 
 ### 1. 1v3 vs Three Max-Difficulty Super CPUs (`V5.0` Standalone Attention CrowdNet)
 
-<table>
-<tr>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v3_genkai_V50_60fps.mp4">
-<img src="docs/images/thumb_1v3_genkai.png" alt="Genkai V5.0 1v3 Showcase" width="100%"/>
-</a>
-<br/>
-<b>▶ Match 1: Genkai (<code>V5.0</code>) 1v3 Sweep (45.9s · 7.99 MB)</b><br/>
-<sub>vs Yusuke + Elder Toguro + Genkai · <b>3/3 KOs (92 HP left)</b> · 4 Supers · 8 AOE cleaves · 167 active spirit charge</sub>
-</td>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v3_kurama_V50_60fps.mp4">
-<img src="docs/images/thumb_1v3_kurama.png" alt="Kurama V5.0 1v3 Showcase" width="100%"/>
-</a>
-<br/>
-<b>▶ Match 2: Kurama (<code>V5.0</code>) 1v3 Lane Control (56.0s · 8.43 MB)</b><br/>
-<sub>vs Hiei + Younger Toguro + Kuwabara · <b>3/3 KOs (68 HP left)</b> · 4 Supers · 2x 45+ dmg combos · 8 AOE cleaves</sub>
-</td>
-</tr>
-</table>
+**▶ Match 1: Genkai (`V5.0`) 1v3 Sweep (45.9s)** — vs Yusuke + Elder Toguro + Genkai · **3/3 KOs (92 HP left)** · 4 Supers · 8 AOE cleaves · 167 active spirit charge
+
+https://github.com/user-attachments/assets/9d81902d-f67c-48ca-b12d-3d0b54f30727
+
+<details>
+<summary><b>▶ Expand Match 2: Kurama (<code>V5.0</code>) 1v3 Lane Control (56.0s · 3/3 KOs, 68 HP left · 4 Supers · 8 AOE cleaves)</b></summary>
+
+https://github.com/user-attachments/assets/5f44f0cd-7f59-4b88-af58-480e153617d1
+
+</details>
 
 ### 2. 1v1 Cross-Style Showdown (`V6.4` 4-Style Mastery League)
 
-<table>
-<tr>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v1_yusuke_vs_toguro_V64_60fps.mp4">
-<img src="docs/images/thumb_1v1_yusuke.png" alt="Yusuke vs Toguro V6.4 Showcase" width="100%"/>
-</a>
-<br/>
-<b>▶ Match 1: Yusuke (Rushdown) vs Younger Toguro (Counter) (34.1s · 7.73 MB)</b><br/>
-<sub><b>0-HP clutch KO!</b> <b>5 Supers landed (166 dmg)</b> · 64-dmg peak combo</sub>
-</td>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v1_chu_vs_kuwabara_V64_60fps.mp4">
-<img src="docs/images/thumb_1v1_chu.png" alt="Chu vs Kuwabara V6.4 Showcase" width="100%"/>
-</a>
-<br/>
-<b>▶ Match 2: Chu (Zoning) vs Kuwabara (Counter) (36.2s · 7.43 MB)</b><br/>
-<sub><b>1-HP miracle comeback KO!</b> 2 Supers landed (66 dmg) · 55-dmg peak combo</sub>
-</td>
-</tr>
-</table>
+**▶ Match 1: Yusuke (Rushdown) vs Younger Toguro (Counter) (34.1s)** — **0-HP clutch KO!** **5 Supers landed (166 dmg)** · 64-dmg peak combo
+
+https://github.com/user-attachments/assets/89a8f574-3963-4d78-ba7b-18bf5d1386dc
+
+<details>
+<summary><b>▶ Expand Match 2: Chu (Zoning) vs Kuwabara (Counter) (36.2s · 1-HP miracle comeback KO · 2 Supers landed)</b></summary>
+
+https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
+
+</details>
 
 ---
 

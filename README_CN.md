@@ -25,53 +25,33 @@
 
 ## 🎬 精彩实战视频演示（60fps 原版音效）
 
-> 所有演示录像均为 **原生 60fps + 世嘉 MD 原版立体声** 实机直出，画面血条上方实时显示对应 AI 的像素版本徽章（`V5.0` / `V6.4`），无剪辑拼接、无加速。点击下方预览图即可播放或下载对应的 `<10 MB` 60fps 原声 MP4。
+> 所有演示录像均为 **原生 60fps + 世嘉 MD 原版立体声** 实机直出，画面血条上方实时显示对应 AI 的像素版本徽章（`V5.0` / `V6.4`），无剪辑拼接、无加速。**直接点击下方播放器即可在线观看（记得开声音）！**
 
 ### 1. 一打三最高难度电脑名局（`V5.0` 独立多人战神）
 
-<table>
-<tr>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v3_genkai_V50_60fps.mp4">
-<img src="docs/images/thumb_1v3_genkai.png" alt="幻海 V5.0 1v3 灵光清场" width="100%"/>
-</a>
-<br/>
-<b>▶ 名局 1：幻海 (`V5.0`) 1v3 灵光清场（45.9s · 7.99 MB）</b><br/>
-<sub>对阵 幽助+户愚吕兄+幻海 · <b>3/3 全歼（余血 92）</b> · 4 发超必杀 · 8 次 AOE 清场 · 主动回气 167 点</sub>
-</td>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v3_kurama_V50_60fps.mp4">
-<img src="docs/images/thumb_1v3_kurama.png" alt="藏马 V5.0 1v3 换线控场" width="100%"/>
-</a>
-<br/>
-<b>▶ 名局 2：藏马 (`V5.0`) 1v3 换线控场（56.0s · 8.43 MB）</b><br/>
-<sub>对阵 飞影+户愚吕弟+桑原 · <b>3/3 全歼（余血 68）</b> · 4 发超必杀 · 2 套 45+ 重连 · 8 次 AOE 清场</sub>
-</td>
-</tr>
-</table>
+**▶ 名局 1：幻海 (`V5.0`) 1v3 灵光清场（45.9s）** — 对阵 幽助 + 户愚吕兄 + 幻海 · **3/3 全歼（余血 92）** · 4 发超必杀 · 8 次 AOE 清场 · 主动安全回气 167 点
+
+https://github.com/user-attachments/assets/9d81902d-f67c-48ca-b12d-3d0b54f30727
+
+<details>
+<summary><b>▶ 展开播放 名局 2：藏马 (<code>V5.0</code>) 1v3 换线控场（56.0s · 3/3 全歼余血 68 · 4 发超必杀 · 8 次 AOE 清场）</b></summary>
+
+https://github.com/user-attachments/assets/5f44f0cd-7f59-4b88-af58-480e153617d1
+
+</details>
 
 ### 2. 1v1 顶级灵活派跨流派对攻（`V6.4` 四流派大师）
 
-<table>
-<tr>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v1_yusuke_vs_toguro_V64_60fps.mp4">
-<img src="docs/images/thumb_1v1_yusuke.png" alt="幽助 vs 户愚吕弟 V6.4" width="100%"/>
-</a>
-<br/>
-<b>▶ 名局 1：幽助（猛攻）vs 户愚吕弟（防反）（34.1s · 7.73 MB）</b><br/>
-<sub><b>0 血极限绝杀 KO！</b> 超必杀命中 <b>5 次（伤 166）</b> · 最高单套连招 64 伤</sub>
-</td>
-<td width="50%" align="center">
-<a href="https://github.com/hellojiaru/yyh-ai/releases/download/media-v1/1v1_chu_vs_kuwabara_V64_60fps.mp4">
-<img src="docs/images/thumb_1v1_chu.png" alt="酎 vs 桑原 V6.4" width="100%"/>
-</a>
-<br/>
-<b>▶ 名局 2：酎（控场）vs 桑原（防反）（36.2s · 7.43 MB）</b><br/>
-<sub><b>桑原 1 滴血惊天翻盘 KO！</b> 超必杀命中 2 次（伤 66） · 最高单套连招 55 伤</sub>
-</td>
-</tr>
-</table>
+**▶ 名局 1：幽助（猛攻）vs 户愚吕弟（防反）（34.1s）** — **0 血极限绝杀 KO！** 超必杀命中 **5 次（伤 166）** · 最高单套连招 64 伤
+
+https://github.com/user-attachments/assets/89a8f574-3963-4d78-ba7b-18bf5d1386dc
+
+<details>
+<summary><b>▶ 展开播放 名局 2：酎（控场）vs 桑原（防反）（36.2s · 桑原 1 滴血惊天翻盘 KO · 超必杀命中 2 次）</b></summary>
+
+https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
+
+</details>
 
 ---
 
