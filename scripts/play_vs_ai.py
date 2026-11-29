@@ -258,11 +258,16 @@ REPLAYS_DIR = ROOT / "replays"
 STARRED_REPLAYS_DIR = REPLAYS_DIR / "starred"
 MAX_AUTO_REPLAYS = 200
 
-# 100% byte-verified & BizHawk-verified ROM signatures (zero engine drift)
+# 100% byte-verified & BizHawk-verified ROM signatures (zero combat engine drift)
 VERIFIED_ROMS: dict[str, tuple[str, str]] = {
     "71CEAC6F": ("green", "日版原版（100% 原生适配 · 名人堂认证）"),
+    "FE3FB8EE": ("green", "巴西官方版《Sunset Fighters》（100% 战斗引擎原生适配）"),
     "3AFFA6CC": ("green", "模拟天下简体中文版（100% 原生适配）"),
 }
+# Verified ROMs sharing identical cold-boot VBlank timing / PRNG seed for zero-desync cross-ROM replay
+REPLAY_COMPAT_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"71CEAC6F", "3AFFA6CC"}),
+)
 
 # Keyboard & gamepad binding definitions (BizHawk GPGX Genesis Controller token names)
 KB_ACTIONS: tuple[tuple[str, str, str], ...] = (
@@ -373,21 +378,68 @@ PAD_TOKEN_LABELS: dict[str, str] = {
 }
 
 
-def format_pad_tokens(tokens: list[str]) -> str:
-    """Human-readable Chinese label for a list of BizHawk gamepad tokens."""
+PAD_TOKEN_LABELS_EN: dict[str, str] = {
+    "X1 DpadUp": "D-Pad ↑",
+    "X1 DpadDown": "D-Pad ↓",
+    "X1 DpadLeft": "D-Pad ←",
+    "X1 DpadRight": "D-Pad →",
+    "X1 LStickUp": "L-Stick ↑",
+    "X1 LStickDown": "L-Stick ↓",
+    "X1 LStickLeft": "L-Stick ←",
+    "X1 LStickRight": "L-Stick →",
+    "X1 RStickUp": "R-Stick ↑",
+    "X1 RStickDown": "R-Stick ↓",
+    "X1 RStickLeft": "R-Stick ←",
+    "X1 RStickRight": "R-Stick →",
+    "X1 A": "A / Cross",
+    "X1 B": "B / Circle",
+    "X1 X": "X / Square",
+    "X1 Y": "Y / Triangle",
+    "X1 LeftShoulder": "LB / L1",
+    "X1 RightShoulder": "RB / R1",
+    "X1 LeftTrigger": "LT / L2",
+    "X1 RightTrigger": "RT / R2",
+    "X1 Start": "Start",
+    "X1 Back": "Back / Select",
+    "X1 LeftThumb": "L3 (L-Stick Press)",
+    "X1 RightThumb": "R3 (R-Stick Press)",
+    "J1 POV1U": "D-Pad ↑",
+    "J1 POV1D": "D-Pad ↓",
+    "J1 POV1L": "D-Pad ←",
+    "J1 POV1R": "D-Pad →",
+}
+
+KB_ACTION_LABELS_EN: dict[str, str] = {
+    "Up": "Up (Jump)",
+    "Down": "Down (Crouch)",
+    "Left": "Move Left",
+    "Right": "Move Right",
+    "A": "Light / Special (A)",
+    "B": "Heavy / Charge (B)",
+    "C": "Guard (C)",
+    "X": "Backdash (X)",
+    "Y": "Lane Swap (Y)",
+    "Z": "Forward Dash (Z)",
+    "Start": "Pause / Confirm",
+    "Mode": "Mode Button",
+}
+
+
+def format_pad_tokens(tokens: list[str], lang: str = "zh") -> str:
+    """Human-readable label for a list of BizHawk gamepad tokens."""
     if not tokens:
-        return "未绑定"
-    # Prefer X1 label first (or first token if user bound a J1 DirectInput button)
+        return "Unbound" if lang == "en" else "未绑定"
+    lbl_map = PAD_TOKEN_LABELS_EN if lang == "en" else PAD_TOKEN_LABELS
     x_toks = [t for t in tokens if t.startswith("X1 ")]
     j_toks = [t for t in tokens if t.startswith("J1 ")]
     if x_toks:
         names: list[str] = []
         for t in x_toks[:2]:
-            names.append(PAD_TOKEN_LABELS.get(t, t.replace("X1 ", "")))
+            names.append(lbl_map.get(t, t.replace("X1 ", "")))
         return " / ".join(dict.fromkeys(names))
     if j_toks:
         t = j_toks[0]
-        return PAD_TOKEN_LABELS.get(t, t.replace("J1 ", "USB "))
+        return lbl_map.get(t, t.replace("J1 ", "USB "))
     return tokens[0]
 
 
@@ -410,7 +462,7 @@ class WindowsGamepadPoller:
             except OSError:
                 pass
 
-    def poll(self) -> tuple[bool, str, list[str]]:
+    def poll(self, lang: str = "zh") -> tuple[bool, str, list[str]]:
         """Return (connected, device_desc, currently_pressed_bizhawk_tokens)."""
         if sys.platform != "win32":
             return False, "", []
@@ -477,7 +529,8 @@ class WindowsGamepadPoller:
                         pressed.append("X1 RStickLeft")
                     elif gp.sThumbRX > 18000:
                         pressed.append("X1 RStickRight")
-                    return True, f"Xbox / XInput 手柄 (端口 {idx + 1})", pressed
+                    desc = f"Xbox / XInput Controller (Port {idx + 1})" if lang == "en" else f"Xbox / XInput 手柄 (端口 {idx + 1})"
+                    return True, desc, pressed
 
         # 2. Fallback: DirectInput / Legacy USB Joystick via winmm.joyGetPosEx
         if self._winmm is not None:
@@ -517,7 +570,8 @@ class WindowsGamepadPoller:
                             pressed.append("J1 POV1D")
                         elif 24750 <= pov <= 29250:
                             pressed.append("J1 POV1L")
-                    return True, f"通用 USB 手柄 / 摇杆 (端口 {jid + 1})", pressed
+                    desc = f"Generic USB Gamepad / Stick (Port {jid + 1})" if lang == "en" else f"通用 USB 手柄 / 摇杆 (端口 {jid + 1})"
+                    return True, desc, pressed
 
         return False, "", []
 
@@ -685,33 +739,33 @@ def deinterleave_smd(raw: bytes) -> bytes:
     return bytes(out)
 
 
-def inspect_rom_bytes(raw: bytes) -> tuple[bytes, str, str, str, bool]:
+def inspect_rom_bytes(raw: bytes, lang: str = "zh") -> tuple[bytes, str, str, str, bool]:
     """Validate & normalize Mega Drive ROM bytes -> (linear_bytes, crc32, tier, label, was_smd)."""
     if len(raw) < 512 * 1024 or len(raw) > 16 * 1024 * 1024:
-        raise ValueError(f"文件大小异常（{len(raw):,} 字节），不是有效的世嘉 MD ROM 文件。")
+        raise ValueError(tr(lang, "rom_err_size", n=f"{len(raw):,}"))
     is_smd = (len(raw) % 16384 == 512) and (b"SEGA" not in raw[0x100:0x120])
     data = deinterleave_smd(raw) if is_smd else raw
     crc32 = f"{zlib.crc32(data) & 0xFFFFFFFF:08X}"
     if crc32 in VERIFIED_ROMS:
-        tier, label = VERIFIED_ROMS[crc32]
-        return data, crc32, tier, label, is_smd
+        tier, _default_label = VERIFIED_ROMS[crc32]
+        return data, crc32, tier, get_rom_label({"crc32": crc32}, lang), is_smd
     header = data[0x100:0x140]
     if (b"SEGA" not in header) and (b"YUYU" not in data[0x100:0x1A0].upper()):
-        raise ValueError("未检测到世嘉 Mega Drive 文件头，请确认选择了《幽游白书：魔强统一战》ROM 文件。")
+        raise ValueError(tr(lang, "rom_err_header"))
     return (
         data,
         crc32,
         "yellow",
-        f"其它版本/改版 ROM（CRC32: {crc32} · 兼容放行，建议优先使用日版原版或模拟天下简体中文版）",
+        get_rom_label({"crc32": crc32}, lang),
         is_smd,
     )
 
 
-def import_rom_file(src_path: Path, *, persist_copy: bool = True) -> dict[str, Any]:
+def import_rom_file(src_path: Path, *, persist_copy: bool = True, lang: str = "zh") -> dict[str, Any]:
     """Read, optionally unzip/de-interleave, validate, and remember a Mega Drive ROM."""
     src = Path(src_path)
     if not src.exists() or not src.is_file():
-        raise FileNotFoundError(f"找不到 ROM 文件：{src}")
+        raise FileNotFoundError(tr(lang, "rom_err_notfound", path=src))
     display_name = src.name
     extracted_from_zip = False
     if src.suffix.lower() == ".zip":
@@ -722,7 +776,7 @@ def import_rom_file(src_path: Path, *, persist_copy: bool = True) -> dict[str, A
                 and Path(info.filename).suffix.lower() in (".md", ".bin", ".gen", ".smd", ".rom", "")
             ]
             if not candidates:
-                raise ValueError("压缩包内未找到有效的 MD ROM 文件（.md / .bin / .gen / .smd）。")
+                raise ValueError(tr(lang, "rom_err_zip"))
             candidates.sort(key=lambda x: x.file_size, reverse=True)
             chosen = candidates[0]
             raw = zf.read(chosen)
@@ -731,7 +785,7 @@ def import_rom_file(src_path: Path, *, persist_copy: bool = True) -> dict[str, A
     else:
         raw = src.read_bytes()
 
-    data, crc32, tier, label, was_smd = inspect_rom_bytes(raw)
+    data, crc32, tier, label, was_smd = inspect_rom_bytes(raw, lang=lang)
     ROMS_DIR.mkdir(parents=True, exist_ok=True)
     # Persist normalized ROM under roms/ so future launches never depend on original temp/download path
     in_roms_dir = False
@@ -872,7 +926,7 @@ def check_windows_runtime_deps() -> list[str]:
     return missing
 
 
-def install_vc_redist_x64() -> tuple[bool, str]:
+def install_vc_redist_x64(lang: str = "zh") -> tuple[bool, str]:
     """Download official Microsoft VC++ x64 Redistributable from aka.ms, verify signature, and install."""
     url = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
     dst = Path(tempfile.gettempdir()) / "yyh_vc_redist.x64.exe"
@@ -894,8 +948,8 @@ def install_vc_redist_x64() -> tuple[bool, str]:
             timeout=240,
         )
         if res.returncode == 0:
-            return True, "微软 VC++ x64 运行库安装完成！"
-        return False, (res.stderr or res.stdout or "安装被取消或失败").strip()[:300]
+            return True, tr(lang, "dep_vc_installed_msg")
+        return False, (res.stderr or res.stdout or tr(lang, "dep_vc_canceled_msg")).strip()[:300]
     except Exception as exc:
         return False, str(exc)
 
@@ -943,6 +997,17 @@ STAGE_INFO: tuple[tuple[int, str], ...] = (
     (12, "异次元废墟"),
     (14, "月下荒野"),
 )
+STAGE_INFO_EN: tuple[tuple[int, str], ...] = (
+    (-1, "Random Stage"),
+    (0, "Dark Tournament Arena"),
+    (2, "Maze Castle"),
+    (4, "Subspace (Itsuki)"),
+    (6, "Demon World Plateau"),
+    (8, "Sensui's Cave"),
+    (10, "Dark Forest"),
+    (12, "Dimensional Ruins"),
+    (14, "Moonlit Wilderness"),
+)
 VALID_STAGE_IDS = {sid for sid, _ in STAGE_INFO if sid >= 0}
 
 
@@ -953,7 +1018,523 @@ STYLE_INFO: tuple[tuple[int, str, str], ...] = (
     (2, "诡道突袭（高频变招、出其不意）", "TRCK"),
     (3, "铁壁防反（稳健防守、高伤反击）", "CNTR"),
 )
+STYLE_INFO_EN: tuple[tuple[int, str, str], ...] = (
+    (-1, "Random Style (Auto-rotate every match)", "RAND"),
+    (0, "Rushdown (Relentless close-range pressure)", "RUSH"),
+    (1, "Zoning (Heavy specials & lane control)", "ZONE"),
+    (2, "Trickster (Unpredictable mix-ups)", "TRCK"),
+    (3, "Counter (Tight guard & heavy punishes)", "CNTR"),
+)
 STYLE_SHORT: dict[int, str] = {sid: short for sid, _, short in STYLE_INFO if sid >= 0}
+
+
+# ---- Extensible Internationalization (ZH / EN; ready for PT-BR / ES) --------
+def detect_default_lang() -> str:
+    """Auto-detect OS UI language: Chinese Windows -> 'zh', all other locales -> 'en'."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            lang_id = int(ctypes.windll.kernel32.GetUserDefaultUILanguage())
+            if (lang_id & 0x3FF) == 0x04:  # LANG_CHINESE (zh-CN / zh-TW / zh-HK / zh-SG)
+                return "zh"
+            return "en"
+        except Exception:
+            pass
+    try:
+        import locale
+        loc = (locale.getlocale()[0] or "").lower()
+        return "zh" if loc.startswith("zh") else "en"
+    except Exception:
+        return "en"
+
+
+I18N: dict[str, dict[str, str]] = {
+    "zh": {
+        "win_title": "幽游白书 · 魔强统一战 — AI 实战启动器",
+        "hdr_title": "幽游白书 · 魔强统一战 — AI 实时实战",
+        "hdr_sub": "经典 MD 四人格斗  ·  纯 CPU 60fps 原声对战",
+        "btn_pick_rom": "选择 / 更换 ROM",
+        "rom_missing": "未加载游戏 ROM — 请点击右侧【选择 / 更换 ROM】导入（支持 .md / .bin / .gen / .smd / .zip，只需导入一次）",
+        "rom_loaded": "已加载 ROM：{label}  [{fname}]",
+        "rom_71CEAC6F": "日版原版（100% 原生适配 · 名人堂认证）",
+        "rom_FE3FB8EE": "巴西官方版《Sunset Fighters》（100% 战斗引擎原生适配）",
+        "rom_3AFFA6CC": "模拟天下简体中文版（100% 原生适配）",
+        "rom_other": "其它版本/改版 ROM（CRC32: {crc} · 兼容放行）",
+        "btn_start": "▶ 启动实战",
+        "btn_stop": "■ 结束当前对局",
+        "btn_replays": "对局回放库",
+        "bar_hotkeys": "F5 秒重开  |  F9 随机换对手与场地  |  F10 显隐底部条  |  F11 暂停/接管 AI",
+        "card1_title": "1. 选择实战模式",
+        "mode_1v1_title": "1v1 人机单挑（你 1P vs AI 2P）",
+        "mode_1v1_desc": "你操控 1P，AI 自动接管 2P 与你单挑对决！支持键盘与手柄即插即用。",
+        "mode_2v2_title": "2v2 组队开黑（你 + AI 队友 vs 双最高难度电脑）",
+        "mode_2v2_desc": "你操控 1P，AI 自动接管 2P 作为你的队友并肩作战，挑战双最高难度电脑。",
+        "mode_1v3_title": "1v3 观战 / 随时接管（AI 独战 3 最高难度电脑）",
+        "mode_1v3_desc": "AI 自动接管 1P 一打三最高难度电脑，随时按 F11 可接管 1P 亲自下场或呼叫救场。",
+        "mode_ai_vs_ai_title": "1v1 AI 巅峰表演赛（AI 1P vs AI 2P）",
+        "mode_ai_vs_ai_desc": "AI 自动同时接管 1P 与 2P 展开 60fps 实战内战，随时按 F11 可接管 1P 亲自上阵。",
+        "chk_1v3_human": "1v3 开局直接由我操控 1P（按 F11 可随时呼叫 AI 救场）",
+        "card2_title": "2. 选择 AI 强度",
+        "preset_pragmatic_title": "最强功利派",
+        "preset_pragmatic_desc": "以极限胜率为唯一目标，防反严密、压制不留情面，发挥当前最高实战强度。",
+        "preset_agile_title": "顶级灵活派（推荐）",
+        "preset_agile_desc": "招式灵动、连招与必杀更富变化，单挑支持切换 4 种格斗流派，贴近人类高手博弈手感。",
+        "preset_sparring_title": "进阶陪练",
+        "preset_sparring_desc": "基本功扎实但节奏更温和，留有博弈与喘息空间，适合热身与练习连段。",
+        "lbl_style": "战斗流派:",
+        "card3_title": "3. 阵容、场地与按键设置",
+        "random_char": "随机角色",
+        "slot_p1_you": "我方 1P:",
+        "slot_p1_ai": "AI 1P:",
+        "slot_p2_ai": "AI 2P:",
+        "slot_p2_ally": "AI队友 2P:",
+        "slot_cp1": "敌方 CP1:",
+        "slot_cp2": "敌方 CP2:",
+        "slot_cp3": "敌方 CP3:",
+        "lbl_stage": "对战场地:",
+        "lbl_scheme": "按键方案:",
+        "scheme_wasd": "WASD 推荐",
+        "scheme_arrows": "方向键街机",
+        "scheme_custom": "自定义",
+        "btn_kb_cfg": "自定义键盘按键",
+        "btn_pad_cfg": "自定义手柄按键",
+        "lbl_zoom": "画面缩放:",
+        "chk_sound": "游戏原声",
+        "chk_replay": "自动存回放",
+        "chk_compat": "手动进局",
+        "right1_title": "AI 自动接管与画面标识说明",
+        "right2_title": "当前按键速查（键盘 & Xbox/PS 手柄即插即用）",
+        "guide_1v1": "• 自动接管：开战后自动进入对局（无需游戏内选人），你操控【1P】，AI 自动接管【2P 对手席】。",
+        "guide_2v2": "• 自动接管：你操控【1P】，AI 自动接管【2P 作为你的队友】，共同挑战 2 名最高难度电脑。",
+        "guide_1v3_h": "• 自动接管：开局由你亲自操控【1P】一打三；危机时刻随时按【F11】即可让 AI 瞬间接管 1P 救场！",
+        "guide_1v3_a": "• 自动接管：AI 自动接管【1P】独战 3 名最高难度电脑；随时按【F11】可切换由你接管 1P！",
+        "guide_ai": "• 自动接管：AI 自动同时接管【1P 与 2P】展开巅峰内战；随时按【F11】可接管 1P 亲自下场！",
+        "guide_badge": "• 画面版本徽章：战斗画面中，由 AI 接管的角色血条上方会自动显示像素版本号徽章【{badge}】（未标徽章的即真人玩家或游戏原版电脑，方便实战分辨与录屏直播）。",
+        "guide_hotkey": "• 随时控制：F11 暂停/恢复 AI 接管 · F5 0.3秒重开 · F9 随机换对手与场地 · F10 隐藏/显示底部文字。",
+        "km_header": "【1P 当前按键 — {scheme}】",
+        "km_scheme_wasd": "WASD 推荐方案",
+        "km_scheme_arrows": "方向键街机方案",
+        "km_scheme_custom": "个人自定义方案",
+        "km_body": (
+            "  移动 / 跳跃 : {up} / {down} / {left} / {right}   (手柄: 十字键 / 左摇杆)\n"
+            "  轻攻 / 必杀 : {a:<10s}   (手柄: {pa})\n"
+            "  重攻 / 聚气 : {b:<10s}   (手柄: {pb} · 长按聚气)\n"
+            "  防御 (长按) : {c:<10s}   (手柄: {pc})\n"
+            "  后撤 / 换线 : {xy:<10s}   (手柄: {px} / {py})\n"
+            "  前冲 / 暂停 : {zst:<10s}   (手柄: {pz} / {pst})\n"
+            "────────────────────────────────────────────────────────\n"
+            "  ⚠ 键盘游玩请切换至英文输入法，避免按键被拦截\n"
+            "  手柄插上即玩；点左侧【自定义手柄按键】可直接按手柄改键"
+        ),
+        "status_ready_no_rom": "就绪：请先点击顶部【选择 / 更换 ROM】导入游戏 ROM，再点击左下角【▶ 启动实战】。",
+        "status_ready": "AI 引擎与 ROM 均已就绪，点击左下角【▶ 启动实战】即可开战！",
+        "status_warming": "界面已就绪，正在后台预热 AI 推理引擎，现在就可以先选阵容...",
+        "status_starting": "正在启动游戏与 AI，请稍候...",
+        "status_rom_green": "ROM 校验通过：{label}（已永久记住，下次直接开打！）",
+        "status_rom_yellow": "已加载其它版本 ROM（黄灯兼容放行，已记住；如遇菜单异常可勾选「改版手动进局」）",
+        "status_engine_fail": "AI 引擎加载失败：{exc}",
+        "tip_bottom": "提示：键盘游玩请切换至英文输入法；超必杀条件为血量 ≤ 50%（黄/红血）且灵气攒满（200）。",
+        "dlg_rom_title": "选择《幽游白书：魔强统一战》ROM 文件（支持 .md / .bin / .gen / .smd / .zip）",
+        "dlg_rom_ft1": "世嘉 MD ROM / 压缩包",
+        "dlg_rom_ft2": "所有文件",
+        "err_rom_title": "ROM 导入失败",
+        "err_rom_msg": "无法识别所选文件：\n\n{exc}",
+        "warn_no_rom_title": "请先加载 ROM",
+        "warn_no_rom_msg": "请先点击顶部【选择 / 更换 ROM】导入游戏 ROM 文件后再开始对战。",
+        "err_no_model_title": "缺少模型文件",
+        "err_no_model_msg": "找不到模型文件：\n{path}",
+        "info_already_running_title": "提示",
+        "info_already_running_msg": "《幽游白书》AI 启动器已在运行中，请查看任务栏窗口。",
+        # Keyboard dialog
+        "kb_title": "自定义键盘按键",
+        "kb_hdr": "自定义 1P 键盘按键",
+        "kb_hint": "点击右侧按钮后，直接按下你想绑定的键盘按键即可（按 Esc 取消监听；F5/F9/F10/F11 为系统热键）",
+        "kb_wait_btn": "请按键...",
+        "kb_wait_hint": "正在等待设置【{label}】— 请直接按下新按键（按 Esc 取消）",
+        "kb_cancel_hint": "已取消当前按键监听。",
+        "kb_unsup_hint": "按键 {key} 暂不支持绑定（或为系统保留热键），请换一个按键。",
+        "kb_dup_hint": "已设为 {nice}（注意：与「{dup}」键位重复，建议改开避免冲突）",
+        "kb_ok_hint": "绑定成功：{nice} ({mapped})",
+        "kb_preset_wasd": "填入 WASD 预设",
+        "kb_preset_arrows": "填入方向键预设",
+        "kb_preset_loaded": "已填入「{title}」，点右侧保存即可生效。",
+        "btn_save": "保存生效",
+        "btn_cancel": "取消",
+        # Gamepad dialog
+        "pad_title": "自定义手柄按键与实时测试",
+        "pad_hdr": "自定义 1P 手柄按键（支持 Xbox / PS / Switch / USB 手柄与街机摇杆）",
+        "pad_detecting": "正在检测手柄连接（插上手柄后自动识别，无需重启）...",
+        "pad_connected": "已连接：{dev}（可直接按手柄测试与改键）",
+        "pad_disconnected": "暂未检测到手柄 — 插上 Xbox / PS / 通用 USB 手柄后自动识别",
+        "pad_live_none": "实时按键：无",
+        "pad_live_key": "实时按键：{key}",
+        "pad_hint": "点击任意动作按钮进入监听状态，然后直接按下手柄对应按键即可完成绑定（按 Esc 取消监听）。",
+        "pad_wait_btn": "请按手柄键...",
+        "pad_wait_hint": "正在等待设置【{label}】— 请直接按下手柄上的按键 / 十字键 / 扳机（按 Esc 取消）",
+        "pad_cancel_hint": "已取消当前手柄按键监听。",
+        "pad_dup_hint": "已绑定为【{nice}】（注意：与「{dup}」键位重复，建议改开避免冲突）",
+        "pad_ok_hint": "绑定成功：{nice} ({tok})",
+        "pad_preset_std": "标准 6 键预设",
+        "pad_preset_trg": "扳机防反预设 (LT/RT)",
+        "pad_preset_loaded": "已填入「{title}」，点击右侧【保存生效】即可。",
+        # Replay Library dialog
+        "rep_title": "本地对局回放库（零上传 · 60fps 帧精确复现）",
+        "rep_hdr": "本地对局回放库",
+        "rep_count": "共 {total} 局（已收藏 {starred} 局）",
+        "rep_sub": "所有超过 3 秒的对局均自动保存于本地 replays/（单局约 10–30 KB，100% 本地零上传；自动保留最近 200 局，★ 收藏永不清理）。",
+        "rep_col_time": "对局时间",
+        "rep_col_mode": "模式",
+        "rep_col_matchup": "对阵阵容",
+        "rep_col_stage": "场地",
+        "rep_col_badge": "AI版本",
+        "rep_col_result": "结果",
+        "rep_col_dur": "时长",
+        "rep_col_size": "体积",
+        "rep_empty": "暂无本地回放\n\n完成任意一场对战（或按 F5 / F9 切局、关闭模拟器窗口）后，超过 3 秒的对局会自动记录在这里。",
+        "rep_detail_default": "选中任意一条回放，双击或点击下方【▶ 观看回放】即可 60fps 原声重温整局（无需加载 AI 模型，秒开）",
+        "rep_detail_empty": "尚未记录本地回放：确认主界面已勾选【自动存回放】，打完一局即可自动入库。",
+        "rep_detail_row": "文件：{fname}  ·  帧数：{frames}f  ·  AI决策记录：{decs} 步{style}  ·  ROM CRC：{crc}",
+        "rep_detail_style": "  ·  流派 {s}",
+        "rep_hint_bar": "回放快捷键：Space 暂停 / 继续  ·  F5 重头再看  ·  F10 显隐底部进度条  |  遇到 AI 漏洞或精彩高光，点【定位文件】直接分享 .yyhrep.gz",
+        "rep_btn_watch": "▶ 观看回放",
+        "rep_btn_star": "★ 收藏 / 取消",
+        "rep_btn_locate": "定位文件",
+        "rep_btn_folder": "打开目录",
+        "rep_btn_refresh": "刷新",
+        "rep_btn_delete": "删除",
+        "rep_btn_close": "关闭",
+        "rep_sel_prompt": "请先在列表中选择一条对局回放。",
+        "rep_busy_title": "正在实战中",
+        "rep_busy_msg": "当前正在进行实战对局，请先结束当前对局再观看回放。",
+        "rep_norom_msg": "观看回放需要本地 MD ROM，请先在启动器顶部导入 ROM。",
+        "rep_crc_title": "ROM 版本不一致提示",
+        "rep_crc_msg": "该回放录制于 ROM CRC {rep_crc}，而当前加载的 ROM CRC 为 {cur_crc}。\n\n若两者底层引擎不同，回放可能出现动作偏移；仍要继续观看吗？",
+        "rep_playing_status": "正在播放回放：{matchup}（Space 暂停 · F5 重看 · F10 隐藏进度条）",
+        "rep_play_err_title": "无法播放回放",
+        "rep_play_err_msg": "启动回放播放器失败：\n\n{exc}",
+        "rep_del_title": "确认删除回放",
+        "rep_del_msg": "确定要永久删除这条本地回放吗？\n\n{matchup}（{ts}）\n{fname}",
+        "rep_mode_ai": "AI内战",
+        # Live session status
+        "sess_init": "正在完成 AI 推理引擎首次初始化，请稍候...",
+        "sess_load": "正在载入 AI 模型，请稍候...",
+        "sess_bootstrap": "首次使用此 ROM，正在自动生成零延迟开战缓存（约 4 秒，仅需一次）...",
+        "sess_launching": "AI（{badge}）已就绪，正在启动游戏窗口...",
+        "sess_running": "游戏已启动 — AI（{badge}）已自动接管对应席位，可直接开战！",
+        "sess_battle": "对局进行中 — AI（{badge}）实时接管中",
+        "sess_reset_saved": "已自动保存本地回放（{fname}）— 按 F5 秒重开，或按 F9 随机换对手",
+        "sess_reset": "对局已重置 — 按 F5 秒重开当前阵容，或按 F9 秒随机换对手+换场地",
+        "sess_error": "运行出错: {err}",
+        "sess_stopped_saved": "对局已结束（已自动保存 {n} 份本地回放，点左下角【对局回放库】可随时观看）",
+        "sess_stopped": "对局已结束，可随时调整设置再次开战",
+        # Dep check
+        "dep_vc_title": "缺少系统运行库（一键自动安装）",
+        "dep_vc_msg": "检测到你的 Windows 缺少微软 Visual C++ 2015–2022 (x64) 运行库，模拟器需要它才能启动。\n\n是否立即从微软官网（aka.ms）自动下载、校验官方数字签名并安装？（约 24 MB，无需重启）",
+        "dep_vc_installing": "正在从微软官网下载并安装 VC++ x64 运行库，请在系统弹窗点击「是」...",
+        "dep_vc_done_title": "安装完成",
+        "dep_vc_done_status": "运行库安装完成，现在可以启动实战！",
+        "dep_vc_fail_title": "自动安装未完成",
+        "dep_vc_fail_msg": "未能完成自动安装：{msg}\n\n你也可以手动搜索下载「Microsoft Visual C++ 2015-2022 Redistributable (x64)」后重新打开本启动器。",
+        "dep_net_title": "缺少 .NET Framework 4.8",
+        "dep_net_msg": "检测到系统缺少 .NET Framework 4.8，请前往微软官网安装「.NET Framework 4.8 Runtime」后再运行模拟器。",
+        "dep_vc_installed_msg": "微软 VC++ x64 运行库安装完成！",
+        "dep_vc_canceled_msg": "安装被取消或失败",
+        "kb_preset_wasd_name": "WASD 预设",
+        "kb_preset_arrows_name": "方向键预设",
+        "pad_preset_std_name": "标准 6 键预设",
+        "pad_preset_trg_name": "扳机防反预设",
+        "rep_err_op_title": "操作失败",
+        "rep_err_dir_title": "无法打开文件夹",
+        "rep_err_del_title": "删除失败",
+        "rep_unknown": "未知",
+        "err_startup_title": "启动出错",
+        "rom_err_size": "文件大小异常（{n} 字节），不是有效的世嘉 MD ROM 文件。",
+        "rom_err_header": "未检测到世嘉 Mega Drive 文件头，请确认选择了《幽游白书：魔强统一战》ROM 文件。",
+        "rom_err_notfound": "找不到 ROM 文件：{path}",
+        "rom_err_zip": "压缩包内未找到有效的 MD ROM 文件（.md / .bin / .gen / .smd）。",
+        "bs_err_missing": "缺少首次初始化脚本：{path}",
+        "bs_err_failed": "自动生成开战缓存失败（{st}）。\n若您使用的是特殊改版 ROM，请勾选主界面第 3 栏的「改版手动进局」后再开战！",
+    },
+    "en": {
+        "win_title": "Yu Yu Hakusho: Makyou Toitsusen — Live AI Launcher",
+        "hdr_title": "Yu Yu Hakusho: Makyou Toitsusen — Live AI",
+        "hdr_sub": "1994 SEGA MD 4P Fighter  ·  Pure CPU 60fps Stereo",
+        "btn_pick_rom": "Select / Change ROM",
+        "rom_missing": "No ROM loaded — click [Select / Change ROM] to pick your copy (.md / .bin / .gen / .smd / .zip, remembered once)",
+        "rom_loaded": "ROM Loaded: {label}  [{fname}]",
+        "rom_71CEAC6F": "Japan Original (100% Verified · Hall of Fame)",
+        "rom_FE3FB8EE": "Brazil Official Sunset Fighters (100% Verified · Combat Parity)",
+        "rom_3AFFA6CC": "Simplified Chinese 2002 (100% Native Parity)",
+        "rom_other": "Other / Hack ROM (CRC32: {crc} · Compatible)",
+        "btn_start": "▶ Start Battle",
+        "btn_stop": "■ Stop Match",
+        "btn_replays": "Replay Library",
+        "bar_hotkeys": "F5 Rematch  |  F9 Random  |  F10 OSD  |  F11 Toggle AI",
+        "card1_title": "1. Battle Mode",
+        "mode_1v1_title": "1v1 Duel (You 1P vs AI 2P)",
+        "mode_1v1_desc": "You play 1P while the AI takes over 2P automatically. Plug-and-play keyboard & gamepad.",
+        "mode_2v2_title": "2v2 Co-op (You + AI Ally vs 2 Super CPUs)",
+        "mode_2v2_desc": "You control 1P and the AI fights alongside you as 2P teammate against two Max-Difficulty CPUs.",
+        "mode_1v3_title": "1v3 Watch / Takeover (AI Solo vs 3 Super CPUs)",
+        "mode_1v3_desc": "Watch the AI solo 3 Max-Difficulty CPUs as 1P — press F11 anytime to take over or call AI rescue!",
+        "mode_ai_vs_ai_title": "1v1 AI Exhibition (AI 1P vs AI 2P)",
+        "mode_ai_vs_ai_desc": "Watch 60fps AI vs AI duels across fighting styles — press F11 anytime to jump in as 1P!",
+        "chk_1v3_human": "Start 1v3 as Human 1P (press F11 anytime to summon AI rescue)",
+        "card2_title": "2. AI Difficulty",
+        "preset_pragmatic_title": "Pragmatic Grandmaster",
+        "preset_pragmatic_desc": "Pure win-rate optimization with ruthless defense, anti-loop pressure, and peak match strength.",
+        "preset_agile_title": "Agile Style Master (Recommended)",
+        "preset_agile_desc": "Expressive combos & specials with 4 selectable fighting personas in 1v1 — closest to human pros.",
+        "preset_sparring_title": "Sparring Partner",
+        "preset_sparring_desc": "Solid fundamentals with humane breathing room — great for warming up and combo practice.",
+        "lbl_style": "Fight Style:",
+        "card3_title": "3. Roster, Stage & Controls",
+        "random_char": "Random Fighter",
+        "slot_p1_you": "You 1P:",
+        "slot_p1_ai": "AI 1P:",
+        "slot_p2_ai": "AI 2P:",
+        "slot_p2_ally": "AI Ally 2P:",
+        "slot_cp1": "CPU 1:",
+        "slot_cp2": "CPU 2:",
+        "slot_cp3": "CPU 3:",
+        "lbl_stage": "Stage:",
+        "lbl_scheme": "Key Preset:",
+        "scheme_wasd": "WASD",
+        "scheme_arrows": "Arrow Keys",
+        "scheme_custom": "Custom",
+        "btn_kb_cfg": "Keyboard Bindings",
+        "btn_pad_cfg": "Gamepad Bindings",
+        "lbl_zoom": "Scale:",
+        "chk_sound": "Audio",
+        "chk_replay": "Auto-Replay",
+        "chk_compat": "Manual Entry",
+        "right1_title": "AI Auto-Takeover & HUD Badge Guide",
+        "right2_title": "Active Controls (Keyboard & Xbox/PS Gamepad Ready)",
+        "guide_1v1": "• Auto-Takeover: Skips menus into battle in 0.3s. You control [1P] and AI takes over [2P].",
+        "guide_2v2": "• Auto-Takeover: You control [1P] and AI fights as your [2P Teammate] vs two Super CPUs.",
+        "guide_1v3_h": "• Auto-Takeover: You start 1v3 as [1P]. Press [F11] anytime for instant AI takeover rescue!",
+        "guide_1v3_a": "• Auto-Takeover: AI solos 3 Super CPUs as [1P]. Press [F11] anytime to jump in as 1P!",
+        "guide_ai": "• Auto-Takeover: AI controls both [1P & 2P] in a 60fps exhibition. Press [F11] to take over 1P!",
+        "guide_badge": "• HUD Version Badge: Every AI-controlled fighter shows a pixel badge [{badge}] above their HP bar (unbadged = Human or 1994 ROM CPU).",
+        "guide_hotkey": "• Live Hotkeys: F11 Toggle AI · F5 0.3s Rematch · F9 Random Foes/Stage · F10 Toggle Bottom OSD.",
+        "km_header": "[1P Active Controls — {scheme}]",
+        "km_scheme_wasd": "WASD Preset",
+        "km_scheme_arrows": "Arrow Keys Preset",
+        "km_scheme_custom": "Custom Bindings",
+        "km_body": (
+            "  Move / Jump  : {up} / {down} / {left} / {right}   (Pad: D-Pad / L-Stick)\n"
+            "  Light/Spec A : {a:<10s}   (Pad: {pa})\n"
+            "  Heavy/Chrg B : {b:<10s}   (Pad: {pb} · Hold=Charge)\n"
+            "  Guard (Hold) : {c:<10s}   (Pad: {pc})\n"
+            "  Back / Lane  : {xy:<10s}   (Pad: {px} / {py})\n"
+            "  Dash / Pause : {zst:<10s}   (Pad: {pz} / {pst})\n"
+            "──────────────────────────────────────────────────────────\n"
+            "  Tip: Use English keyboard layout while playing.\n"
+            "  Gamepads work plug-and-play; click [Gamepad Bindings] to remap."
+        ),
+        "status_ready_no_rom": "Ready: Click [Select / Change ROM] above to load your ROM, then hit [▶ Start Battle].",
+        "status_ready": "AI engine & ROM ready! Click [▶ Start Battle] below to fight at 60fps.",
+        "status_warming": "Launcher ready — warming up ONNX inference engine in background...",
+        "status_starting": "Launching game & AI engine, please wait...",
+        "status_rom_green": "ROM Verified: {label} (Remembered permanently!)",
+        "status_rom_yellow": "Loaded compatible ROM (Yellow tier; enable [Manual Entry] if intro menus differ).",
+        "status_engine_fail": "AI engine failed to load: {exc}",
+        "tip_bottom": "Tip: Supers require HP ≤ 50% (yellow/red) and full Spirit (200) — except Sensui (50 Spirit).",
+        "dlg_rom_title": "Select Yu Yu Hakusho: Makyou Toitsusen ROM (.md / .bin / .gen / .smd / .zip)",
+        "dlg_rom_ft1": "SEGA Mega Drive ROM / ZIP",
+        "dlg_rom_ft2": "All Files",
+        "err_rom_title": "ROM Import Failed",
+        "err_rom_msg": "Could not validate the selected ROM file:\n\n{exc}",
+        "warn_no_rom_title": "ROM Required",
+        "warn_no_rom_msg": "Please click [Select / Change ROM] at the top to load your Mega Drive ROM first.",
+        "err_no_model_title": "Missing Model File",
+        "err_no_model_msg": "Model file not found:\n{path}",
+        "info_already_running_title": "Already Running",
+        "info_already_running_msg": "YYH-AI Launcher is already running — check your taskbar.",
+        # Keyboard dialog
+        "kb_title": "Customize Keyboard Bindings",
+        "kb_hdr": "Customize 1P Keyboard Controls",
+        "kb_hint": "Click a button below, then press the new key to bind (Esc cancels; F5/F9/F10/F11 are reserved hotkeys).",
+        "kb_wait_btn": "Press key...",
+        "kb_wait_hint": "Listening for [{label}] — press any key now (Esc to cancel)",
+        "kb_cancel_hint": "Key binding canceled.",
+        "kb_unsup_hint": "Key '{key}' is reserved or unsupported. Please choose another key.",
+        "kb_dup_hint": "Bound to {nice} (Warning: duplicates '{dup}' — consider changing one).",
+        "kb_ok_hint": "Bound cleanly: {nice} ({mapped})",
+        "kb_preset_wasd": "Load WASD Preset",
+        "kb_preset_arrows": "Load Arrows Preset",
+        "kb_preset_loaded": "Loaded '{title}' — click Save to apply.",
+        "btn_save": "Save",
+        "btn_cancel": "Cancel",
+        # Gamepad dialog
+        "pad_title": "Gamepad Bindings & Live Tester",
+        "pad_hdr": "Customize 1P Gamepad (Xbox / PS / Switch / USB & Arcade Sticks)",
+        "pad_detecting": "Detecting controllers (plug in anytime — hot-plug supported)...",
+        "pad_connected": "Connected: {dev} (Press any button to test or bind)",
+        "pad_disconnected": "No controller detected — plug in an Xbox / PS / USB gamepad",
+        "pad_live_none": "Live Input: None",
+        "pad_live_key": "Live Input: {key}",
+        "pad_hint": "Click any action button, then press the desired button / D-Pad / trigger on your controller (Esc cancels).",
+        "pad_wait_btn": "Press pad...",
+        "pad_wait_hint": "Listening for [{label}] — press a gamepad button, D-Pad, or trigger (Esc to cancel)",
+        "pad_cancel_hint": "Gamepad binding canceled.",
+        "pad_dup_hint": "Bound to [{nice}] (Warning: duplicates '{dup}' — consider changing one).",
+        "pad_ok_hint": "Bound cleanly: {nice} ({tok})",
+        "pad_preset_std": "Standard 6-Button",
+        "pad_preset_trg": "Trigger Dash/Lane (LT/RT)",
+        "pad_preset_loaded": "Loaded '{title}' — click Save to apply.",
+        # Replay Library dialog
+        "rep_title": "Local Replay Library (Zero Upload · Bit-Exact 60fps)",
+        "rep_hdr": "Local Replay Library",
+        "rep_count": "{total} Replays ({starred} Starred)",
+        "rep_sub": "Matches over 3s auto-save locally to replays/ (~13–35 KB each, 100% offline/zero telemetry; keeps latest 200, ★ Starred kept forever).",
+        "rep_col_time": "Timestamp",
+        "rep_col_mode": "Mode",
+        "rep_col_matchup": "Matchup",
+        "rep_col_stage": "Stage",
+        "rep_col_badge": "AI",
+        "rep_col_result": "Result",
+        "rep_col_dur": "Length",
+        "rep_col_size": "Size",
+        "rep_empty": "No local replays yet\n\nFinish any match (or press F5/F9 to rematch, or close the emulator) and fights over 3s appear here automatically.",
+        "rep_detail_default": "Double-click any replay or click [▶ Watch Replay] for instant 60fps stereo playback (zero AI load!).",
+        "rep_detail_empty": "No replays recorded yet: keep [Auto-Replay] checked and play a match!",
+        "rep_detail_row": "File: {fname}  ·  Frames: {frames}f  ·  AI Steps: {decs}{style}  ·  ROM CRC: {crc}",
+        "rep_detail_style": "  ·  Style {s}",
+        "rep_hint_bar": "Replay Keys: Space Pause/Resume · F5 Restart · F10 Hide Bar  |  Found a bug or highlight? Click [Locate File] to share .yyhrep.gz!",
+        "rep_btn_watch": "▶ Watch Replay",
+        "rep_btn_star": "★ Star / Unstar",
+        "rep_btn_locate": "Locate File",
+        "rep_btn_folder": "Open Folder",
+        "rep_btn_refresh": "Refresh",
+        "rep_btn_delete": "Delete",
+        "rep_btn_close": "Close",
+        "rep_sel_prompt": "Please select a replay from the list first.",
+        "rep_busy_title": "Match In Progress",
+        "rep_busy_msg": "Please stop the active live match before watching a replay.",
+        "rep_norom_msg": "Watching replays requires a local MD ROM. Please select your ROM at the top first.",
+        "rep_crc_title": "ROM Version Mismatch",
+        "rep_crc_msg": "This replay was recorded on ROM CRC {rep_crc}, while your active ROM is {cur_crc}.\n\nPlayback may desync if the underlying combat code differs. Watch anyway?",
+        "rep_playing_status": "Playing replay: {matchup} (Space Pause · F5 Restart · F10 Hide OSD)",
+        "rep_play_err_title": "Replay Launch Failed",
+        "rep_play_err_msg": "Could not start Replay Viewer:\n\n{exc}",
+        "rep_del_title": "Confirm Delete",
+        "rep_del_msg": "Permanently delete this local replay?\n\n{matchup} ({ts})\n{fname}",
+        "rep_mode_ai": "AI Mirror",
+        # Live session status
+        "sess_init": "Initializing AI inference engine, please wait...",
+        "sess_load": "Loading AI model weights...",
+        "sess_bootstrap": "First run with this ROM: generating instant-entry cache (~4s, one-time)...",
+        "sess_launching": "AI ({badge}) ready — launching emulator window...",
+        "sess_running": "Game launched — AI ({badge}) auto-engaged. Ready to fight!",
+        "sess_battle": "In Battle — AI ({badge}) live at 60fps",
+        "sess_reset_saved": "Replay saved ({fname}) — F5 Instant Rematch or F9 Random Opponent",
+        "sess_reset": "Match reset — press F5 for Instant Rematch or F9 for Random Opponent",
+        "sess_error": "Error: {err}",
+        "sess_stopped_saved": "Session ended ({n} local replay(s) saved — click [Replay Library] to rewatch!)",
+        "sess_stopped": "Session ended — adjust settings and hit Start Battle anytime.",
+        # Dep check
+        "dep_vc_title": "Missing Microsoft VC++ Runtime (1-Click Install)",
+        "dep_vc_msg": "BizHawk requires Microsoft Visual C++ 2015–2022 Redistributable (x64).\n\nDownload, verify Microsoft signature from aka.ms, and install automatically? (~24 MB, no reboot)",
+        "dep_vc_installing": "Downloading & installing Microsoft VC++ x64 Runtime (click Yes on UAC prompt)...",
+        "dep_vc_done_title": "Install Complete",
+        "dep_vc_done_status": "Microsoft VC++ Runtime installed — ready to play!",
+        "dep_vc_fail_title": "Auto-Install Incomplete",
+        "dep_vc_fail_msg": "Auto-install did not finish: {msg}\n\nPlease install 'Microsoft Visual C++ 2015-2022 Redistributable (x64)' manually and relaunch.",
+        "dep_net_title": "Missing .NET Framework 4.8",
+        "dep_net_msg": "BizHawk requires Microsoft .NET Framework 4.8 Runtime. Please install it from Microsoft and relaunch.",
+        "dep_vc_installed_msg": "Microsoft VC++ x64 Runtime installed successfully!",
+        "dep_vc_canceled_msg": "Installation canceled or failed",
+        "kb_preset_wasd_name": "WASD Preset",
+        "kb_preset_arrows_name": "Arrow Keys Preset",
+        "pad_preset_std_name": "Standard 6-Button Preset",
+        "pad_preset_trg_name": "Trigger Dash/Lane Preset",
+        "rep_err_op_title": "Action Failed",
+        "rep_err_dir_title": "Cannot Open Folder",
+        "rep_err_del_title": "Delete Failed",
+        "rep_unknown": "Unknown",
+        "err_startup_title": "Launcher Error",
+        "rom_err_size": "Unexpected file size ({n} bytes) — not a valid SEGA Mega Drive ROM.",
+        "rom_err_header": "SEGA Mega Drive header not found. Please select a valid Yu Yu Hakusho: Makyou Toitsusen ROM.",
+        "rom_err_notfound": "ROM file not found: {path}",
+        "rom_err_zip": "No valid Mega Drive ROM (.md / .bin / .gen / .smd) found inside the ZIP archive.",
+        "bs_err_missing": "Missing first-run bootstrap script: {path}",
+        "bs_err_failed": "Auto-generating instant-entry cache failed ({st}).\nIf using a ROM hack, check [Manual Entry] in section 3 before starting!",
+    },
+}
+
+
+def tr(lang: str, key: str, **kw: Any) -> str:
+    tbl = I18N.get(lang, I18N["en"])
+    raw = tbl.get(key, I18N["en"].get(key, I18N["zh"].get(key, key)))
+    return raw.format(**kw) if kw else raw
+
+
+def get_rom_label(info: dict[str, Any], lang: str) -> str:
+    crc = str(info.get("crc32", "")).upper()
+    if crc in ("71CEAC6F", "FE3FB8EE", "3AFFA6CC"):
+        return tr(lang, f"rom_{crc}")
+    return tr(lang, "rom_other", crc=crc)
+
+
+def get_stage_list(lang: str) -> tuple[tuple[int, str], ...]:
+    return STAGE_INFO_EN if lang == "en" else STAGE_INFO
+
+
+def get_style_list(lang: str) -> tuple[tuple[int, str, str], ...]:
+    return STYLE_INFO_EN if lang == "en" else STYLE_INFO
+
+
+def get_char_name(char_id: int, lang: str) -> str:
+    pair = CHAR_INFO.get(int(char_id))
+    if not pair:
+        return f"#{char_id}"
+    return pair[1] if lang == "en" else pair[0]
+
+
+def get_kb_action_label(short_key: str, default_cn: str, lang: str) -> str:
+    return KB_ACTION_LABELS_EN.get(short_key, default_cn) if lang == "en" else default_cn
+
+
+def format_replay_localized(item: dict[str, Any], lang: str) -> tuple[str, str, str, str]:
+    """Return localized (mode_str, matchup_str, stage_str, result_str) for any .yyhrep.gz entry."""
+    mode = str(item.get("mode", "1v1"))
+    mode_s = tr(lang, "rep_mode_ai") if mode == "ai_vs_ai" else mode
+
+    # Dynamic matchup formatting from saved slots so replays render cleanly in any UI language!
+    slots = item.get("slots")
+    if isinstance(slots, list) and len(slots) >= 4 and any(slots):
+        nm = lambda idx: (_rom_idx_en_name(idx) if lang == "en" else _rom_idx_cn_name(idx))
+        i0, i1, i2, i3 = int(slots[0]), int(slots[1]), int(slots[2]), int(slots[3])
+        if mode in ("1v1", "ai_vs_ai"):
+            matchup_s = f"{nm(i0)} vs {nm(i3)}"
+        elif mode == "2v2":
+            matchup_s = f"{nm(i0)}+{nm(i3)} vs {nm(i1)}+{nm(i2)}"
+        else:
+            matchup_s = f"{nm(i0)} vs {nm(i1)}/{nm(i2)}/{nm(i3)}"
+    else:
+        matchup_s = str(item.get("matchup_cn", ""))
+
+    st_id = item.get("stage")
+    if isinstance(st_id, int):
+        st_map = {sid: name for sid, name in get_stage_list(lang) if sid >= 0}
+        stage_s = st_map.get(st_id, str(item.get("stage_name", "")))
+    else:
+        stage_s = str(item.get("stage_name", ""))
+
+    raw_res = str(item.get("result", ""))
+    if lang == "en":
+        res_s = {
+            "1P胜": "P1 Win",
+            "2P胜": "P2 Win",
+            "我方胜": "Victory",
+            "敌方胜": "Defeat",
+            "平局": "Draw",
+            "未完": "Partial",
+        }.get(raw_res, raw_res)
+    else:
+        res_s = raw_res
+    return mode_s, matchup_s, stage_s, res_s
 
 
 @dataclass(frozen=True)
@@ -1282,6 +1863,7 @@ def bootstrap_builder_savestates(
     rom_crc32: str,
     *,
     on_status: Callable[[dict[str, Any]], None] | None = None,
+    lang: str = "zh",
 ) -> Path:
     """First-run automatic generation of the 3 post-Stage-Select builder savestates from the user's own ROM (~4s)."""
     crc_tag = (rom_crc32 or "default").upper()
@@ -1292,14 +1874,14 @@ def bootstrap_builder_savestates(
         return out_dir
 
     if not LUA_BOOTSTRAP_SCRIPT.exists():
-        raise FileNotFoundError(f"缺少首次初始化脚本: {LUA_BOOTSTRAP_SCRIPT}")
+        raise FileNotFoundError(tr(lang, "bs_err_missing", path=LUA_BOOTSTRAP_SCRIPT))
 
     if on_status is not None:
         try:
-            on_status({"state": "loading", "text": "首次使用此 ROM，正在自动生成零延迟开战缓存（约 4 秒，仅需一次）..."})
+            on_status({"state": "loading", "text": tr(lang, "sess_bootstrap")})
         except Exception:
             pass
-    _console(f"[初始化] 首次使用 ROM ({crc_tag})，正在自动生成底层开战缓存（约 4 秒）...")
+    _console(f"[Init] First run for ROM ({crc_tag}), auto-generating instant-entry cache (~4s)...")
 
     tmp_dir = Path(tempfile.gettempdir())
     ascii_rom = stage_ascii_rom(rom_path, crc_tag)
@@ -1330,18 +1912,15 @@ def bootstrap_builder_savestates(
         cwd=str(ROOT),
         timeout=60,
     )
-    st_txt = status_out.read_text(encoding="utf-8").strip() if status_out.exists() else "未生成状态文件"
+    st_txt = status_out.read_text(encoding="utf-8").strip() if status_out.exists() else "no status file"
     if not st_txt.startswith("OK:"):
-        raise RuntimeError(
-            f"自动生成开战缓存失败（{st_txt}）。\n"
-            "若您使用的是特殊改版 ROM，请勾选主界面第 3 栏的「改版手动进局」后再开战！"
-        )
+        raise RuntimeError(tr(lang, "bs_err_failed", st=st_txt))
 
     for src, fn in ((tmp_2p, "build_2p.state"), (tmp_4p_1h, "build_4p_1h.state"), (tmp_4p_2h, "build_4p_2h.state")):
         shutil.copy2(src, out_dir / fn)
         src.unlink(missing_ok=True)
     status_out.unlink(missing_ok=True)
-    _console(f"[初始化] 开战缓存生成完成 -> {out_dir}")
+    _console(f"[Init] Instant-entry cache generated -> {out_dir}")
     return out_dir
 
 
@@ -1351,6 +1930,7 @@ def stage_builder_savestate(
     rom_path: Path | None = None,
     rom_crc32: str = "",
     on_status: Callable[[dict[str, Any]], None] | None = None,
+    lang: str = "zh",
 ) -> str:
     """Copy 6-button zero-click match-builder savestate to an ASCII temp path (auto-bootstrapping on first run)."""
     fname = {
@@ -1369,8 +1949,8 @@ def stage_builder_savestate(
     src = next((p for p in candidates if p.exists() and p.stat().st_size > 50_000), None)
     if src is None:
         if rom_path is None or not rom_path.exists():
-            raise FileNotFoundError(f"缺少底层直建存档且未提供 ROM: {fname}")
-        gen_dir = bootstrap_builder_savestates(rom_path, crc_tag or "default", on_status=on_status)
+            raise FileNotFoundError(f"Missing builder savestate and ROM: {fname}")
+        gen_dir = bootstrap_builder_savestates(rom_path, crc_tag or "default", on_status=on_status, lang=lang)
         src = gen_dir / fname
 
     dst = Path(tempfile.gettempdir()) / f"yyh_live_{fname}"
@@ -1441,6 +2021,11 @@ STAGE_ID_TO_NAME: dict[int, str] = {sid: name for sid, name in STAGE_INFO if sid
 def _rom_idx_cn_name(idx: int) -> str:
     cid = ROM_IDX_TO_CHAR_ID.get(int(idx))
     return CHAR_INFO[cid][0] if cid in CHAR_INFO else f"#{idx}"
+
+
+def _rom_idx_en_name(idx: int) -> str:
+    cid = ROM_IDX_TO_CHAR_ID.get(int(idx))
+    return CHAR_INFO[cid][1] if cid in CHAR_INFO else f"#{idx}"
 
 
 def _rom_idx_en_slug(idx: int) -> str:
@@ -1700,6 +2285,8 @@ def list_replays() -> list[dict[str, Any]]:
                     "size_kb": round(fp.stat().st_size / 1024.0, 1),
                     "created_at": d.get("created_at", ""),
                     "mode": d.get("mode", "1v1"),
+                    "slots": d.get("slots", [0, 0, 0, 0]),
+                    "stage": d.get("stage", 0),
                     "matchup_cn": d.get("matchup_cn", fp.stem),
                     "stage_name": d.get("stage_name", ""),
                     "ai_badge": d.get("ai_badge", "AI"),
@@ -2347,6 +2934,7 @@ class LiveBattleSession:
         min_replay_frames: int = 180,
         chromeless: bool = False,
         test_frames: int = 0,
+        lang: str = "zh",
         on_status: Callable[[dict[str, Any]], None] | None = None,
     ) -> None:
         self.mode = mode
@@ -2375,6 +2963,7 @@ class LiveBattleSession:
         self.min_replay_frames = max(1, int(min_replay_frames))
         self.chromeless = chromeless
         self.test_frames = test_frames
+        self.lang = lang if lang in I18N else "zh"
         self.on_status = on_status
 
         self._stop_evt = threading.Event()
@@ -2445,17 +3034,17 @@ class LiveBattleSession:
     def _run(self) -> None:
         try:
             if not _BACKEND_LOADED:
-                self._emit({"state": "loading", "text": "正在完成 AI 推理引擎首次初始化，请稍候..."})
+                self._emit({"state": "loading", "text": tr(self.lang, "sess_init")})
             ensure_ai_backend()
-            self._emit({"state": "loading", "text": "正在载入 AI 模型，请稍候..."})
-            _console(f"[开战] 正在载入模型：{self.ckpt_path.name}")
+            self._emit({"state": "loading", "text": tr(self.lang, "sess_load")})
+            _console(f"[Launch] Loading model: {self.ckpt_path.name}")
             t_load = time.perf_counter()
             model, model_kind = load_ai_model(self.ckpt_path)
             load_ms = (time.perf_counter() - t_load) * 1000.0
-            _console(f"[开战] 模型载入完成（{load_ms:.0f}ms），正在启动模拟器窗口...")
+            _console(f"[Launch] Model loaded ({load_ms:.0f}ms), starting emulator...")
 
             if not self.rom_path.exists():
-                raise FileNotFoundError(f"找不到游戏 ROM 文件：{self.rom_path}")
+                raise FileNotFoundError(tr(self.lang, "rom_err_notfound", path=self.rom_path))
 
             # Configure BizHawk 6-button INI & Lua session cfg (with custom keyboard & gamepad mappings!)
             cfg_path = build_play_config(
@@ -2484,7 +3073,7 @@ class LiveBattleSession:
                 s3 = char_spec_to_rom_idx(self.cp3_char)
             stage_val = stage_spec_to_rom_val(self.stage)
             build_state_s = "" if self.compat_manual else stage_builder_savestate(
-                self.mode, rom_path=self.rom_path, rom_crc32=self.rom_crc32, on_status=self._emit,
+                self.mode, rom_path=self.rom_path, rom_crc32=self.rom_crc32, on_status=self._emit, lang=self.lang,
             )
 
             LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -2540,7 +3129,7 @@ class LiveBattleSession:
 
             self._emit({
                 "state": "launching",
-                "text": f"AI（{ai_badge}）已就绪，正在启动游戏窗口...",
+                "text": tr(self.lang, "sess_launching", badge=ai_badge),
             })
 
             cmd = [
@@ -2618,7 +3207,7 @@ class LiveBattleSession:
 
             self._emit({
                 "state": "running",
-                "text": f"游戏已启动 — AI（{ai_badge}）已自动接管对应席位，可直接开战！",
+                "text": tr(self.lang, "sess_running", badge=ai_badge),
                 "ai_badge": ai_badge,
             })
 
@@ -2659,9 +3248,9 @@ class LiveBattleSession:
                     start_hps.clear()
                     self._send(conn, {"ok": True})
                     if saved_p is not None:
-                        self._emit({"state": "menu", "text": f"已自动保存本地回放（{saved_p.name}）— 按 F5 秒重开，或按 F9 随机换对手"})
+                        self._emit({"state": "menu", "text": tr(self.lang, "sess_reset_saved", fname=saved_p.name)})
                     else:
-                        self._emit({"state": "menu", "text": "对局已重置 — 按 F5 秒重开当前阵容，或按 F9 秒随机换对手+换场地"})
+                        self._emit({"state": "menu", "text": tr(self.lang, "sess_reset")})
                     continue
                 if mtype == "done":
                     recorder.append_frames(msg.get("rec"))
@@ -2714,13 +3303,13 @@ class LiveBattleSession:
                         last_emit_ts = now
                         f_desc = []
                         for f in fighters:
-                            cn = CHAR_INFO.get(f[1], (f"#{f[1]}", ""))[0]
-                            f_desc.append(f"T{f[2]} {cn} HP:{max(0, f[3]):3d} SP:{f[4]:3d}")
+                            nm = get_char_name(f[1], self.lang)
+                            f_desc.append(f"T{f[2]} {nm} HP:{max(0, f[3]):3d} SP:{f[4]:3d}")
                         last_fighters_info = f_desc
                         avg_ms = float(np.mean(latencies_ms[-60:])) if latencies_ms else 0.0
                         self._emit({
                             "state": "battle",
-                            "text": f"对局进行中 — AI（{ai_badge}）实时接管中",
+                            "text": tr(self.lang, "sess_battle", badge=ai_badge),
                             "ai_badge": ai_badge,
                             "fighters": f_desc,
                             "avg_ms": avg_ms,
@@ -2756,25 +3345,25 @@ class LiveBattleSession:
         except Exception as exc:
             if not self._stop_evt.is_set():
                 self.error = f"{type(exc).__name__}: {exc}"
-                _console(f"[错误] 对局运行出错：{self.error}")
-                self._emit({"state": "error", "text": f"运行出错: {self.error}"})
+                _console(f"[Error] Session failed: {self.error}")
+                self._emit({"state": "error", "text": tr(self.lang, "sess_error", err=self.error)})
         finally:
             self.stop()
-            _console("[对局] 模拟器已关闭，回到启动器就绪状态。")
+            _console("[Session] Emulator closed, returning to launcher.")
             if self.saved_replays:
                 self._emit({
                     "state": "stopped",
-                    "text": f"对局已结束（已自动保存 {len(self.saved_replays)} 份本地回放，点左下角【对局回放库】可随时观看）",
+                    "text": tr(self.lang, "sess_stopped_saved", n=len(self.saved_replays)),
                 })
             else:
-                self._emit({"state": "stopped", "text": "对局已结束，可随时调整设置再次开战"})
+                self._emit({"state": "stopped", "text": tr(self.lang, "sess_stopped")})
 
 
 # ---- Polished Native Dark Tkinter Launcher GUI -----------------------------
-def run_gui() -> None:
+def run_gui(*, default_lang: str | None = None, force_lang: str | None = None) -> None:
     import ctypes
     import tkinter as tk
-    from tkinter import filedialog, messagebox, ttk
+    from tkinter import filedialog, font as tkfont, messagebox, ttk
 
     # Crisp DPI scaling on Windows 10/11 high-DPI monitors
     try:
@@ -2782,18 +3371,26 @@ def run_gui() -> None:
     except Exception:
         pass
 
+    settings = load_user_settings()
+    if force_lang in I18N:
+        init_lang = force_lang
+    elif settings.get("lang") in I18N:
+        init_lang = str(settings["lang"])
+    elif default_lang in I18N:
+        init_lang = default_lang
+    else:
+        init_lang = detect_default_lang()
+
     mutex_handle = _acquire_single_instance_mutex()
     if mutex_handle is False:
         r_tmp = tk.Tk()
         r_tmp.withdraw()
-        messagebox.showinfo("提示", "《幽游白书》AI 启动器已在运行中，请查看任务栏窗口。")
+        messagebox.showinfo(tr(init_lang, "info_already_running_title"), tr(init_lang, "info_already_running_msg"))
         r_tmp.destroy()
         return
 
-    settings = load_user_settings()
-
     root = tk.Tk()
-    root.title("幽游白书 · 魔强统一战 — AI 实战启动器")
+    root.title(tr(init_lang, "win_title"))
     BG = "#0e1420"
     HDR_BG = "#141d2f"
     CARD = "#162033"
@@ -2815,12 +3412,22 @@ def run_gui() -> None:
 
     root.configure(bg=BG)
 
-    FONT_TITLE = ("Microsoft YaHei UI", 14, "bold")
-    FONT_H2 = ("Microsoft YaHei UI", 10, "bold")
-    FONT_BODY = ("Microsoft YaHei UI", 9)
-    FONT_BOLD = ("Microsoft YaHei UI", 9, "bold")
-    FONT_SMALL = ("Microsoft YaHei UI", 9)
-    FONT_MONO = ("Consolas", 9)
+    lang_var = tk.StringVar(value=init_lang)
+    L = lambda key, **kw: tr(lang_var.get(), key, **kw)
+
+    base_fam = "Segoe UI" if init_lang == "en" else "Microsoft YaHei UI"
+    FONT_TITLE = tkfont.Font(root=root, family=base_fam, size=14, weight="bold")
+    FONT_H2 = tkfont.Font(root=root, family=base_fam, size=10, weight="bold")
+    FONT_BODY = tkfont.Font(root=root, family=base_fam, size=9)
+    FONT_BOLD = tkfont.Font(root=root, family=base_fam, size=9, weight="bold")
+    FONT_SMALL = tkfont.Font(root=root, family=base_fam, size=9)
+    FONT_DOT = tkfont.Font(root=root, family=base_fam, size=11, weight="bold")
+    FONT_BTN_LG = tkfont.Font(root=root, family=base_fam, size=11, weight="bold")
+    FONT_BTN_MD = tkfont.Font(root=root, family=base_fam, size=10)
+    FONT_BTN_MD_B = tkfont.Font(root=root, family=base_fam, size=10, weight="bold")
+    FONT_PILL = tkfont.Font(root=root, family="Segoe UI", size=8, weight="bold")
+    FONT_MONO = tkfont.Font(root=root, family="Consolas", size=9)
+    UI_FONTS = (FONT_TITLE, FONT_H2, FONT_BODY, FONT_BOLD, FONT_SMALL, FONT_DOT, FONT_BTN_LG, FONT_BTN_MD, FONT_BTN_MD_B)
 
     # Fix Windows ttk.Combobox readonly white-background / unreadable-text bug permanently!
     style = ttk.Style()
@@ -2907,13 +3514,24 @@ def run_gui() -> None:
         k: (list(raw_saved_pad[k]) if isinstance(raw_saved_pad.get(k), list) and raw_saved_pad[k] else list(v))
         for k, v in PAD_PRESET_DEFAULT.items()
     }
+    idle_status: dict[str, Any] = {"key": "status_ready_no_rom", "kw": {}, "fg": ACCENT_HI}
+
+    def set_idle_status(key: str, fg_color: str, **kw: Any) -> None:
+        idle_status["key"] = key
+        idle_status["kw"] = kw
+        idle_status["fg"] = fg_color
+        status_var.set(L(key, **kw))
+        lbl_status.configure(fg=fg_color)
 
     def persist_current_settings() -> None:
         info = rom_state.get("info")
+        sel_style_id = style_label_to_id.get(style_var.get(), -1)
         data = {
+            "lang": lang_var.get(),
             "rom_path": info["path"] if info else "",
             "mode": mode_var.get(),
             "preset": preset_var.get(),
+            "style_id": int(sel_style_id),
             "style": style_var.get(),
             "key_scheme": key_scheme_var.get(),
             "custom_kb": dict(custom_kb_state),
@@ -2925,23 +3543,51 @@ def run_gui() -> None:
         }
         save_user_settings(data)
 
-    # 1. Header Bar
+    # 1. Header Bar (Title left, Subtitle + Live Language Switcher Pill right)
     hdr = tk.Frame(root, bg=HDR_BG, pady=10, padx=16)
     hdr.pack(fill="x", side="top")
-    tk.Label(hdr, text="幽游白书 · 魔强统一战 — AI 实时实战", font=FONT_TITLE, bg=HDR_BG, fg=FG).pack(side="left")
-    tk.Label(
+    hdr_title_lbl = tk.Label(hdr, text=L("hdr_title"), font=FONT_TITLE, bg=HDR_BG, fg=FG)
+    hdr_title_lbl.pack(side="left")
+
+    lang_pill = tk.Frame(hdr, bg=CARD2, highlightbackground=BORDER, highlightthickness=1)
+    lang_pill.pack(side="right", padx=(12, 0), pady=2)
+    btn_lang_zh = tk.Button(
+        lang_pill,
+        text="中文",
+        font=FONT_PILL,
+        relief="flat",
+        padx=9,
+        pady=2,
+        bd=0,
+        cursor="hand2",
+    )
+    btn_lang_zh.pack(side="left")
+    btn_lang_en = tk.Button(
+        lang_pill,
+        text="EN",
+        font=FONT_PILL,
+        relief="flat",
+        padx=9,
+        pady=2,
+        bd=0,
+        cursor="hand2",
+    )
+    btn_lang_en.pack(side="left")
+
+    hdr_sub_lbl = tk.Label(
         hdr,
-        text="经典 MD 四人格斗  ·  纯 CPU 60fps 原声对战",
+        text=L("hdr_sub"),
         font=FONT_SMALL,
         bg=HDR_BG,
         fg=GOLD,
-    ).pack(side="right", pady=2)
+    )
+    hdr_sub_lbl.pack(side="right", pady=2)
 
-    # 2. Persistent 3-Color ROM Status Strip (Red=Missing, Green=JP/CN Verified, Yellow=Other MD ROM)
+    # 2. Persistent 3-Color ROM Status Strip (Red=Missing, Green=Verified, Yellow=Other MD ROM)
     rom_bar = tk.Frame(root, bg=RED_BG, padx=14, pady=8, highlightbackground=RED_BD, highlightthickness=1)
     rom_bar.pack(fill="x", side="top", padx=14, pady=(10, 2))
 
-    rom_dot_lbl = tk.Label(rom_bar, text="●", font=("Microsoft YaHei UI", 11, "bold"), bg=RED_BG, fg=RED)
+    rom_dot_lbl = tk.Label(rom_bar, text="●", font=FONT_DOT, bg=RED_BG, fg=RED)
     rom_dot_lbl.pack(side="left", padx=(0, 8))
 
     rom_text_var = tk.StringVar(value="")
@@ -2950,7 +3596,7 @@ def run_gui() -> None:
 
     btn_pick_rom = tk.Button(
         rom_bar,
-        text="选择 / 更换 ROM",
+        text=L("btn_pick_rom"),
         font=FONT_SMALL,
         bg="#263654",
         fg=FG,
@@ -2969,15 +3615,15 @@ def run_gui() -> None:
 
     btn_start = tk.Button(
         bar,
-        text="▶ 启动实战",
-        font=("Microsoft YaHei UI", 11, "bold"),
+        text=L("btn_start"),
+        font=FONT_BTN_LG,
         bg=ACCENT,
         fg="white",
         activebackground="#1d4ed8",
         activeforeground="white",
         disabledforeground="#64748b",
         relief="flat",
-        padx=28,
+        padx=24,
         pady=6,
         cursor="hand2",
     )
@@ -2985,24 +3631,24 @@ def run_gui() -> None:
 
     btn_stop = tk.Button(
         bar,
-        text="■ 结束当前对局",
-        font=("Microsoft YaHei UI", 10),
+        text=L("btn_stop"),
+        font=FONT_BTN_MD,
         bg="#2d3b54",
         fg=FG,
         activebackground=RED,
         activeforeground="white",
         relief="flat",
-        padx=16,
+        padx=14,
         pady=6,
         state="disabled",
         cursor="hand2",
     )
-    btn_stop.pack(side="left", padx=(12, 8))
+    btn_stop.pack(side="left", padx=(10, 8))
 
     btn_replays = tk.Button(
         bar,
-        text="对局回放库",
-        font=("Microsoft YaHei UI", 10, "bold"),
+        text=L("btn_replays"),
+        font=FONT_BTN_MD_B,
         bg="#243452",
         fg=GOLD,
         activebackground=ACCENT,
@@ -3014,19 +3660,20 @@ def run_gui() -> None:
     )
     btn_replays.pack(side="left")
 
-    tk.Label(
+    bar_hotkeys_lbl = tk.Label(
         bar,
-        text="F5 秒重开  |  F9 随机换对手与场地  |  F10 显隐底部条  |  F11 暂停/接管 AI",
+        text=L("bar_hotkeys"),
         font=FONT_SMALL,
         bg=HDR_BG,
         fg=MUTED,
-    ).pack(side="right")
+    )
+    bar_hotkeys_lbl.pack(side="right")
 
     # 4. Main Two-Column Body
     body = tk.Frame(root, bg=BG, padx=14, pady=8)
     body.pack(fill="both", expand=True)
-    body.columnconfigure(0, weight=5)
-    body.columnconfigure(1, weight=4)
+    body.columnconfigure(0, weight=11)
+    body.columnconfigure(1, weight=9)
     body.rowconfigure(0, weight=1)
 
     left = tk.Frame(body, bg=BG)
@@ -3037,19 +3684,21 @@ def run_gui() -> None:
     # --- Left Card 1: Battle Mode ---
     card_mode = tk.Frame(left, bg=CARD, padx=12, pady=9, highlightbackground=BORDER, highlightthickness=1)
     card_mode.pack(fill="x", pady=(0, 8))
-    tk.Label(card_mode, text="1. 选择实战模式", font=FONT_H2, bg=CARD, fg=ACCENT_HI).pack(anchor="w", pady=(0, 4))
+    lbl_card1 = tk.Label(card_mode, text=L("card1_title"), font=FONT_H2, bg=CARD, fg=ACCENT_HI)
+    lbl_card1.pack(anchor="w", pady=(0, 4))
 
     init_mode = settings.get("mode", "1v1")
     if init_mode not in ("1v1", "2v2", "1v3", "ai_vs_ai"):
         init_mode = "1v1"
     mode_var = tk.StringVar(value=init_mode)
-    mode_desc_var = tk.StringVar(value=MODES[0][2])
+    mode_desc_var = tk.StringVar(value=L(f"mode_{init_mode}_desc"))
     human_1v3_var = tk.BooleanVar(value=False)
 
-    for mkey, mtitle, _ in MODES:
-        tk.Radiobutton(
+    mode_rbs: dict[str, tk.Radiobutton] = {}
+    for mkey, _mtitle, _ in MODES:
+        rb = tk.Radiobutton(
             card_mode,
-            text=mtitle,
+            text=L(f"mode_{mkey}_title"),
             variable=mode_var,
             value=mkey,
             font=FONT_BODY,
@@ -3060,7 +3709,9 @@ def run_gui() -> None:
             activeforeground=FG,
             anchor="w",
             cursor="hand2",
-        ).pack(fill="x", pady=1)
+        )
+        rb.pack(fill="x", pady=1)
+        mode_rbs[mkey] = rb
 
     def _bind_auto_wrap(container: tk.Widget, label: tk.Label, pad: int = 28) -> None:
         def _on_cfg(ev) -> None:
@@ -3077,7 +3728,7 @@ def run_gui() -> None:
 
     chk_1v3_human = tk.Checkbutton(
         card_mode,
-        text="1v3 开局直接由我操控 1P（按 F11 可随时呼叫 AI 救场）",
+        text=L("chk_1v3_human"),
         variable=human_1v3_var,
         font=FONT_SMALL,
         bg=CARD,
@@ -3091,19 +3742,21 @@ def run_gui() -> None:
     # --- Left Card 2: AI Difficulty (Clean 3 Tiers, Zero Debug Clutter!) ---
     card_ai = tk.Frame(left, bg=CARD, padx=12, pady=9, highlightbackground=BORDER, highlightthickness=1)
     card_ai.pack(fill="x", pady=(0, 8))
-    tk.Label(card_ai, text="2. 选择 AI 强度", font=FONT_H2, bg=CARD, fg=ACCENT_HI).pack(anchor="w", pady=(0, 4))
+    lbl_card2 = tk.Label(card_ai, text=L("card2_title"), font=FONT_H2, bg=CARD, fg=ACCENT_HI)
+    lbl_card2.pack(anchor="w", pady=(0, 4))
 
     init_preset = settings.get("preset", "agile")
     init_preset = PRESET_ALIASES.get(init_preset, init_preset)
     if init_preset not in PRESET_MAP:
         init_preset = "agile"
     preset_var = tk.StringVar(value=init_preset)
-    preset_desc_var = tk.StringVar(value=PRESET_MAP[init_preset].desc)
+    preset_desc_var = tk.StringVar(value=L(f"preset_{init_preset}_desc"))
 
+    preset_rbs: dict[str, tk.Radiobutton] = {}
     for p in PRESETS:
-        tk.Radiobutton(
+        rb = tk.Radiobutton(
             card_ai,
-            text=p.title,
+            text=L(f"preset_{p.key}_title"),
             variable=preset_var,
             value=p.key,
             font=FONT_BODY,
@@ -3114,16 +3767,29 @@ def run_gui() -> None:
             activeforeground=FG,
             anchor="w",
             cursor="hand2",
-        ).pack(fill="x", pady=1)
+        )
+        rb.pack(fill="x", pady=1)
+        preset_rbs[p.key] = rb
 
-    style_label_to_id: dict[str, int] = {label: sid for sid, label, _ in STYLE_INFO}
-    style_choices = [label for _, label, _ in STYLE_INFO]
-    init_style = settings.get("style", style_choices[0])
-    if init_style not in style_choices:
-        init_style = style_choices[0]
-    style_var = tk.StringVar(value=init_style)
+    # Resolve saved style_id across both legacy ZH string and modern integer style_id
+    all_style_label_to_id: dict[str, int] = {
+        **{label: sid for sid, label, _ in STYLE_INFO},
+        **{label: sid for sid, label, _ in STYLE_INFO_EN},
+    }
+    raw_sid = settings.get("style_id")
+    if isinstance(raw_sid, int) and raw_sid in (-1, 0, 1, 2, 3):
+        init_style_id = raw_sid
+    else:
+        init_style_id = all_style_label_to_id.get(str(settings.get("style", "")), -1)
+
+    init_styles = get_style_list(init_lang)
+    style_label_to_id: dict[str, int] = {label: sid for sid, label, _ in init_styles}
+    style_choices = [label for _, label, _ in init_styles]
+    init_style_lbl = next((label for sid, label, _ in init_styles if sid == init_style_id), style_choices[0])
+    style_var = tk.StringVar(value=init_style_lbl)
     style_row = tk.Frame(card_ai, bg=CARD)
-    tk.Label(style_row, text="战斗流派:", font=FONT_BODY, bg=CARD, fg=GOLD, width=10, anchor="w").pack(side="left")
+    lbl_style = tk.Label(style_row, text=L("lbl_style"), font=FONT_BODY, bg=CARD, fg=GOLD, width=11, anchor="w")
+    lbl_style.pack(side="left")
     cb_style = ttk.Combobox(style_row, textvariable=style_var, values=style_choices, state="readonly", width=34, font=FONT_SMALL, style="Dark.TCombobox")
     cb_style.pack(side="left", fill="x", expand=True)
 
@@ -3134,11 +3800,18 @@ def run_gui() -> None:
     # --- Left Card 3: Roster, Stage & Controls (Fixed Dark Dropdowns + Custom Keyboard & Gamepad!) ---
     card_opt = tk.Frame(left, bg=CARD, padx=12, pady=9, highlightbackground=BORDER, highlightthickness=1)
     card_opt.pack(fill="x")
-    tk.Label(card_opt, text="3. 阵容、场地与按键设置", font=FONT_H2, bg=CARD, fg=ACCENT_HI).pack(anchor="w", pady=(0, 5))
+    lbl_card3 = tk.Label(card_opt, text=L("card3_title"), font=FONT_H2, bg=CARD, fg=ACCENT_HI)
+    lbl_card3.pack(anchor="w", pady=(0, 5))
 
-    char_label_to_id: dict[str, str] = {"随机角色": "random", **{cn: str(cid) for cid, (cn, _en) in CHAR_INFO.items()}}
+    def _build_char_map(lang_code: str) -> dict[str, str]:
+        return {tr(lang_code, "random_char"): "random", **{get_char_name(cid, lang_code): str(cid) for cid in CHAR_IDS}}
+
+    def _build_stage_map(lang_code: str) -> dict[str, str]:
+        return {name: ("random" if sid < 0 else str(sid)) for sid, name in get_stage_list(lang_code)}
+
+    char_label_to_id: dict[str, str] = _build_char_map(init_lang)
     char_choices = list(char_label_to_id.keys())
-    stage_label_to_id: dict[str, str] = {name: ("random" if sid < 0 else str(sid)) for sid, name in STAGE_INFO}
+    stage_label_to_id: dict[str, str] = _build_stage_map(init_lang)
     stage_choices = list(stage_label_to_id.keys())
 
     slot_a_var = tk.StringVar(value=char_choices[0])
@@ -3149,28 +3822,29 @@ def run_gui() -> None:
 
     r_f1 = tk.Frame(card_opt, bg=CARD)
     r_f1.pack(fill="x", pady=2)
-    lbl_a = tk.Label(r_f1, text="我方 1P:", font=FONT_BODY, bg=CARD, fg=ACCENT_HI, width=10, anchor="w")
+    lbl_a = tk.Label(r_f1, text=L("slot_p1_you"), font=FONT_BODY, bg=CARD, fg=ACCENT_HI, width=11, anchor="w")
     lbl_a.pack(side="left")
     cb_a = ttk.Combobox(r_f1, textvariable=slot_a_var, values=char_choices, state="readonly", width=15, font=FONT_SMALL, style="Dark.TCombobox")
     cb_a.pack(side="left", fill="x", expand=True, padx=(0, 10))
-    lbl_b = tk.Label(r_f1, text="AI 2P:", font=FONT_BODY, bg=CARD, fg=GOLD, width=10, anchor="w")
+    lbl_b = tk.Label(r_f1, text=L("slot_p2_ai"), font=FONT_BODY, bg=CARD, fg=GOLD, width=11, anchor="w")
     lbl_b.pack(side="left")
     cb_b = ttk.Combobox(r_f1, textvariable=slot_b_var, values=char_choices, state="readonly", width=15, font=FONT_SMALL, style="Dark.TCombobox")
     cb_b.pack(side="left", fill="x", expand=True)
 
     r_f2 = tk.Frame(card_opt, bg=CARD)
-    lbl_c = tk.Label(r_f2, text="敌方 CP1:", font=FONT_BODY, bg=CARD, fg=FG, width=10, anchor="w")
+    lbl_c = tk.Label(r_f2, text=L("slot_cp1"), font=FONT_BODY, bg=CARD, fg=FG, width=11, anchor="w")
     lbl_c.pack(side="left")
     cb_c = ttk.Combobox(r_f2, textvariable=slot_c_var, values=char_choices, state="readonly", width=15, font=FONT_SMALL, style="Dark.TCombobox")
     cb_c.pack(side="left", fill="x", expand=True, padx=(0, 10))
-    lbl_d = tk.Label(r_f2, text="敌方 CP2:", font=FONT_BODY, bg=CARD, fg=FG, width=10, anchor="w")
+    lbl_d = tk.Label(r_f2, text=L("slot_cp2"), font=FONT_BODY, bg=CARD, fg=FG, width=11, anchor="w")
     lbl_d.pack(side="left")
     cb_d = ttk.Combobox(r_f2, textvariable=slot_d_var, values=char_choices, state="readonly", width=15, font=FONT_SMALL, style="Dark.TCombobox")
     cb_d.pack(side="left", fill="x", expand=True)
 
     r_stage = tk.Frame(card_opt, bg=CARD)
     r_stage.pack(fill="x", pady=2)
-    tk.Label(r_stage, text="对战场地:", font=FONT_BODY, bg=CARD, fg=FG, width=10, anchor="w").pack(side="left")
+    lbl_stage = tk.Label(r_stage, text=L("lbl_stage"), font=FONT_BODY, bg=CARD, fg=FG, width=11, anchor="w")
+    lbl_stage.pack(side="left")
     cb_stage = ttk.Combobox(r_stage, textvariable=stage_var, values=stage_choices, state="readonly", width=26, font=FONT_SMALL, style="Dark.TCombobox")
     cb_stage.pack(side="left", fill="x", expand=True)
 
@@ -3185,17 +3859,22 @@ def run_gui() -> None:
 
     r2 = tk.Frame(card_opt, bg=CARD)
     r2.pack(fill="x", pady=(4, 2))
-    tk.Label(r2, text="按键方案:", font=FONT_BODY, bg=CARD, fg=FG, width=10, anchor="w").pack(side="left")
-    tk.Radiobutton(r2, text="WASD 推荐", variable=key_scheme_var, value="wasd", font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2").pack(side="left", padx=(0, 6))
-    tk.Radiobutton(r2, text="方向键街机", variable=key_scheme_var, value="arrows", font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2").pack(side="left", padx=(0, 6))
-    tk.Radiobutton(r2, text="自定义", variable=key_scheme_var, value="custom", font=FONT_SMALL, bg=CARD, fg=GOLD, selectcolor=CARD2, activebackground=CARD, activeforeground=GOLD, cursor="hand2").pack(side="left")
+    lbl_scheme = tk.Label(r2, text=L("lbl_scheme"), font=FONT_BODY, bg=CARD, fg=FG, width=11, anchor="w")
+    lbl_scheme.pack(side="left")
+    rb_wasd = tk.Radiobutton(r2, text=L("scheme_wasd"), variable=key_scheme_var, value="wasd", font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2")
+    rb_wasd.pack(side="left", padx=(0, 6))
+    rb_arrows = tk.Radiobutton(r2, text=L("scheme_arrows"), variable=key_scheme_var, value="arrows", font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2")
+    rb_arrows.pack(side="left", padx=(0, 6))
+    rb_custom = tk.Radiobutton(r2, text=L("scheme_custom"), variable=key_scheme_var, value="custom", font=FONT_SMALL, bg=CARD, fg=GOLD, selectcolor=CARD2, activebackground=CARD, activeforeground=GOLD, cursor="hand2")
+    rb_custom.pack(side="left")
 
     r2_btns = tk.Frame(card_opt, bg=CARD)
     r2_btns.pack(fill="x", pady=(2, 3))
-    tk.Label(r2_btns, text="", bg=CARD, width=10).pack(side="left")
+    lbl_btns_pad = tk.Label(r2_btns, text="", bg=CARD, width=10)
+    lbl_btns_pad.pack(side="left")
     btn_kb_cfg = tk.Button(
         r2_btns,
-        text="自定义键盘按键",
+        text=L("btn_kb_cfg"),
         font=FONT_SMALL,
         bg="#243452",
         fg=FG,
@@ -3209,7 +3888,7 @@ def run_gui() -> None:
     btn_kb_cfg.pack(side="left", padx=(0, 8))
     btn_pad_cfg = tk.Button(
         r2_btns,
-        text="自定义手柄按键",
+        text=L("btn_pad_cfg"),
         font=FONT_SMALL,
         bg="#243452",
         fg=GOLD,
@@ -3228,17 +3907,22 @@ def run_gui() -> None:
     record_replay_var = tk.BooleanVar(value=bool(settings.get("record_replay", True)))
     r3 = tk.Frame(card_opt, bg=CARD)
     r3.pack(fill="x", pady=2)
-    tk.Label(r3, text="画面缩放:", font=FONT_BODY, bg=CARD, fg=FG, width=10, anchor="w").pack(side="left")
+    lbl_zoom = tk.Label(r3, text=L("lbl_zoom"), font=FONT_BODY, bg=CARD, fg=FG, width=10, anchor="w")
+    lbl_zoom.pack(side="left")
     for z in (2, 3, 4):
-        tk.Radiobutton(r3, text=f"{z}x", variable=zoom_var, value=z, font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2").pack(side="left", padx=2)
-    tk.Checkbutton(r3, text="游戏原声", variable=sound_var, font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2").pack(side="left", padx=(10, 4))
-    tk.Checkbutton(r3, text="自动存回放", variable=record_replay_var, font=FONT_SMALL, bg=CARD, fg=ACCENT_HI, selectcolor=CARD2, activebackground=CARD, activeforeground=ACCENT_HI, cursor="hand2").pack(side="left", padx=(2, 4))
-    tk.Checkbutton(r3, text="改版手动进局", variable=compat_manual_var, font=FONT_SMALL, bg=CARD, fg=MUTED, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2").pack(side="left")
+        tk.Radiobutton(r3, text=f"{z}x", variable=zoom_var, value=z, font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2").pack(side="left", padx=1)
+    chk_sound = tk.Checkbutton(r3, text=L("chk_sound"), variable=sound_var, font=FONT_SMALL, bg=CARD, fg=FG, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2")
+    chk_sound.pack(side="left", padx=(6, 2))
+    chk_replay = tk.Checkbutton(r3, text=L("chk_replay"), variable=record_replay_var, font=FONT_SMALL, bg=CARD, fg=ACCENT_HI, selectcolor=CARD2, activebackground=CARD, activeforeground=ACCENT_HI, cursor="hand2")
+    chk_replay.pack(side="left", padx=(1, 2))
+    chk_compat = tk.Checkbutton(r3, text=L("chk_compat"), variable=compat_manual_var, font=FONT_SMALL, bg=CARD, fg=MUTED, selectcolor=CARD2, activebackground=CARD, activeforeground=FG, cursor="hand2")
+    chk_compat.pack(side="left")
 
     # --- Right Card 1: Clear AI Auto-Takeover & Version Badge Explanation ---
     card_takeover = tk.Frame(right, bg=CARD, padx=12, pady=9, highlightbackground=BORDER, highlightthickness=1)
     card_takeover.pack(fill="x", pady=(0, 8))
-    tk.Label(card_takeover, text="AI 自动接管与画面标识说明", font=FONT_H2, bg=CARD, fg=GREEN).pack(anchor="w", pady=(0, 4))
+    lbl_right1 = tk.Label(card_takeover, text=L("right1_title"), font=FONT_H2, bg=CARD, fg=GREEN)
+    lbl_right1.pack(anchor="w", pady=(0, 4))
 
     takeover_txt = tk.Text(
         card_takeover,
@@ -3248,8 +3932,8 @@ def run_gui() -> None:
         relief="flat",
         borderwidth=0,
         highlightthickness=0,
-        wrap="char",
-        height=7,
+        wrap="word" if init_lang == "en" else "char",
+        height=8,
         padx=10,
         pady=8,
         cursor="arrow",
@@ -3260,19 +3944,20 @@ def run_gui() -> None:
     # --- Right Card 2: Active Keybind Cheat Sheet + Friendly Status ---
     card_keys = tk.Frame(right, bg=CARD, padx=12, pady=9, highlightbackground=BORDER, highlightthickness=1)
     card_keys.pack(fill="both", expand=True)
-    tk.Label(card_keys, text="当前按键速查（键盘 & Xbox/PS 手柄即插即用）", font=FONT_H2, bg=CARD, fg=GOLD).pack(anchor="w", pady=(0, 4))
+    lbl_right2 = tk.Label(card_keys, text=L("right2_title"), font=FONT_H2, bg=CARD, fg=GOLD)
+    lbl_right2.pack(anchor="w", pady=(0, 4))
 
     keymap_lbl = tk.Label(card_keys, text="", font=FONT_MONO, bg=CARD2, fg=FG, justify="left", anchor="nw", padx=10, pady=7)
     keymap_lbl.pack(fill="x")
 
-    status_var = tk.StringVar(value="就绪：确认上方 ROM 为绿灯/黄灯后，点击左下角【▶ 启动实战】即可开打。")
+    status_var = tk.StringVar(value=L("status_ready_no_rom"))
     lbl_status = tk.Label(card_keys, textvariable=status_var, font=FONT_BOLD, bg=CARD, fg=ACCENT_HI, wraplength=560, justify="left", anchor="w")
     lbl_status.pack(fill="x", pady=(8, 2))
     _bind_auto_wrap(card_keys, lbl_status, pad=26)
 
     tip_lbl = tk.Label(
         card_keys,
-        text="提示：键盘游玩请切换至英文输入法；超必杀条件为血量 ≤ 50%（黄/红血）且灵气攒满（200）。",
+        text=L("tip_bottom"),
         font=FONT_SMALL,
         bg=CARD,
         fg=MUTED,
@@ -3294,81 +3979,75 @@ def run_gui() -> None:
 
     def refresh_rom_banner() -> None:
         info = rom_state.get("info")
+        cur_lang = lang_var.get()
         if not info:
             rom_bar.configure(bg=RED_BG, highlightbackground=RED_BD)
             rom_dot_lbl.configure(bg=RED_BG, fg=RED)
             rom_text_lbl.configure(bg=RED_BG, fg="#fecaca")
-            rom_text_var.set("未加载游戏 ROM — 请点击右侧【选择 / 更换 ROM】导入（支持 .md / .bin / .gen / .smd / .zip，只需导入一次）")
+            rom_text_var.set(L("rom_missing"))
             if session_holder["cur"] is None:
                 btn_start.configure(state="disabled", bg="#263248")
             return
 
         tier = info.get("tier", "yellow")
         fname = info.get("name", "")
-        label = info.get("label", "")
+        label = get_rom_label(info, cur_lang)
         if tier == "green":
             rom_bar.configure(bg=GREEN_BG, highlightbackground=GREEN_BD)
             rom_dot_lbl.configure(bg=GREEN_BG, fg=GREEN)
             rom_text_lbl.configure(bg=GREEN_BG, fg="#bbf7d0")
-            rom_text_var.set(f"已加载 ROM：{label}  [{fname}]")
+            rom_text_var.set(L("rom_loaded", label=label, fname=fname))
         else:
             rom_bar.configure(bg=YELLOW_BG, highlightbackground=YELLOW_BD)
             rom_dot_lbl.configure(bg=YELLOW_BG, fg=GOLD)
             rom_text_lbl.configure(bg=YELLOW_BG, fg="#fde68a")
-            rom_text_var.set(f"已加载 ROM：{label}  [{fname}]")
+            rom_text_var.set(L("rom_loaded", label=label, fname=fname))
 
         if session_holder["cur"] is None:
             btn_start.configure(state="normal", bg=ACCENT)
 
     def pick_rom_file() -> None:
+        cur_lang = lang_var.get()
         init_dir = str(ROMS_DIR if ROMS_DIR.exists() else ROOT)
         fp = filedialog.askopenfilename(
-            title="选择《幽游白书：魔强统一战》ROM 文件（支持 .md / .bin / .gen / .smd / .zip）",
+            title=L("dlg_rom_title"),
             initialdir=init_dir,
             filetypes=[
-                ("世嘉 MD ROM / 压缩包", "*.md *.bin *.gen *.smd *.zip"),
-                ("所有文件", "*.*"),
+                (L("dlg_rom_ft1"), "*.md *.bin *.gen *.smd *.zip"),
+                (L("dlg_rom_ft2"), "*.*"),
             ],
         )
         if not fp:
             return
         try:
-            info = import_rom_file(Path(fp), persist_copy=True)
+            info = import_rom_file(Path(fp), persist_copy=True, lang=cur_lang)
             rom_state["info"] = info
             persist_current_settings()
             refresh_rom_banner()
             if info["tier"] == "green":
-                status_var.set(f"ROM 校验通过：{info['label']}（已永久记住，下次直接开打！）")
-                lbl_status.configure(fg=GREEN)
+                set_idle_status("status_rom_green", GREEN, label=get_rom_label(info, cur_lang))
             else:
-                status_var.set("已加载其它版本 ROM（黄灯兼容放行，已记住；如遇菜单异常可勾选「改版手动进局」）")
-                lbl_status.configure(fg=GOLD)
+                set_idle_status("status_rom_yellow", GOLD)
         except Exception as exc:
-            messagebox.showerror("ROM 导入失败", f"无法识别所选文件：\n\n{exc}")
+            messagebox.showerror(L("err_rom_title"), L("err_rom_msg", exc=exc))
 
     btn_pick_rom.configure(command=pick_rom_file)
 
     def refresh_takeover_guide(*_) -> None:
         m = mode_var.get()
         p = PRESET_MAP[preset_var.get()]
-        ckpt_p, badge = p.resolve_ckpt_and_tag(m)
+        _ckpt_p, badge = p.resolve_ckpt_and_tag(m)
         if m == "1v1":
-            seat_txt = "• 自动接管：开战后自动进入对局（无需游戏内选人），你操控【1P】，AI 自动接管【2P 对手席】。"
+            seat_txt = L("guide_1v1")
         elif m == "2v2":
-            seat_txt = "• 自动接管：你操控【1P】，AI 自动接管【2P 作为你的队友】，共同挑战 2 名最高难度电脑。"
+            seat_txt = L("guide_2v2")
         elif m == "1v3":
-            if human_1v3_var.get():
-                seat_txt = "• 自动接管：开局由你亲自操控【1P】一打三；危机时刻随时按【F11】即可让 AI 瞬间接管 1P 救场！"
-            else:
-                seat_txt = "• 自动接管：AI 自动接管【1P】独战 3 名最高难度电脑；随时按【F11】可切换由你接管 1P！"
+            seat_txt = L("guide_1v3_h") if human_1v3_var.get() else L("guide_1v3_a")
         else:
-            seat_txt = "• 自动接管：AI 自动同时接管【1P 与 2P】展开巅峰内战；随时按【F11】可接管 1P 亲自下场！"
+            seat_txt = L("guide_ai")
 
-        badge_txt = (
-            f"• 画面版本徽章：战斗画面中，由 AI 接管的角色血条上方会自动显示像素版本号徽章【{badge}】"
-            "（未标徽章的即真人玩家或游戏原版电脑，方便实战分辨与录屏直播）。"
-        )
-        hotkey_txt = "• 随时控制：F11 暂停/恢复 AI 接管 · F5 0.3秒重开 · F9 随机换对手与场地 · F10 隐藏/显示底部文字。"
+        badge_txt = L("guide_badge", badge=badge)
+        hotkey_txt = L("guide_hotkey")
         full_txt = f"{seat_txt}\n\n{badge_txt}\n\n{hotkey_txt}"
         takeover_txt.configure(state="normal")
         takeover_txt.delete("1.0", "end")
@@ -3376,33 +4055,44 @@ def run_gui() -> None:
         takeover_txt.configure(state="disabled")
 
     def refresh_keymap(*_) -> None:
+        cur_lang = lang_var.get()
         kb = get_active_kb_map()
-        sc_name = {"wasd": "WASD 推荐方案", "arrows": "方向键街机方案", "custom": "个人自定义方案"}.get(key_scheme_var.get(), "")
-        pa = format_pad_tokens(custom_pad_state.get("A", []))
-        pb = format_pad_tokens(custom_pad_state.get("B", []))
-        pc = format_pad_tokens(custom_pad_state.get("C", []))
-        px = format_pad_tokens(custom_pad_state.get("X", []))
-        py = format_pad_tokens(custom_pad_state.get("Y", []))
-        pz = format_pad_tokens(custom_pad_state.get("Z", []))
-        pst = format_pad_tokens(custom_pad_state.get("Start", []))
+        sc_key = key_scheme_var.get()
+        sc_name = L(f"km_scheme_{sc_key}") if sc_key in ("wasd", "arrows", "custom") else ""
+        pa = format_pad_tokens(custom_pad_state.get("A", []), lang=cur_lang)
+        pb = format_pad_tokens(custom_pad_state.get("B", []), lang=cur_lang)
+        pc = format_pad_tokens(custom_pad_state.get("C", []), lang=cur_lang)
+        px = format_pad_tokens(custom_pad_state.get("X", []), lang=cur_lang)
+        py = format_pad_tokens(custom_pad_state.get("Y", []), lang=cur_lang)
+        pz = format_pad_tokens(custom_pad_state.get("Z", []), lang=cur_lang)
+        pst = format_pad_tokens(custom_pad_state.get("Start", []), lang=cur_lang)
         f_k = lambda k: format_kb_token(kb[k])
-        txt = (
-            f"【1P 当前按键 — {sc_name}】\n"
-            f"  移动 / 跳跃 : {f_k('Up')} / {f_k('Down')} / {f_k('Left')} / {f_k('Right')}   (手柄: 十字键 / 左摇杆)\n"
-            f"  轻攻 / 必杀 : {f_k('A'):<10s}   (手柄: {pa})\n"
-            f"  重攻 / 聚气 : {f_k('B'):<10s}   (手柄: {pb} · 长按聚气)\n"
-            f"  防御 (长按) : {f_k('C'):<10s}   (手柄: {pc})\n"
-            f"  后撤 / 换线 : {f_k('X')} / {f_k('Y'):<6s}   (手柄: {px} / {py})\n"
-            f"  前冲 / 暂停 : {f_k('Z')} / {f_k('Start'):<6s}   (手柄: {pz} / {pst})\n"
-            "──────────────────────────────────────────\n"
-            "  ⚠ 键盘游玩请切换至英文输入法，避免按键被拦截\n"
-            "  手柄插上即玩；点左侧【自定义手柄按键】可直接按手柄改键"
+        hdr_line = L("km_header", scheme=sc_name)
+        body_txt = L(
+            "km_body",
+            up=f_k("Up"),
+            down=f_k("Down"),
+            left=f_k("Left"),
+            right=f_k("Right"),
+            a=f_k("A"),
+            b=f_k("B"),
+            c=f_k("C"),
+            xy=f"{f_k('X')} / {f_k('Y')}",
+            zst=f"{f_k('Z')} / {f_k('Start')}",
+            pa=pa,
+            pb=pb,
+            pc=pc,
+            px=px,
+            py=py,
+            pz=pz,
+            pst=pst,
         )
-        keymap_lbl.configure(text=txt)
+        keymap_lbl.configure(text=f"{hdr_line}\n{body_txt}")
 
     def open_kb_dialog() -> None:
+        cur_lang = lang_var.get()
         dlg = tk.Toplevel(root)
-        dlg.title("自定义键盘按键")
+        dlg.title(L("kb_title"))
         dlg.configure(bg=BG)
         dlg.transient(root)
         dlg.grab_set()
@@ -3412,9 +4102,9 @@ def run_gui() -> None:
         listening: dict[str, str | None] = {"key": None}
         btn_widgets: dict[str, tk.Button] = {}
 
-        tk.Label(dlg, text="自定义 1P 键盘按键", font=FONT_H2, bg=BG, fg=ACCENT_HI).pack(anchor="w", padx=16, pady=(12, 2))
-        hint_var = tk.StringVar(value="点击右侧按钮后，直接按下你想绑定的键盘按键即可（按 Esc 取消监听；F5/F9/F10/F11 为系统热键）")
-        hint_lbl = tk.Label(dlg, textvariable=hint_var, font=FONT_SMALL, bg=BG, fg=MUTED, wraplength=500, justify="left")
+        tk.Label(dlg, text=L("kb_hdr"), font=FONT_H2, bg=BG, fg=ACCENT_HI).pack(anchor="w", padx=16, pady=(12, 2))
+        hint_var = tk.StringVar(value=L("kb_hint"))
+        hint_lbl = tk.Label(dlg, textvariable=hint_var, font=FONT_SMALL, bg=BG, fg=MUTED, wraplength=560, justify="left")
         hint_lbl.pack(anchor="w", padx=16, pady=(0, 8))
 
         grid_f = tk.Frame(dlg, bg=CARD, padx=14, pady=10, highlightbackground=BORDER, highlightthickness=1)
@@ -3423,20 +4113,22 @@ def run_gui() -> None:
         def refresh_btns() -> None:
             for k, b in btn_widgets.items():
                 if listening["key"] == k:
-                    b.configure(text="请按键...", bg="#78350f", fg="#fde68a")
+                    b.configure(text=L("kb_wait_btn"), bg="#78350f", fg="#fde68a")
                 else:
                     b.configure(text=format_kb_token(working_kb.get(k, "")), bg=CARD2, fg=FG)
 
         def start_listen(act_key: str, act_label: str) -> None:
             listening["key"] = act_key
-            hint_var.set(f"正在等待设置【{act_label}】— 请直接按下新按键（按 Esc 取消）")
+            hint_var.set(L("kb_wait_hint", label=act_label))
             hint_lbl.configure(fg=GOLD)
             refresh_btns()
 
+        act_lbl_w = 20 if cur_lang == "en" else 16
         for idx, (short_k, _biz_k, cn_label) in enumerate(KB_ACTIONS):
             r_i = idx // 2
             c_i = (idx % 2) * 2
-            tk.Label(grid_f, text=cn_label, font=FONT_SMALL, bg=CARD, fg=FG, width=16, anchor="w").grid(row=r_i, column=c_i, sticky="w", padx=(0, 6), pady=4)
+            disp_lbl = get_kb_action_label(short_k, cn_label, cur_lang)
+            tk.Label(grid_f, text=disp_lbl, font=FONT_SMALL, bg=CARD, fg=FG, width=act_lbl_w, anchor="w").grid(row=r_i, column=c_i, sticky="w", padx=(0, 6), pady=4)
             b = tk.Button(
                 grid_f,
                 text=format_kb_token(working_kb.get(short_k, "")),
@@ -3446,10 +4138,10 @@ def run_gui() -> None:
                 activebackground=ACCENT,
                 activeforeground="white",
                 relief="flat",
-                width=11,
+                width=12,
                 pady=3,
                 cursor="hand2",
-                command=lambda k=short_k, lb=cn_label: start_listen(k, lb),
+                command=lambda k=short_k, lb=disp_lbl: start_listen(k, lb),
             )
             b.grid(row=r_i, column=c_i + 1, sticky="ew", padx=(0, 14 if c_i == 0 else 0), pady=4)
             btn_widgets[short_k] = b
@@ -3460,25 +4152,25 @@ def run_gui() -> None:
                 return
             if event.keysym == "Escape" or getattr(event, "keycode", 0) == 0x1B:
                 listening["key"] = None
-                hint_var.set("已取消当前按键监听。")
+                hint_var.set(L("kb_cancel_hint"))
                 hint_lbl.configure(fg=MUTED)
                 refresh_btns()
                 return
             mapped = tk_event_to_bizhawk(event)
             if not mapped:
-                hint_var.set(f"按键 {event.keysym} 暂不支持绑定（或为系统保留热键），请换一个按键。")
+                hint_var.set(L("kb_unsup_hint", key=event.keysym))
                 hint_lbl.configure(fg=RED)
                 return
-            dup = [lbl for sk, _, lbl in KB_ACTIONS if sk != cur and working_kb.get(sk) == mapped]
+            dup = [get_kb_action_label(sk, lbl, cur_lang) for sk, _, lbl in KB_ACTIONS if sk != cur and working_kb.get(sk) == mapped]
             working_kb[cur] = mapped
             listening["key"] = None
             refresh_btns()
             nice = format_kb_token(mapped)
             if dup:
-                hint_var.set(f"已设为 {nice}（注意：与「{dup[0]}」键位重复，建议改开避免冲突）")
+                hint_var.set(L("kb_dup_hint", nice=nice, dup=dup[0]))
                 hint_lbl.configure(fg=GOLD)
             else:
-                hint_var.set(f"绑定成功：{nice} ({mapped})")
+                hint_var.set(L("kb_ok_hint", nice=nice, mapped=mapped))
                 hint_lbl.configure(fg=GREEN)
 
         dlg.bind("<KeyPress>", on_key_press)
@@ -3491,11 +4183,11 @@ def run_gui() -> None:
             working_kb.update(preset_dict)
             listening["key"] = None
             refresh_btns()
-            hint_var.set(f"已填入「{title}」，点右侧保存即可生效。")
+            hint_var.set(L("kb_preset_loaded", title=title))
             hint_lbl.configure(fg=ACCENT_HI)
 
-        tk.Button(foot, text="填入 WASD 预设", font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_preset_in_dlg(KB_PRESET_WASD, "WASD 预设")).pack(side="left", padx=(0, 6))
-        tk.Button(foot, text="填入方向键预设", font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_preset_in_dlg(KB_PRESET_ARROWS, "方向键预设")).pack(side="left")
+        tk.Button(foot, text=L("kb_preset_wasd"), font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_preset_in_dlg(KB_PRESET_WASD, L("kb_preset_wasd_name"))).pack(side="left", padx=(0, 6))
+        tk.Button(foot, text=L("kb_preset_arrows"), font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_preset_in_dlg(KB_PRESET_ARROWS, L("kb_preset_arrows_name"))).pack(side="left")
 
         def save_and_close() -> None:
             custom_kb_state.clear()
@@ -3510,8 +4202,8 @@ def run_gui() -> None:
             refresh_keymap()
             dlg.destroy()
 
-        tk.Button(foot, text="保存生效", font=FONT_BOLD, bg=ACCENT, fg="white", relief="flat", padx=18, pady=4, cursor="hand2", command=save_and_close).pack(side="right")
-        tk.Button(foot, text="取消", font=FONT_SMALL, bg="#2d3b54", fg=FG, relief="flat", padx=12, pady=4, cursor="hand2", command=dlg.destroy).pack(side="right", padx=(0, 8))
+        tk.Button(foot, text=L("btn_save"), font=FONT_BOLD, bg=ACCENT, fg="white", relief="flat", padx=18, pady=4, cursor="hand2", command=save_and_close).pack(side="right")
+        tk.Button(foot, text=L("btn_cancel"), font=FONT_SMALL, bg="#2d3b54", fg=FG, relief="flat", padx=12, pady=4, cursor="hand2", command=dlg.destroy).pack(side="right", padx=(0, 8))
 
         dlg.update_idletasks()
         dw, dh = dlg.winfo_reqwidth(), dlg.winfo_reqheight()
@@ -3520,8 +4212,9 @@ def run_gui() -> None:
         dlg.geometry(f"+{dx}+{dy}")
 
     def open_gamepad_dialog() -> None:
+        cur_lang = lang_var.get()
         dlg = tk.Toplevel(root)
-        dlg.title("自定义手柄按键与实时测试")
+        dlg.title(L("pad_title"))
         dlg.configure(bg=BG)
         dlg.transient(root)
         dlg.grab_set()
@@ -3534,21 +4227,21 @@ def run_gui() -> None:
         btn_widgets: dict[str, tk.Button] = {}
         closed_flag = {"done": False}
 
-        tk.Label(dlg, text="自定义 1P 手柄按键（支持 Xbox / PS / Switch / USB 手柄与街机摇杆）", font=FONT_H2, bg=BG, fg=GOLD).pack(anchor="w", padx=16, pady=(12, 4))
+        tk.Label(dlg, text=L("pad_hdr"), font=FONT_H2, bg=BG, fg=GOLD).pack(anchor="w", padx=16, pady=(12, 4))
 
         # Live controller connection & real-time press monitor bar
         live_bar = tk.Frame(dlg, bg=CARD2, padx=12, pady=7, highlightbackground=BORDER, highlightthickness=1)
         live_bar.pack(fill="x", padx=16, pady=(0, 8))
         live_dot = tk.Label(live_bar, text="●", font=FONT_BOLD, bg=CARD2, fg=GOLD)
         live_dot.pack(side="left", padx=(0, 6))
-        live_status_var = tk.StringVar(value="正在检测手柄连接（插上手柄后自动识别，无需重启）...")
+        live_status_var = tk.StringVar(value=L("pad_detecting"))
         live_status_lbl = tk.Label(live_bar, textvariable=live_status_var, font=FONT_SMALL, bg=CARD2, fg=FG, anchor="w")
         live_status_lbl.pack(side="left", fill="x", expand=True)
-        live_press_var = tk.StringVar(value="实时按键：无")
+        live_press_var = tk.StringVar(value=L("pad_live_none"))
         tk.Label(live_bar, textvariable=live_press_var, font=FONT_MONO, bg=CARD2, fg=ACCENT_HI).pack(side="right")
 
-        hint_var = tk.StringVar(value="点击任意动作按钮进入监听状态，然后直接按下手柄对应按键即可完成绑定（按 Esc 取消监听）。")
-        hint_lbl = tk.Label(dlg, textvariable=hint_var, font=FONT_SMALL, bg=BG, fg=MUTED, wraplength=600, justify="left")
+        hint_var = tk.StringVar(value=L("pad_hint"))
+        hint_lbl = tk.Label(dlg, textvariable=hint_var, font=FONT_SMALL, bg=BG, fg=MUTED, wraplength=660, justify="left")
         hint_lbl.pack(anchor="w", padx=16, pady=(0, 8))
 
         grid_f = tk.Frame(dlg, bg=CARD, padx=14, pady=10, highlightbackground=BORDER, highlightthickness=1)
@@ -3557,33 +4250,36 @@ def run_gui() -> None:
         def refresh_btns() -> None:
             for k, b in btn_widgets.items():
                 if listening["key"] == k:
-                    b.configure(text="请按手柄键...", bg="#78350f", fg="#fde68a")
+                    b.configure(text=L("pad_wait_btn"), bg="#78350f", fg="#fde68a")
                 else:
-                    b.configure(text=format_pad_tokens(working_pad.get(k, [])), bg=CARD2, fg=FG)
+                    b.configure(text=format_pad_tokens(working_pad.get(k, []), lang=cur_lang), bg=CARD2, fg=FG)
 
         def start_listen(act_key: str, act_label: str) -> None:
             listening["key"] = act_key
-            hint_var.set(f"正在等待设置【{act_label}】— 请直接按下手柄上的按键 / 十字键 / 扳机（按 Esc 取消）")
+            hint_var.set(L("pad_wait_hint", label=act_label))
             hint_lbl.configure(fg=GOLD)
             refresh_btns()
 
+        act_lbl_w = 20 if cur_lang == "en" else 16
+        pad_btn_w = 22 if cur_lang == "en" else 18
         for idx, (short_k, _biz_k, cn_label) in enumerate(KB_ACTIONS):
             r_i = idx // 2
             c_i = (idx % 2) * 2
-            tk.Label(grid_f, text=cn_label, font=FONT_SMALL, bg=CARD, fg=FG, width=16, anchor="w").grid(row=r_i, column=c_i, sticky="w", padx=(0, 6), pady=4)
+            disp_lbl = get_kb_action_label(short_k, cn_label, cur_lang)
+            tk.Label(grid_f, text=disp_lbl, font=FONT_SMALL, bg=CARD, fg=FG, width=act_lbl_w, anchor="w").grid(row=r_i, column=c_i, sticky="w", padx=(0, 6), pady=4)
             b = tk.Button(
                 grid_f,
-                text=format_pad_tokens(working_pad.get(short_k, [])),
+                text=format_pad_tokens(working_pad.get(short_k, []), lang=cur_lang),
                 font=FONT_SMALL,
                 bg=CARD2,
                 fg=FG,
                 activebackground=ACCENT,
                 activeforeground="white",
                 relief="flat",
-                width=18,
+                width=pad_btn_w,
                 pady=3,
                 cursor="hand2",
-                command=lambda k=short_k, lb=cn_label: start_listen(k, lb),
+                command=lambda k=short_k, lb=disp_lbl: start_listen(k, lb),
             )
             b.grid(row=r_i, column=c_i + 1, sticky="ew", padx=(0, 14 if c_i == 0 else 0), pady=4)
             btn_widgets[short_k] = b
@@ -3591,7 +4287,7 @@ def run_gui() -> None:
         def on_esc(event) -> None:
             if event.keysym == "Escape" and listening["key"]:
                 listening["key"] = None
-                hint_var.set("已取消当前手柄按键监听。")
+                hint_var.set(L("pad_cancel_hint"))
                 hint_lbl.configure(fg=MUTED)
                 refresh_btns()
 
@@ -3601,24 +4297,24 @@ def run_gui() -> None:
             if closed_flag["done"]:
                 return
             nonlocal prev_pressed
-            connected, dev_desc, pressed = poller.poll()
+            connected, dev_desc, pressed = poller.poll(lang=cur_lang)
             cur_set = set(pressed)
             newly_pressed = [t for t in pressed if t not in prev_pressed]
             prev_pressed = cur_set
 
             if connected:
                 live_dot.configure(fg=GREEN)
-                live_status_var.set(f"已连接：{dev_desc}（可直接按手柄测试与改键）")
+                live_status_var.set(L("pad_connected", dev=dev_desc))
                 live_status_lbl.configure(fg="#bbf7d0")
             else:
                 live_dot.configure(fg=GOLD)
-                live_status_var.set("暂未检测到手柄 — 插上 Xbox / PS / 通用 USB 手柄后自动识别")
+                live_status_var.set(L("pad_disconnected"))
                 live_status_lbl.configure(fg="#fde68a")
 
             if pressed:
-                live_press_var.set("实时按键：" + format_pad_tokens(pressed[:1]))
+                live_press_var.set(L("pad_live_key", key=format_pad_tokens(pressed[:1], lang=cur_lang)))
             else:
-                live_press_var.set("实时按键：无")
+                live_press_var.set(L("pad_live_none"))
 
             cur_act = listening["key"]
             if cur_act and newly_pressed:
@@ -3643,18 +4339,18 @@ def run_gui() -> None:
                     new_toks = [tok] + others
 
                 dup = [
-                    lbl for sk, _, lbl in KB_ACTIONS
+                    get_kb_action_label(sk, lbl, cur_lang) for sk, _, lbl in KB_ACTIONS
                     if sk != cur_act and tok in working_pad.get(sk, [])
                 ]
                 working_pad[cur_act] = new_toks
                 listening["key"] = None
                 refresh_btns()
-                nice = format_pad_tokens([tok])
+                nice = format_pad_tokens([tok], lang=cur_lang)
                 if dup:
-                    hint_var.set(f"已绑定为【{nice}】（注意：与「{dup[0]}」键位重复，建议改开避免冲突）")
+                    hint_var.set(L("pad_dup_hint", nice=nice, dup=dup[0]))
                     hint_lbl.configure(fg=GOLD)
                 else:
-                    hint_var.set(f"绑定成功：{nice} ({tok})")
+                    hint_var.set(L("pad_ok_hint", nice=nice, tok=tok))
                     hint_lbl.configure(fg=GREEN)
 
             dlg.after(33, poll_loop)
@@ -3667,11 +4363,11 @@ def run_gui() -> None:
                 working_pad[k] = list(v)
             listening["key"] = None
             refresh_btns()
-            hint_var.set(f"已填入「{title}」，点击右侧【保存生效】即可。")
+            hint_var.set(L("pad_preset_loaded", title=title))
             hint_lbl.configure(fg=ACCENT_HI)
 
-        tk.Button(foot, text="标准 6 键预设", font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_pad_preset(PAD_PRESET_DEFAULT, "标准 6 键预设")).pack(side="left", padx=(0, 6))
-        tk.Button(foot, text="扳机防反预设 (LT/RT)", font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_pad_preset(PAD_PRESET_TRIGGERS, "扳机防反预设")).pack(side="left")
+        tk.Button(foot, text=L("pad_preset_std"), font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_pad_preset(PAD_PRESET_DEFAULT, L("pad_preset_std_name"))).pack(side="left", padx=(0, 6))
+        tk.Button(foot, text=L("pad_preset_trg"), font=FONT_SMALL, bg="#243452", fg=FG, relief="flat", padx=10, pady=4, cursor="hand2", command=lambda: load_pad_preset(PAD_PRESET_TRIGGERS, L("pad_preset_trg_name"))).pack(side="left")
 
         def close_dlg() -> None:
             closed_flag["done"] = True
@@ -3693,8 +4389,8 @@ def run_gui() -> None:
             refresh_keymap()
             close_dlg()
 
-        tk.Button(foot, text="保存生效", font=FONT_BOLD, bg=ACCENT, fg="white", relief="flat", padx=18, pady=4, cursor="hand2", command=save_and_close).pack(side="right")
-        tk.Button(foot, text="取消", font=FONT_SMALL, bg="#2d3b54", fg=FG, relief="flat", padx=12, pady=4, cursor="hand2", command=close_dlg).pack(side="right", padx=(0, 8))
+        tk.Button(foot, text=L("btn_save"), font=FONT_BOLD, bg=ACCENT, fg="white", relief="flat", padx=18, pady=4, cursor="hand2", command=save_and_close).pack(side="right")
+        tk.Button(foot, text=L("btn_cancel"), font=FONT_SMALL, bg="#2d3b54", fg=FG, relief="flat", padx=12, pady=4, cursor="hand2", command=close_dlg).pack(side="right", padx=(0, 8))
 
         dlg.protocol("WM_DELETE_WINDOW", close_dlg)
         dlg.update_idletasks()
@@ -3718,26 +4414,27 @@ def run_gui() -> None:
         replay_proc_holder["cur"] = None
 
     def open_replay_library_dialog() -> None:
+        cur_lang = lang_var.get()
         dlg = tk.Toplevel(root)
-        dlg.title("本地对局回放库（零上传 · 60fps 帧精确复现）")
+        dlg.title(L("rep_title"))
         dlg.configure(bg=BG)
         dlg.transient(root)
         dlg.grab_set()
         sc = dpi_scale
         sx = lambda px: int(round(px * sc))
         sw_d, sh_d = dlg.winfo_screenwidth(), dlg.winfo_screenheight()
-        dlg.minsize(min(sx(860), max(720, sw_d - 120)), min(sx(480), max(420, sh_d - 140)))
+        dlg.minsize(min(sx(880), max(740, sw_d - 120)), min(sx(480), max(420, sh_d - 140)))
 
         # Header
         top_f = tk.Frame(dlg, bg=HDR_BG, padx=16, pady=10)
         top_f.pack(fill="x", side="top")
-        tk.Label(top_f, text="本地对局回放库", font=FONT_H2, bg=HDR_BG, fg=ACCENT_HI).pack(side="left")
+        tk.Label(top_f, text=L("rep_hdr"), font=FONT_H2, bg=HDR_BG, fg=ACCENT_HI).pack(side="left")
         count_var = tk.StringVar(value="")
         tk.Label(top_f, textvariable=count_var, font=FONT_SMALL, bg=HDR_BG, fg=GOLD).pack(side="right")
 
         sub_lbl = tk.Label(
             dlg,
-            text="所有超过 3 秒的对局均自动保存于本地 replays/（单局约 10–30 KB，100% 本地零上传；自动保留最近 200 局，★ 收藏永不清理）。",
+            text=L("rep_sub"),
             font=FONT_SMALL,
             bg=BG,
             fg=MUTED,
@@ -3755,12 +4452,12 @@ def run_gui() -> None:
         # Details + Hotkey Hint Strip (packed BOTTOM above footer)
         detail_box = tk.Frame(dlg, bg=CARD2, padx=12, pady=8, highlightbackground=BORDER, highlightthickness=1)
         detail_box.pack(fill="x", side="bottom", padx=16, pady=(0, 8))
-        detail_var = tk.StringVar(value="选中任意一条回放，双击或点击下方【▶ 观看回放】即可 60fps 原声重温整局（无需加载 AI 模型，秒开）")
+        detail_var = tk.StringVar(value=L("rep_detail_default"))
         lbl_detail = tk.Label(detail_box, textvariable=detail_var, font=FONT_SMALL, bg=CARD2, fg=FG, anchor="w", justify="left", wraplength=sx(920))
         lbl_detail.pack(fill="x")
         lbl_hint_rep = tk.Label(
             detail_box,
-            text="回放快捷键：Space 暂停 / 继续  ·  F5 重头再看  ·  F10 显隐底部进度条  |  遇到 AI 漏洞或精彩高光，点【定位文件】直接分享 .yyhrep.gz",
+            text=L("rep_hint_bar"),
             font=FONT_SMALL,
             bg=CARD2,
             fg=MUTED,
@@ -3780,14 +4477,14 @@ def run_gui() -> None:
         tree = ttk.Treeview(tbl_wrap, columns=cols, show="headings", selectmode="browse", style="Dark.Treeview")
         col_specs = [
             ("star", "★", sx(38), "center", False),
-            ("time", "对局时间", sx(168), "center", False),
-            ("mode", "模式", sx(72), "center", False),
-            ("matchup", "对阵阵容", sx(255), "w", True),
-            ("stage", "场地", sx(138), "w", False),
-            ("badge", "AI版本", sx(74), "center", False),
-            ("result", "结果", sx(70), "center", False),
-            ("dur", "时长", sx(68), "center", False),
-            ("size", "体积", sx(82), "e", False),
+            ("time", L("rep_col_time"), sx(168), "center", False),
+            ("mode", L("rep_col_mode"), sx(78), "center", False),
+            ("matchup", L("rep_col_matchup"), sx(250), "w", True),
+            ("stage", L("rep_col_stage"), sx(162), "w", False),
+            ("badge", L("rep_col_badge"), sx(68), "center", False),
+            ("result", L("rep_col_result"), sx(74), "center", False),
+            ("dur", L("rep_col_dur"), sx(66), "center", False),
+            ("size", L("rep_col_size"), sx(80), "e", False),
         ]
         for cid, heading, w, anc, stretch in col_specs:
             tree.heading(cid, text=heading, anchor=anc)
@@ -3805,7 +4502,7 @@ def run_gui() -> None:
 
         empty_lbl = tk.Label(
             tbl_wrap,
-            text="暂无本地回放\n\n完成任意一场对战（或按 F5 / F9 切局、关闭模拟器窗口）后，超过 3 秒的对局会自动记录在这里。",
+            text=L("rep_empty"),
             font=FONT_BODY,
             bg=CARD,
             fg=MUTED,
@@ -3813,7 +4510,6 @@ def run_gui() -> None:
         )
 
         row_map: dict[str, dict[str, Any]] = {}
-        mode_cn = {"1v1": "1v1", "2v2": "2v2", "1v3": "1v3", "ai_vs_ai": "AI内战"}
 
         def fmt_dur(sec: float) -> str:
             s = max(0, int(round(sec)))
@@ -3828,21 +4524,18 @@ def run_gui() -> None:
         def update_detail(*_) -> None:
             item = get_selected_item()
             if not item:
-                if row_map:
-                    detail_var.set("选中任意一条回放，双击或点击下方【▶ 观看回放】即可 60fps 原声重温整局。")
-                else:
-                    detail_var.set("尚未记录本地回放：确认主界面已勾选【自动存回放】，打完一局即可自动入库。")
+                detail_var.set(L("rep_detail_default") if row_map else L("rep_detail_empty"))
                 return
             styles = []
             if item.get("p1_style"):
                 styles.append(f"1P:{item['p1_style']}")
             if item.get("p2_style"):
                 styles.append(f"2P:{item['p2_style']}")
-            style_s = f"  ·  流派 {' / '.join(styles)}" if styles else ""
-            crc_s = item.get("rom_crc32") or "未知"
+            style_s = L("rep_detail_style", s=" / ".join(styles)) if styles else ""
+            crc_s = item.get("rom_crc32") or L("rep_unknown")
             dec_n = item.get("decisions_count", 0)
             detail_var.set(
-                f"文件：{item['path'].name}  ·  帧数：{item['total_frames']}f  ·  AI决策记录：{dec_n} 步{style_s}  ·  ROM CRC：{crc_s}"
+                L("rep_detail_row", fname=item["path"].name, frames=item["total_frames"], decs=dec_n, style=style_s, crc=crc_s)
             )
 
         def refresh_table(select_path: Path | None = None) -> None:
@@ -3851,7 +4544,7 @@ def run_gui() -> None:
             row_map.clear()
             items = list_replays()
             star_n = sum(1 for x in items if x["starred"])
-            count_var.set(f"共 {len(items)} 局（已收藏 {star_n} 局）")
+            count_var.set(L("rep_count", total=len(items), starred=star_n))
             if not items:
                 empty_lbl.place(relx=0.5, rely=0.52, anchor="center")
                 update_detail()
@@ -3860,6 +4553,8 @@ def run_gui() -> None:
             target_iid = None
             for idx, it in enumerate(items):
                 iid = f"r_{idx}"
+                mode_s, matchup_s, stage_s, res_s = format_replay_localized(it, cur_lang)
+                it["matchup_disp"] = matchup_s
                 row_map[iid] = it
                 tag = ("starred_odd" if idx % 2 else "starred_even") if it["starred"] else ("odd" if idx % 2 else "even")
                 tree.insert(
@@ -3869,11 +4564,11 @@ def run_gui() -> None:
                     values=(
                         "★" if it["starred"] else "",
                         it["created_at"],
-                        mode_cn.get(it["mode"], it["mode"]),
-                        it["matchup_cn"],
-                        it["stage_name"],
+                        mode_s,
+                        matchup_s,
+                        stage_s,
                         it["ai_badge"],
-                        it["result"],
+                        res_s,
                         fmt_dur(it["duration_s"]),
                         f"{it['size_kb']:.1f} KB",
                     ),
@@ -3893,23 +4588,24 @@ def run_gui() -> None:
         def watch_selected(*_) -> None:
             item = get_selected_item()
             if not item:
-                messagebox.showinfo("提示", "请先在列表中选择一条对局回放。", parent=dlg)
+                messagebox.showinfo(L("info_already_running_title"), L("rep_sel_prompt"), parent=dlg)
                 return
             if session_holder.get("cur") is not None:
-                messagebox.showwarning("正在实战中", "当前正在进行实战对局，请先结束当前对局再观看回放。", parent=dlg)
+                messagebox.showwarning(L("rep_busy_title"), L("rep_busy_msg"), parent=dlg)
                 return
             info = rom_state.get("info")
             if not info:
-                messagebox.showwarning("请先加载 ROM", "观看回放需要本地 MD ROM，请先在启动器顶部导入 ROM。", parent=dlg)
+                messagebox.showwarning(L("warn_no_rom_title"), L("rep_norom_msg"), parent=dlg)
                 return
             rep_crc = str(item.get("rom_crc32") or "").upper()
             cur_crc = str(info.get("crc32") or "").upper()
-            both_verified = (rep_crc in VERIFIED_ROMS) and (cur_crc in VERIFIED_ROMS)
-            if rep_crc and cur_crc and (rep_crc != cur_crc) and (not both_verified):
+            same_replay_group = (rep_crc == cur_crc) or any(
+                (rep_crc in grp) and (cur_crc in grp) for grp in REPLAY_COMPAT_GROUPS
+            )
+            if rep_crc and cur_crc and (not same_replay_group):
                 ok_go = messagebox.askyesno(
-                    "ROM 版本不一致提示",
-                    f"该回放录制于 ROM CRC {rep_crc}，而当前加载的 ROM CRC 为 {cur_crc}。\n\n"
-                    "若两者底层引擎不同，回放可能出现动作偏移；仍要继续观看吗？",
+                    L("rep_crc_title"),
+                    L("rep_crc_msg", rep_crc=rep_crc, cur_crc=cur_crc),
                     parent=dlg,
                 )
                 if not ok_go:
@@ -3924,10 +4620,9 @@ def run_gui() -> None:
                     sound_on=bool(sound_var.get()),
                 )
                 replay_proc_holder["cur"] = proc
-                status_var.set(f"正在播放回放：{item['matchup_cn']}（Space 暂停 · F5 重看 · F10 隐藏进度条）")
-                lbl_status.configure(fg=GOLD)
+                set_idle_status("rep_playing_status", GOLD, matchup=item.get("matchup_disp", item["matchup_cn"]))
             except Exception as exc:
-                messagebox.showerror("无法播放回放", f"启动回放播放器失败：\n\n{exc}", parent=dlg)
+                messagebox.showerror(L("rep_play_err_title"), L("rep_play_err_msg", exc=exc), parent=dlg)
 
         def star_selected() -> None:
             item = get_selected_item()
@@ -3937,7 +4632,7 @@ def run_gui() -> None:
                 new_p = toggle_star_replay(item["path"])
                 refresh_table(select_path=new_p)
             except Exception as exc:
-                messagebox.showerror("操作失败", str(exc), parent=dlg)
+                messagebox.showerror(L("rep_err_op_title"), str(exc), parent=dlg)
 
         def locate_selected() -> None:
             item = get_selected_item()
@@ -3953,22 +4648,22 @@ def run_gui() -> None:
                 else:
                     os.startfile(str(fp.parent))
             except Exception as exc:
-                messagebox.showerror("无法打开文件夹", str(exc), parent=dlg)
+                messagebox.showerror(L("rep_err_dir_title"), str(exc), parent=dlg)
 
         def open_replays_folder() -> None:
             REPLAYS_DIR.mkdir(parents=True, exist_ok=True)
             try:
                 os.startfile(str(REPLAYS_DIR.resolve()))
             except Exception as exc:
-                messagebox.showerror("无法打开文件夹", str(exc), parent=dlg)
+                messagebox.showerror(L("rep_err_dir_title"), str(exc), parent=dlg)
 
         def delete_selected() -> None:
             item = get_selected_item()
             if not item:
                 return
             ok_del = messagebox.askyesno(
-                "确认删除回放",
-                f"确定要永久删除这条本地回放吗？\n\n{item['matchup_cn']}（{item['created_at']}）\n{item['path'].name}",
+                L("rep_del_title"),
+                L("rep_del_msg", matchup=item.get("matchup_disp", item["matchup_cn"]), ts=item["created_at"], fname=item["path"].name),
                 parent=dlg,
             )
             if not ok_del:
@@ -3977,23 +4672,23 @@ def run_gui() -> None:
                 item["path"].unlink(missing_ok=True)
                 refresh_table()
             except Exception as exc:
-                messagebox.showerror("删除失败", str(exc), parent=dlg)
+                messagebox.showerror(L("rep_err_del_title"), str(exc), parent=dlg)
 
         tree.bind("<<TreeviewSelect>>", update_detail)
         tree.bind("<Double-1>", watch_selected)
         tree.bind("<Return>", watch_selected)
 
         # Populate Footer Action Bar
-        tk.Button(foot, text="▶ 观看回放", font=FONT_BOLD, bg=ACCENT, fg="white", activebackground="#1d4ed8", activeforeground="white", relief="flat", padx=18, pady=5, cursor="hand2", command=watch_selected).pack(side="left")
-        tk.Button(foot, text="★ 收藏 / 取消", font=FONT_SMALL, bg="#243452", fg=GOLD, activebackground=ACCENT, activeforeground="white", relief="flat", padx=12, pady=5, cursor="hand2", command=star_selected).pack(side="left", padx=(8, 0))
-        tk.Button(foot, text="定位文件", font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=12, pady=5, cursor="hand2", command=locate_selected).pack(side="left", padx=(8, 0))
-        tk.Button(foot, text="打开目录", font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=12, pady=5, cursor="hand2", command=open_replays_folder).pack(side="left", padx=(8, 0))
-        tk.Button(foot, text="刷新", font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=refresh_table).pack(side="left", padx=(8, 0))
-        tk.Button(foot, text="删除", font=FONT_SMALL, bg="#3b1d26", fg="#fca5a5", activebackground=RED, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=delete_selected).pack(side="left", padx=(8, 0))
-        tk.Button(foot, text="关闭", font=FONT_SMALL, bg="#2d3b54", fg=FG, relief="flat", padx=14, pady=5, cursor="hand2", command=dlg.destroy).pack(side="right")
+        tk.Button(foot, text=L("rep_btn_watch"), font=FONT_BOLD, bg=ACCENT, fg="white", activebackground="#1d4ed8", activeforeground="white", relief="flat", padx=18, pady=5, cursor="hand2", command=watch_selected).pack(side="left")
+        tk.Button(foot, text=L("rep_btn_star"), font=FONT_SMALL, bg="#243452", fg=GOLD, activebackground=ACCENT, activeforeground="white", relief="flat", padx=12, pady=5, cursor="hand2", command=star_selected).pack(side="left", padx=(8, 0))
+        tk.Button(foot, text=L("rep_btn_locate"), font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=12, pady=5, cursor="hand2", command=locate_selected).pack(side="left", padx=(8, 0))
+        tk.Button(foot, text=L("rep_btn_folder"), font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=12, pady=5, cursor="hand2", command=open_replays_folder).pack(side="left", padx=(8, 0))
+        tk.Button(foot, text=L("rep_btn_refresh"), font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=refresh_table).pack(side="left", padx=(8, 0))
+        tk.Button(foot, text=L("rep_btn_delete"), font=FONT_SMALL, bg="#3b1d26", fg="#fca5a5", activebackground=RED, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=delete_selected).pack(side="left", padx=(8, 0))
+        tk.Button(foot, text=L("rep_btn_close"), font=FONT_SMALL, bg="#2d3b54", fg=FG, relief="flat", padx=14, pady=5, cursor="hand2", command=dlg.destroy).pack(side="right")
 
         refresh_table()
-        dw = min(sx(1030), max(760, sw_d - 80))
+        dw = min(sx(1060), max(780, sw_d - 80))
         dh = min(sx(560), max(460, sh_d - 100))
         dx = max(20, min(sw_d - dw - 20, root.winfo_x() + (root.winfo_width() - dw) // 2))
         dy = max(20, min(sh_d - dh - 40, root.winfo_y() + (root.winfo_height() - dh) // 2))
@@ -4003,40 +4698,43 @@ def run_gui() -> None:
     btn_pad_cfg.configure(command=open_gamepad_dialog)
     btn_replays.configure(command=open_replay_library_dialog)
 
-    def on_mode_or_preset_change(*_) -> None:
+    suppress_persist = {"on": True}
+
+    def _maybe_persist() -> None:
+        if not suppress_persist["on"]:
+            persist_current_settings()
+
+    def on_mode_or_preset_change(*_, persist: bool = True) -> None:
         m = mode_var.get()
-        for mk, _, md in MODES:
-            if mk == m:
-                mode_desc_var.set(md)
-                break
+        mode_desc_var.set(L(f"mode_{m}_desc"))
 
         if m == "1v1":
             chk_1v3_human.pack_forget()
-            lbl_a.configure(text="我方 1P:")
-            lbl_b.configure(text="AI 2P:")
+            lbl_a.configure(text=L("slot_p1_you"))
+            lbl_b.configure(text=L("slot_p2_ai"))
             r_f2.pack_forget()
         elif m == "ai_vs_ai":
             chk_1v3_human.pack_forget()
-            lbl_a.configure(text="AI 1P:")
-            lbl_b.configure(text="AI 2P:")
+            lbl_a.configure(text=L("slot_p1_ai"))
+            lbl_b.configure(text=L("slot_p2_ai"))
             r_f2.pack_forget()
         elif m == "2v2":
             chk_1v3_human.pack_forget()
-            lbl_a.configure(text="我方 1P:")
-            lbl_b.configure(text="AI队友 2P:")
-            lbl_c.configure(text="敌方 CP1:")
-            lbl_d.configure(text="敌方 CP2:")
+            lbl_a.configure(text=L("slot_p1_you"))
+            lbl_b.configure(text=L("slot_p2_ally"))
+            lbl_c.configure(text=L("slot_cp1"))
+            lbl_d.configure(text=L("slot_cp2"))
             r_f2.pack(fill="x", pady=2, after=r_f1)
         else:
             chk_1v3_human.pack(anchor="w", pady=(3, 0))
-            lbl_a.configure(text="我方 1P:")
-            lbl_b.configure(text="敌方 CP1:")
-            lbl_c.configure(text="敌方 CP2:")
-            lbl_d.configure(text="敌方 CP3:")
+            lbl_a.configure(text=L("slot_p1_you"))
+            lbl_b.configure(text=L("slot_cp1"))
+            lbl_c.configure(text=L("slot_cp2"))
+            lbl_d.configure(text=L("slot_cp3"))
             r_f2.pack(fill="x", pady=2, after=r_f1)
 
         p = PRESET_MAP[preset_var.get()]
-        preset_desc_var.set(p.desc)
+        preset_desc_var.set(L(f"preset_{p.key}_desc"))
         show_style = p.supports_styles and (m in ("1v1", "ai_vs_ai"))
         if show_style:
             style_row.pack(fill="x", pady=(5, 0), before=lbl_preset_desc)
@@ -4044,26 +4742,140 @@ def run_gui() -> None:
             style_row.pack_forget()
 
         refresh_takeover_guide()
-        persist_current_settings()
+        if persist:
+            _maybe_persist()
 
-    mode_var.trace_add("write", on_mode_or_preset_change)
-    preset_var.trace_add("write", on_mode_or_preset_change)
+    def apply_language(new_lang: str | None = None, *, persist: bool = True) -> None:
+        cur = new_lang if new_lang in I18N else lang_var.get()
+        if cur not in I18N:
+            cur = "en"
+
+        # Capture canonical IDs BEFORE switching display strings so choices are 100% preserved!
+        sel_a = char_label_to_id.get(slot_a_var.get(), "random")
+        sel_b = char_label_to_id.get(slot_b_var.get(), "random")
+        sel_c = char_label_to_id.get(slot_c_var.get(), "random")
+        sel_d = char_label_to_id.get(slot_d_var.get(), "random")
+        sel_st = stage_label_to_id.get(stage_var.get(), "random")
+        sel_style_id = style_label_to_id.get(style_var.get(), init_style_id)
+
+        prev_sup = suppress_persist["on"]
+        suppress_persist["on"] = True
+        try:
+            lang_var.set(cur)
+            fam = "Segoe UI" if cur == "en" else "Microsoft YaHei UI"
+            for fobj in UI_FONTS:
+                fobj.configure(family=fam)
+
+            # Update language toggle pill highlight
+            if cur == "zh":
+                btn_lang_zh.configure(bg=ACCENT, fg="white", activebackground=ACCENT, activeforeground="white")
+                btn_lang_en.configure(bg=CARD2, fg=MUTED, activebackground="#2b3d5c", activeforeground=FG)
+            else:
+                btn_lang_en.configure(bg=ACCENT, fg="white", activebackground=ACCENT, activeforeground="white")
+                btn_lang_zh.configure(bg=CARD2, fg=MUTED, activebackground="#2b3d5c", activeforeground=FG)
+
+            root.title(L("win_title"))
+            hdr_title_lbl.configure(text=L("hdr_title"))
+            hdr_sub_lbl.configure(text=L("hdr_sub"))
+            btn_pick_rom.configure(text=L("btn_pick_rom"))
+            btn_start.configure(text=L("btn_start"))
+            btn_stop.configure(text=L("btn_stop"))
+            btn_replays.configure(text=L("btn_replays"))
+            bar_hotkeys_lbl.configure(text=L("bar_hotkeys"))
+
+            lbl_card1.configure(text=L("card1_title"))
+            for mkey, rb in mode_rbs.items():
+                rb.configure(text=L(f"mode_{mkey}_title"))
+            chk_1v3_human.configure(text=L("chk_1v3_human"))
+
+            lbl_card2.configure(text=L("card2_title"))
+            for pkey, rb in preset_rbs.items():
+                rb.configure(text=L(f"preset_{pkey}_title"))
+            lbl_style.configure(text=L("lbl_style"))
+
+            # Rebuild style / char / stage comboboxes preserving canonical IDs
+            new_styles = get_style_list(cur)
+            style_label_to_id.clear()
+            style_label_to_id.update({label: sid for sid, label, _ in new_styles})
+            new_style_vals = [label for _, label, _ in new_styles]
+            cb_style.configure(values=new_style_vals)
+            style_var.set(next((lbl for sid, lbl, _ in new_styles if sid == sel_style_id), new_style_vals[0]))
+
+            lbl_card3.configure(text=L("card3_title"))
+            new_char_map = _build_char_map(cur)
+            char_label_to_id.clear()
+            char_label_to_id.update(new_char_map)
+            id_to_char_lbl = {cid: lbl for lbl, cid in new_char_map.items()}
+            new_char_vals = list(new_char_map.keys())
+            for cb, var, sel_id in (
+                (cb_a, slot_a_var, sel_a),
+                (cb_b, slot_b_var, sel_b),
+                (cb_c, slot_c_var, sel_c),
+                (cb_d, slot_d_var, sel_d),
+            ):
+                cb.configure(values=new_char_vals)
+                var.set(id_to_char_lbl.get(sel_id, new_char_vals[0]))
+
+            new_stage_map = _build_stage_map(cur)
+            stage_label_to_id.clear()
+            stage_label_to_id.update(new_stage_map)
+            id_to_stage_lbl = {sid: lbl for lbl, sid in new_stage_map.items()}
+            new_stage_vals = list(new_stage_map.keys())
+            cb_stage.configure(values=new_stage_vals)
+            stage_var.set(id_to_stage_lbl.get(sel_st, new_stage_vals[0]))
+
+            lbl_stage.configure(text=L("lbl_stage"))
+            lbl_scheme.configure(text=L("lbl_scheme"))
+            rb_wasd.configure(text=L("scheme_wasd"))
+            rb_arrows.configure(text=L("scheme_arrows"))
+            rb_custom.configure(text=L("scheme_custom"))
+            btn_kb_cfg.configure(text=L("btn_kb_cfg"))
+            btn_pad_cfg.configure(text=L("btn_pad_cfg"))
+            lbl_zoom.configure(text=L("lbl_zoom"))
+            chk_sound.configure(text=L("chk_sound"))
+            chk_replay.configure(text=L("chk_replay"))
+            chk_compat.configure(text=L("chk_compat"))
+
+            lbl_right1.configure(text=L("right1_title"))
+            lbl_right2.configure(text=L("right2_title"))
+            tip_lbl.configure(text=L("tip_bottom"))
+            takeover_txt.configure(wrap=("word" if cur == "en" else "char"))
+            col_w = 11 if cur == "en" else 9
+            for _lbl in (lbl_style, lbl_a, lbl_b, lbl_c, lbl_d, lbl_stage, lbl_scheme, lbl_btns_pad, lbl_zoom):
+                _lbl.configure(width=col_w)
+
+            on_mode_or_preset_change(persist=False)
+            refresh_rom_banner()
+            refresh_keymap()
+            if session_holder["cur"] is None and idle_status.get("key"):
+                kw = dict(idle_status.get("kw", {}))
+                if idle_status["key"] == "status_rom_green" and rom_state.get("info"):
+                    kw["label"] = get_rom_label(rom_state["info"], cur)
+                status_var.set(L(idle_status["key"], **kw))
+                lbl_status.configure(fg=idle_status["fg"])
+        finally:
+            suppress_persist["on"] = prev_sup
+
+        if persist:
+            _maybe_persist()
+
+    btn_lang_zh.configure(command=lambda: apply_language("zh", persist=True))
+    btn_lang_en.configure(command=lambda: apply_language("en", persist=True))
+
+    mode_var.trace_add("write", lambda *_: on_mode_or_preset_change(persist=True))
+    preset_var.trace_add("write", lambda *_: on_mode_or_preset_change(persist=True))
     human_1v3_var.trace_add("write", refresh_takeover_guide)
-    style_var.trace_add("write", lambda *_: persist_current_settings())
-    key_scheme_var.trace_add("write", lambda *_: (refresh_keymap(), persist_current_settings()))
-    zoom_var.trace_add("write", lambda *_: persist_current_settings())
-    sound_var.trace_add("write", lambda *_: persist_current_settings())
-    compat_manual_var.trace_add("write", lambda *_: persist_current_settings())
-    record_replay_var.trace_add("write", lambda *_: persist_current_settings())
-
-    def parse_choice_id(val: str) -> str:
-        if "[#" in val:
-            return val.split("[#")[1].split("]")[0]
-        return "random"
+    style_var.trace_add("write", lambda *_: _maybe_persist())
+    key_scheme_var.trace_add("write", lambda *_: (refresh_keymap(), _maybe_persist()))
+    zoom_var.trace_add("write", lambda *_: _maybe_persist())
+    sound_var.trace_add("write", lambda *_: _maybe_persist())
+    compat_manual_var.trace_add("write", lambda *_: _maybe_persist())
+    record_replay_var.trace_add("write", lambda *_: _maybe_persist())
 
     def handle_status(info: dict[str, Any]) -> None:
         def _update() -> None:
             st = info.get("state", "")
+            idle_status["key"] = ""
             status_var.set(info.get("text", ""))
             if st == "battle":
                 lbl_status.configure(fg=GREEN)
@@ -4083,22 +4895,21 @@ def run_gui() -> None:
             return
         info = rom_state.get("info")
         if not info:
-            messagebox.showwarning("请先加载 ROM", "请先点击顶部【选择 / 更换 ROM】导入游戏 ROM 文件后再开始对战。")
+            messagebox.showwarning(L("warn_no_rom_title"), L("warn_no_rom_msg"))
             return
 
         cur_mode = mode_var.get()
         p = PRESET_MAP[preset_var.get()]
         ckpt_path, tag = p.resolve_ckpt_and_tag(cur_mode)
         if not ckpt_path.exists():
-            messagebox.showerror("缺少模型文件", f"找不到模型文件：\n{ckpt_path}")
+            messagebox.showerror(L("err_no_model_title"), L("err_no_model_msg", path=ckpt_path))
             return
 
         stop_replay_viewer()
         persist_current_settings()
         btn_start.configure(state="disabled", bg="#263248")
         btn_stop.configure(state="normal")
-        status_var.set("正在启动游戏与 AI，请稍候...")
-        lbl_status.configure(fg=ACCENT_HI)
+        set_idle_status("status_starting", ACCENT_HI)
 
         a_val = char_label_to_id.get(slot_a_var.get(), "random")
         b_val = char_label_to_id.get(slot_b_var.get(), "random")
@@ -4138,6 +4949,7 @@ def run_gui() -> None:
             compat_manual=bool(compat_manual_var.get()),
             preset_key=p.key,
             record_replay=bool(record_replay_var.get()),
+            lang=lang_var.get(),
             on_status=handle_status,
         )
         session_holder["cur"] = sess
@@ -4166,66 +4978,59 @@ def run_gui() -> None:
         missing = check_windows_runtime_deps()
         if not missing:
             return
+        cur_lang = lang_var.get()
         if "vc_redist_x64" in missing:
-            ok_yes = messagebox.askyesno(
-                "缺少系统运行库（一键自动安装）",
-                "检测到你的 Windows 缺少微软 Visual C++ 2015–2022 (x64) 运行库，模拟器需要它才能启动。\n\n"
-                "是否立即从微软官网（aka.ms）自动下载、校验官方数字签名并安装？（约 24 MB，无需重启）",
-            )
+            ok_yes = messagebox.askyesno(L("dep_vc_title"), L("dep_vc_msg"))
             if ok_yes:
-                status_var.set("正在从微软官网下载并安装 VC++ x64 运行库，请在系统弹窗点击「是」...")
+                set_idle_status("dep_vc_installing", ACCENT_HI)
                 root.update_idletasks()
-                ok_inst, msg = install_vc_redist_x64()
+                ok_inst, msg = install_vc_redist_x64(lang=cur_lang)
                 if ok_inst:
-                    messagebox.showinfo("安装完成", msg)
-                    status_var.set("运行库安装完成，现在可以启动实战！")
+                    messagebox.showinfo(L("dep_vc_done_title"), msg)
+                    set_idle_status("dep_vc_done_status", GREEN)
                 else:
-                    messagebox.showwarning(
-                        "自动安装未完成",
-                        f"未能完成自动安装：{msg}\n\n你也可以手动搜索下载「Microsoft Visual C++ 2015-2022 Redistributable (x64)」后重新打开本启动器。",
-                    )
+                    messagebox.showwarning(L("dep_vc_fail_title"), L("dep_vc_fail_msg", msg=msg))
         if "dotnet48" in missing:
-            messagebox.showwarning(
-                "缺少 .NET Framework 4.8",
-                "检测到系统缺少 .NET Framework 4.8，请前往微软官网安装「.NET Framework 4.8 Runtime」后再运行模拟器。",
-            )
+            messagebox.showwarning(L("dep_net_title"), L("dep_net_msg"))
 
     # Measure tallest mode (1v3 + style row visible) so switching NEVER clips bottom bar!
+    apply_language(init_lang, persist=False)
     mode_var.set("1v3")
     preset_var.set("agile")
     style_row.pack(fill="x", pady=(5, 0), before=lbl_preset_desc)
-    on_mode_or_preset_change()
+    on_mode_or_preset_change(persist=False)
     refresh_keymap()
     refresh_rom_banner()
     root.update_idletasks()
 
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    req_w = max(960, root.winfo_reqwidth() + 28)
-    req_h = max(630, root.winfo_reqheight() + 24)
-    win_w = min(req_w, max(860, sw - 80))
-    win_h = min(req_h, max(580, sh - 90))
+    req_w = max(1020, root.winfo_reqwidth() + 56)
+    req_h = max(650, root.winfo_reqheight() + 26)
+    win_w = min(req_w, max(900, sw - 80))
+    win_h = min(req_h, max(590, sh - 90))
     pos_x = max(20, (sw - win_w) // 2)
     pos_y = max(20, (sh - win_h) // 2)
 
-    # Restore saved mode & preset cleanly
+    # Restore saved mode & preset cleanly, then re-enable settings persistence
     mode_var.set(init_mode)
     preset_var.set(init_preset)
-    on_mode_or_preset_change()
+    on_mode_or_preset_change(persist=False)
     refresh_keymap()
     refresh_rom_banner()
+    suppress_persist["on"] = False
 
     root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
-    root.minsize(min(860, win_w), min(580, win_h))
+    root.minsize(min(880, win_w), min(580, win_h))
     root.lift()
     root.attributes("-topmost", True)
     root.after(150, lambda: root.attributes("-topmost", False))
     root.focus_force()
 
-    _console("[启动] 图形启动器窗口已打开！")
+    _console(f"[Launcher] GUI window opened (lang={lang_var.get()})")
     if rom_state.get("info"):
-        _console(f"[ROM] 已加载：{rom_state['info']['label']} ({rom_state['info']['name']})")
+        _console(f"[ROM] Loaded: {get_rom_label(rom_state['info'], lang_var.get())} ({rom_state['info']['name']})")
     else:
-        _console("[ROM] 尚未导入游戏 ROM，请在启动器顶部点击「选择 / 更换 ROM」。")
+        _console("[ROM] No ROM loaded yet — select ROM from the top strip.")
 
     def start_backend_preload() -> None:
         def _bg() -> None:
@@ -4233,17 +5038,17 @@ def run_gui() -> None:
                 ensure_ai_backend()
                 def _mark_ready() -> None:
                     if session_holder["cur"] is None and rom_state.get("info"):
-                        status_var.set("AI 引擎与 ROM 均已就绪，点击左下角【▶ 启动实战】即可开战！")
-                        lbl_status.configure(fg=GREEN)
+                        set_idle_status("status_ready", GREEN)
                 root.after(0, _mark_ready)
             except Exception as exc:
-                err_txt = f"AI 引擎加载失败：{exc}"
-                root.after(0, lambda: (status_var.set(err_txt), lbl_status.configure(fg=RED)))
+                err_s = str(exc)
+                root.after(0, lambda: set_idle_status("status_engine_fail", RED, exc=err_s))
         threading.Thread(target=_bg, daemon=True).start()
 
     if rom_state.get("info"):
-        status_var.set("界面已就绪，正在后台预热 AI 推理引擎（约 3–5 秒，现在就可以先选阵容）...")
-        lbl_status.configure(fg=ACCENT_HI)
+        set_idle_status("status_warming", ACCENT_HI)
+    else:
+        set_idle_status("status_ready_no_rom", ACCENT_HI)
 
     root.after(80, start_backend_preload)
     root.after(250, run_dep_check)
@@ -4255,6 +5060,8 @@ def main() -> None:
     all_preset_choices = tuple(PRESET_MAP.keys()) + tuple(PRESET_ALIASES.keys())
     ap = argparse.ArgumentParser(description="Yu Yu Hakusho MD Live AI Battle Launcher")
     ap.add_argument("--nogui", action="store_true", help="Run directly from CLI without GUI")
+    ap.add_argument("--lang", choices=("zh", "en"), default=None, help="Force UI language (zh or en)")
+    ap.add_argument("--default-lang", choices=("zh", "en"), default=None, help="Fallback UI language if no saved preference")
     ap.add_argument("--mode", choices=("1v1", "2v2", "1v3", "ai_vs_ai"), default="1v1")
     ap.add_argument("--preset", choices=all_preset_choices, default="agile")
     ap.add_argument("--rom", type=Path, default=None, help="Path to Mega Drive ROM")
@@ -4278,13 +5085,13 @@ def main() -> None:
 
     if not args.nogui:
         try:
-            _console("[启动] 正在打开《幽游白书 · 魔强统一战》AI 启动器界面...")
-            run_gui()
-            _console("[退出] 启动器已正常关闭。")
+            _console("[Launcher] Opening Yu Yu Hakusho: Makyou Toitsusen Live AI Launcher...")
+            run_gui(default_lang=args.default_lang, force_lang=args.lang)
+            _console("[Launcher] Closed cleanly.")
         except Exception as exc:
             import traceback
             tb = traceback.format_exc()
-            _console(f"[致命错误] 启动器异常退出：\n{tb}")
+            _console(f"[Fatal] Launcher crashed:\n{tb}")
             try:
                 LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
                 (LOG_PATH.parent / "launcher_error.log").write_text(tb, encoding="utf-8")
@@ -4293,9 +5100,10 @@ def main() -> None:
             try:
                 import tkinter as tk
                 from tkinter import messagebox
+                err_lang = args.lang or args.default_lang or detect_default_lang()
                 r = tk.Tk()
                 r.withdraw()
-                messagebox.showerror("启动出错", f"{exc}\n\n{tb}")
+                messagebox.showerror(tr(err_lang, "err_startup_title"), f"{exc}\n\n{tb}")
                 r.destroy()
             except Exception:
                 pass
@@ -4310,9 +5118,10 @@ def main() -> None:
         ckpt_path, hud_tag = preset.resolve_ckpt_and_tag(args.mode)
     temp = preset.temperature if args.temp is None else args.temp
 
+    cli_lang = args.lang or args.default_lang or detect_default_lang()
     settings = load_user_settings()
     if args.rom is not None:
-        rom_info = import_rom_file(args.rom, persist_copy=False)
+        rom_info = import_rom_file(args.rom, persist_copy=False, lang=cli_lang)
     else:
         rom_info = resolve_saved_rom(settings)
     if not rom_info:
@@ -4347,6 +5156,7 @@ def main() -> None:
         min_replay_frames=(30 if args.test_frames > 0 else 180),
         chromeless=args.chromeless,
         test_frames=args.test_frames,
+        lang=cli_lang,
         on_status=cli_status,
     )
     sess.start()

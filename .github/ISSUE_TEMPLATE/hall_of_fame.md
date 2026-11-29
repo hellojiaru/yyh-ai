@@ -10,7 +10,7 @@ labels: hall-of-fame
 - **使用主力角色**：
 - **挑战档位**：最强功利派 (`V3.3`) / 顶级灵活派 (`V6.4`)
 - **最终 FT10 比分（人 : AI）**：
-- **使用 ROM**：日版原版 (`71CEAC6F`) / 模拟天下简体中文版 (`3AFFA6CC`)
+- **使用 ROM**：日版原版 (`71CEAC6F`) / 巴西官方版 *Sunset Fighters* (`FE3FB8EE`) / 模拟天下简体中文版 (`3AFFA6CC`)
 
 ### 完整实战录像链接 / Full Match Video Link
 <!-- 请贴上 B 站 / YouTube / 抖音完整视频链接（需保留顶部 AI 像素版本徽章、原速 60fps） -->

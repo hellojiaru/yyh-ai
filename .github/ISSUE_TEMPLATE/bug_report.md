@@ -14,4 +14,4 @@ labels: bug
 ### 3. 运行环境 / Environment
 - Windows 版本：
 - 使用模式（1v1 / 2v2 / 1v3 / AI内战）与 AI 档位（V3.3 / V6.4 / V5.0 / V2.3）：
-- ROM 版本（日版 71CEAC6F / 简中 3AFFA6CC / 其它）：
+- ROM 版本（日版 71CEAC6F / 巴西官方 FE3FB8EE / 简中 3AFFA6CC / 其它）：

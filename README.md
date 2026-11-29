@@ -7,17 +7,18 @@
 
 [![License: MIT](https://img.shields.io/badge/Launcher%20%26%20Lua-MIT-blue.svg)](#licensing--open-source-boundaries)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#3-step-quick-start-no-python-no-gpu-required)
+[![UI Language](https://img.shields.io/badge/UI-English%20%7C%20%E4%B8%AD%E6%96%87-38bdf8.svg)](#3-step-quick-start-no-python-no-gpu-required)
 [![CPU Only](https://img.shields.io/badge/Inference-CPU%20~1ms%20%40%2060fps-22c55e.svg)](#fair-play-verification--technical-boundaries)
-[![ROM Support](https://img.shields.io/badge/ROM-Japan%20%26%20CN%20100%25%20Verified-f59e0b.svg)](#rom-compatibility-no-rom-included)
+[![ROM Support](https://img.shields.io/badge/ROM-JP%20%7C%20Brazil%20%7C%20CN%20Verified-f59e0b.svg)](#rom-compatibility-no-rom-included)
 [![Replay](https://img.shields.io/badge/Replay-60fps%200--Desync%20·%20~20KB-a855f7.svg)](#-bit-exact-60fps-local-replay-library-yyhrepgz)
 
-**English** · [**简体中文**](README_CN.md) · [**Download Portable Bundle (Releases)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Replay Library**](#-bit-exact-60fps-local-replay-library-yyhrepgz) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame)
+**English** · [**简体中文**](README_CN.md) · [**Download Portable Bundle (v1.1.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Replay Library**](#-bit-exact-60fps-local-replay-library-yyhrepgz) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame)
 
 <br>
 
-![YYH-AI Native Desktop Launcher](docs/images/launcher_screenshot.png)
+![YYH-AI Native Desktop Launcher (English UI)](docs/images/launcher_en_screenshot.png)
 
-*▲ Instant-launch (~0.15s) native desktop launcher: 3-tier ROM verification, 3 AI tiers & 4 fighting styles, native keyboard & live gamepad remapper, and built-in 60fps bit-exact Replay Library*
+*▲ Instant-launch (~0.2s) bilingual desktop launcher (`中文 | EN` live toggle + OS auto-detect): 3-tier ROM verification (Japan / Brazil Official Sunset Fighters / CN), 3 AI tiers & 4 fighting styles, native keyboard & live gamepad remapper, and built-in 60fps bit-exact Replay Library*
 
 </div>
 
@@ -89,7 +90,7 @@ Following the hybrid open-distribution model popularized by StarCraft II AI [`Pl
 
 <div align="center">
 
-![Local Replay Library](docs/images/replay_library_screenshot.png)
+![Local Replay Library](docs/images/replay_library_en_screenshot.png)
 
 *▲ Built-in Local Replay Library: ~13–35 KB per full match, star favorites, double-click for instant 60fps stereo playback (zero AI load), one-click file reveal for sharing or bug reports*
 
@@ -97,7 +98,7 @@ Following the hybrid open-distribution model popularized by StarCraft II AI [`Pl
 
 - **Automatic & Ultra-Light**: Every match longer than 3 seconds is automatically saved locally to `replays/` (~**13–35 KB** per full fight, auto-pruning past 200 matches; starred replays in `replays/starred/` are kept forever).
 - **Instant 60fps Stereo Playback (Zero AI Load)**: Double-click any match in the Replay Library to launch BizHawk directly into bit-exact 60fps playback (`Space` Pause/Resume · `F5` Restart · `F10` Hide OSD) with AI HUD badges intact.
-- **100% Bit-Exact Cross-ROM Parity**: Verified **0-desync** across 1v1, 2v2, and 1v3 — even replaying a Chinese-ROM recording on the Japanese ROM (and vice versa)!
+- **100% Bit-Exact Replay Determinism**: Verified **0-desync** across 1v1, 2v2, and 1v3 on all 3 verified ROMs — including bit-exact cross-ROM playback between Japan (`71CEAC6F`) and Chinese (`3AFFA6CC`) ROMs, and 100% bit-exact same-ROM playback on Brazil *Sunset Fighters* (`FE3FB8EE`)!
 - **100% Local & Zero Telemetry**: Replays **never** leave your PC automatically.
   - **1-Click Bug Reproduction**: Each `.yyhrep.gz` logs the 60Hz input stream plus the 15Hz AI decision trace (including **Top-3 action probabilities**). If you find an AI loop or bug, click **Locate File** and attach the ~20 KB `.yyhrep.gz` to a [GitHub Issue](https://github.com/hellojiaru/yyh-ai/issues/new) for instant frame-exact diagnosis!
   - **Voluntary Pro-Player Replays**: Strong Fightcade / tournament players who want to help train future AI generations are warmly invited to voluntarily share `.yyhrep.gz` packs via Issues.
@@ -106,13 +107,13 @@ Following the hybrid open-distribution model popularized by StarCraft II AI [`Pl
 
 ## 3-Step Quick Start (No Python, No GPU Required)
 
-1. **Download & Extract**: Grab **`YYH-AI-v1.0-Windows-x64.zip`** from [**Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 ROMs, 0 savestates included**).
-2. **Launch & Select Your ROM (Once)**: Double-click **`运行启动器.bat`** (~0.15s clean single-window launch). Click **Select / Change ROM** at the top to point to your own `.md / .bin / .gen / .smd / .zip` copy. On your very first match with a ROM, the open-source bootstrapper (`lua/bootstrap_states.lua`) takes ~4 seconds once to generate local instant-entry cache; every match afterward enters combat in **0.3 seconds**.
+1. **Download & Extract**: Grab **`YYH-AI-v1.1.0-Windows-x64.zip`** from [**Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 ROMs, 0 savestates included**).
+2. **Launch & Select Your ROM (Once)**: Double-click **`Launch_YYH_AI.bat`** (English) or **`运行启动器.bat`** (Chinese) — auto-detects your Windows UI language and lets you switch **`中文 | EN`** live anytime in the top-right corner! Click **Select / Change ROM** at the top to point to your own `.md / .bin / .gen / .smd / .zip` copy. On your very first match with a ROM, the open-source bootstrapper (`lua/bootstrap_states.lua`) takes ~4 seconds once to generate local instant-entry cache; every match afterward enters combat in **0.3 seconds**.
 3. **Configure Controls & Fight**: Supports `WASD`, `Arrow Keys`, full custom keyboard rebinding (using Windows physical Virtual-Key codes so `,` `.` `/` `;` `'` `[` `]` work cleanly), and a built-in **XInput / DirectInput Gamepad Remapper & Live Tester** (Xbox / PS / Switch / USB arcade sticks plug-and-play!).
 
 <div align="center">
 
-![Built-in Gamepad Remapper & Live Tester](docs/images/gamepad_dialog_screenshot.png)
+![Built-in Gamepad Remapper & Live Tester](docs/images/gamepad_dialog_en_screenshot.png)
 
 *▲ Built-in Gamepad Remapper & Live Input Monitor: plug-and-play XInput/DirectInput detection + Standard 6-Button and LT/RT Trigger presets*
 
@@ -128,9 +129,10 @@ This repository and its releases **do not include or link to any copyrighted ROM
 
 | Status | ROM Version | Size | CRC32 | Verification |
 | :---: | :--- | :---: | :---: | :--- |
-| 🟢 **Verified** | **Japan Original** (No-Intro: `Yu Yu Hakusho - Makyou Toitsusen (Japan)`) | `3,145,728 B` | `71CEAC6F` | **100% Native Parity** (Official Hall of Fame) |
-| 🟢 **Verified** | **Simplified Chinese (SimuTianxia 2002)** (`.smd` auto de-interleaved) | `3,145,728 B` | `3AFFA6CC` | **100% Native Parity** (0-byte diff across 2.32 MB combat engine; cross-ROM replays bit-exact) |
-| 🟡 **Compatible** | Fan English translations / Brazilian *Sunset Fighters* / other hacks | — | — | Allowed directly; check **Manual Menu Entry** if a hack modifies intro menus |
+| 🟢 **Verified** | **Japan Original** (1994 SEGA · No-Intro: `Yu Yu Hakusho - Makyou Toitsusen (Japan)`) | `3,145,728 B` | `71CEAC6F` | **100% Native Parity** (Official Hall of Fame · 60Hz NTSC) |
+| 🟢 **Verified** | **Brazil Official *Sunset Fighters*** (1999 Tec Toy · No-Intro: `Yuu Yuu Hakusho - Sunset Fighters (Brazil)`) | `3,145,728 B` | `FE3FB8EE` | **100% Combat Engine Parity** (0-byte diff across 2.25 MB combat engine · strict 60Hz NTSC · all 4 modes & 0-desync replays verified!) |
+| 🟢 **Verified** | **Simplified Chinese (SimuTianxia 2002)** (`.smd` auto de-interleaved) | `3,145,728 B` | `3AFFA6CC` | **100% Native Parity** (0-byte diff across 2.32 MB combat engine · JP↔CN cross-ROM replays bit-exact) |
+| 🟡 **Compatible** | Fan English translations / other ROM hacks | — | — | Allowed directly; check **Manual Entry** if a hack modifies intro menus |
 
 ---
 
@@ -172,7 +174,7 @@ All emulator interface code ([`lua/play_vs_ai.lua`](lua/play_vs_ai.lua) & [`lua/
 | :--- | :---: | :---: | :---: | :--- |
 | *First Hall of Fame spot is open!* | — | Pragmatic (`V3.3`) / Agile (`V6.4`) | — | [Submit a `[Hall of Fame]` Issue →](https://github.com/hellojiaru/yyh-ai/issues/new) |
 
-**FT10 Rules**: 1v1 vs `V3.3` or `V6.4` on a 🟢 Verified ROM at 60fps with the top AI pixel badge visible (`F10` may hide bottom OSD); no tournament-banned freeze glitches; submit a YouTube / Bilibili link (plus optional `.yyhrep.gz` replays!) via a `[Hall of Fame]` Issue.
+**FT10 Rules**: 1v1 vs `V3.3` or `V6.4` on a 🟢 Verified ROM (`Japan 71CEAC6F`, `Brazil Sunset Fighters FE3FB8EE`, or `CN 3AFFA6CC`) at 60fps with the top AI pixel badge visible (`F10` may hide bottom OSD); no tournament-banned freeze glitches; submit a YouTube / Bilibili link (plus optional `.yyhrep.gz` replays!) via a `[Hall of Fame]` Issue.
 
 ---
 
