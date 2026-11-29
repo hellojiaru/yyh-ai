@@ -1,0 +1,22 @@
+# User ROMs, savestates, local replays, and runtime caches (NEVER commit copyrighted ROMs!)
+roms/*
+!roms/README.txt
+states/
+replays/
+logs/
+models/
+core/
+runtime/
+emulator/
+user_settings.json
+lua/play_vs_ai_cfg.lua
+*.bin
+*.gen
+*.smd
+*.state
+*.pt
+*.pth
+*.onnx
+*.yyhrep.gz
+__pycache__/
+*.pyc
