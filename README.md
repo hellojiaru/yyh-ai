@@ -29,6 +29,8 @@
 
 ## ✨ What's New in v2.0.0
 
+[Watch the v2.0.0 gameplay demo (60 fps MP4)](https://github.com/hellojiaru/yyh-ai/releases/download/v2.0.0/yyh_v200_readme_demo_60fps.mp4)
+
 `v2.0.0` is a ground-up evolution of `yyh-ai` into a complete, 100% copyright-clean modern arena for the 1994 classic:
 
 ### 1. New `V2.4` Community-Clean 4-Tier 1v1 AI (`V2.4S / V2.4A / V2.4B / V2.4C`)

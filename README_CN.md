@@ -29,6 +29,8 @@
 
 ## ✨ v2.0.0 重磅升级亮点
 
+[观看 v2.0.0 实机演示（60 帧 MP4）](https://github.com/hellojiaru/yyh-ai/releases/download/v2.0.0/yyh_v200_readme_demo_60fps.mp4)
+
 `v2.0.0` 将 `yyh-ai` 全面升级为集 **社区纯净 AI 实战、4 人本地联机、程序化 HD-2D、开放 Mods 扩展与原创角色工坊** 于一体的 100% 版权合规对战平台：
 
 ### 1. 全新 `V2.4` 真纯净四档单挑 AI（`V2.4S / V2.4A / V2.4B / V2.4C`）
