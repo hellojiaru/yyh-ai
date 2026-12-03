@@ -13,8 +13,9 @@
 [![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.22ms%20%40%2060fps-22c55e.svg)](#fair-play-verification--technical-boundaries)
 [![ROM Support](https://img.shields.io/badge/ROM-JP%20%7C%20Brazil%20%7C%20CN%20Verified-f59e0b.svg)](#rom-compatibility-no-rom-included)
 [![Replay](https://img.shields.io/badge/Replay-60fps%200--Desync%20·%20~20KB-a855f7.svg)](#-bit-exact-60fps-local-replay-library-yyhrepgz)
+[![QQ Group](https://img.shields.io/badge/QQ%20Group-958687155-12B7F5.svg)](#credits--contact)
 
-**English** · [**简体中文**](README_CN.md) · [**Download Portable Bundle (v2.0.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v2.0.0**](#-whats-new-in-v200) · [**Character Studio & Mods**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame)
+**English** · [**简体中文**](README_CN.md) · [**Download Portable Bundle (v2.0.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v2.0.0**](#-whats-new-in-v200) · [**Character Studio & Mods**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame) · [**QQ Group: 958687155**](#credits--contact)
 
 <br>
 
@@ -226,4 +227,5 @@ Streamers, YouTubers, Bilibili creators, and FGC tournament organizers are **100
 - Endless respect to **Treasure / SEGA** for creating a 1994 masterpiece ahead of its time, and to the global *Yu Yu Hakusho* / *Sunset Fighters* community on Fightcade, Youju, Bilibili, and Treasure Fighters.
 - Powered by [**Genesis Plus GX**](https://github.com/ekeeke/Genesis-Plus-GX), [**SDL2**](https://www.libsdl.org/), [**stb**](https://github.com/nothings/stb), [**BizHawk**](https://github.com/TASEmulators/BizHawk), [**ONNX Runtime**](https://github.com/microsoft/onnxruntime), and [**Pillow**](https://python-pillow.org/).
 - **Creator**: **暴走的回车 | Runaway Enter Key** — [Bilibili](https://space.bilibili.com/1650370) · YouTube `@asmrjourney-o1k` · X `@jarrett75079144`
+- **Community QQ Group (CN)**: **幽游白书MD开源技术交流群** (`958687155`) — AI matchups, replay sharing, Character Studio & open-source tech discussion (strictly no commercial ROM sharing).
 - **Bug Reports / Match Replays / Challenges**: Open a [GitHub Issue](https://github.com/hellojiaru/yyh-ai/issues)!

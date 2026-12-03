@@ -13,8 +13,9 @@
 [![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.22ms%20%40%2060fps-22c55e.svg)](#防作弊自证与技术边界)
 [![ROM Support](https://img.shields.io/badge/ROM-日版%20%7C%20巴西官方%20%7C%20简中-f59e0b.svg)](#关于游戏-rom原生满分适配日版巴西官方版与简体中文版)
 [![Replay](https://img.shields.io/badge/Replay-60fps%200偏移%20·%20~20KB-a855f7.svg)](#-本地-60fps-帧精确对局回放库yyhrepgz)
+[![QQ Group](https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-958687155-12B7F5.svg)](#致谢与联系)
 
-[**English**](README.md) · **简体中文** · [**下载实战包 (v2.0.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v2.0.0 重磅升级**](#-v200-重磅升级亮点) · [**Mods 与角色工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
+[**English**](README.md) · **简体中文** · [**下载实战包 (v2.0.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v2.0.0 重磅升级**](#-v200-重磅升级亮点) · [**Mods 与角色工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**QQ 交流群：958687155**](#致谢与联系) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
 
 <br>
 
@@ -245,4 +246,5 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 - 致敬 **Treasure / SEGA** 在 1994 年缔造的跨时代四人格斗神作，致敬 Fightcade、游聚、B 站与全球《魔强统一战》玩家社区。
 - 底层驱动：[**Genesis Plus GX**](https://github.com/ekeeke/Genesis-Plus-GX) · [**SDL2**](https://www.libsdl.org/) · [**stb**](https://github.com/nothings/stb) · [**BizHawk**](https://github.com/TASEmulators/BizHawk) · [**ONNX Runtime**](https://github.com/microsoft/onnxruntime) · [**Pillow**](https://python-pillow.org/)。
 - **作者**：**暴走的回车 | Runaway Enter Key** — [B 站主页](https://space.bilibili.com/1650370) · YouTube `@asmrjourney-o1k` · X `@jarrett75079144`
+- **QQ 开源技术交流群**：**幽游白书MD开源技术交流群**（群号：`958687155`）—— 欢迎 AI 对战交流、回放分享、Mods 与角色工坊创作及开源技术探讨（注：仅作开源技术与玩法交流，群内严禁分享商业游戏 ROM）
 - **Bug 反馈 / 回放投稿 / 名人堂踢馆**：欢迎提交 [GitHub Issue](https://github.com/hellojiaru/yyh-ai/issues)！
