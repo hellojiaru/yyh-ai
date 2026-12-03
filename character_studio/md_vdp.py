@@ -1,0 +1,455 @@
+"""Mega Drive VDP 4bpp Packed Tile, 9-bit CRAM Palette & Hardware Guardrail Utilities.
+
+Implements bit-exact Mega Drive VDP encoding/decoding:
+- 9-bit CRAM RGB snapping (levels 0, 34, 68, 102, 136, 170, 204, 238)
+- HUD-safe palette validation (Index 0 transparent, 1 black outline, 2 pure white, 3..5 red/orange/gold HUD bars)
+- 112x112 sprite canvas tile occupancy analysis & Treasure Meta-Sprite 4bpp column-major packing (<= 56t safe cap)
+- Smart PNG / green-screen auto-importer (alpha or chroma-key strip, auto foot-baseline align, palette quantization)
+- 32x32 HUD Portrait (4x4 column-major) & 32x16 HUD Kanji Nameplate (4x2 column-major) encoders
+- Automatic 2P/3P/4P palette swap generator (preserves HUD-safe indices & skin tones)
+"""
+from __future__ import annotations
+
+import colorsys
+import io
+import struct
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:
+    Image = ImageDraw = ImageFont = None  # type: ignore[assignment]
+
+# Canonical 112x112 fighter sprite canvas geometry
+CANVAS_W = 112
+CANVAS_H = 112
+CANVAS_CENTER_X = 56
+CANVAS_GROUND_Y = 78
+
+# Hardware safety limits (100% 4P-safe within P1's 64-tile VRAM buffer 0x200..0x23F)
+MAX_TILES_SAFE = 56
+MAX_TILES_HARD = 60
+MAX_BANK_TILES = 4096  # 128 KB per-character ROM tile bank
+
+# Mega Drive 3-bit-per-channel DAC levels (matching Genesis Plus GX / hardware)
+MD_LEVELS = (0, 34, 68, 102, 136, 170, 204, 238)
+
+# HUD-safe palette slot documentation
+PALETTE_SLOT_ROLES = [
+    {"index": 0, "role": "透明色 (Transparent)", "hud_locked": True, "hint": "VDP 硬件固定透明"},
+    {"index": 1, "role": "纯黑描边 (Outline)", "hud_locked": True, "hint": "角色轮廓与血条黑框"},
+    {"index": 2, "role": "纯白高光 (White)", "hud_locked": True, "hint": "HUD 头像白边框与文字"},
+    {"index": 3, "role": "HUD 红端 (Red)", "hud_locked": True, "hint": "残血红端 / 角色红色主饰"},
+    {"index": 4, "role": "HUD 橙端 (Orange)", "hud_locked": True, "hint": "血条过渡橙 / 角色焰橙"},
+    {"index": 5, "role": "HUD 金黄 (Gold)", "hud_locked": True, "hint": "满血黄条 / 角色金饰高光"},
+    {"index": 6, "role": "主色深影 (Primary Dark)", "hud_locked": False, "hint": "头发/披风暗部"},
+    {"index": 7, "role": "主色亮光 (Primary Light)", "hud_locked": False, "hint": "能量/高光点缀"},
+    {"index": 8, "role": "服装暗部 (Outfit Dark)", "hud_locked": False, "hint": "武斗服深阴影"},
+    {"index": 9, "role": "服装中调 (Outfit Mid)", "hud_locked": False, "hint": "武斗服主色调"},
+    {"index": 10, "role": "服装亮部 (Outfit Light)", "hud_locked": False, "hint": "武斗服亮面"},
+    {"index": 11, "role": "能量电弧 (Energy/FX)", "hud_locked": False, "hint": "必杀能量/护具亮色"},
+    {"index": 12, "role": "辅助装饰 (Accent)", "hud_locked": False, "hint": "腰带/金属/饰品"},
+    {"index": 13, "role": "肤色阴影 (Skin Dark)", "hud_locked": False, "hint": "脸部/手臂暗部"},
+    {"index": 14, "role": "肤色中调 (Skin Mid)", "hud_locked": False, "hint": "皮肤主色"},
+    {"index": 15, "role": "肤色高光 (Skin Light)", "hud_locked": False, "hint": "皮肤亮面"},
+]
+
+
+def snap_md_channel(v: int) -> int:
+    lvl = max(0, min(7, int(round(v / 34.0))))
+    return lvl * 34
+
+
+def snap_md_rgb(rgb: tuple[int, int, int] | list[int]) -> list[int]:
+    return [snap_md_channel(int(rgb[0])), snap_md_channel(int(rgb[1])), snap_md_channel(int(rgb[2]))]
+
+
+def snap_palette(pal: list[list[int]] | list[tuple[int, int, int]]) -> list[list[int]]:
+    out = [snap_md_rgb(c) for c in pal[:16]]
+    while len(out) < 16:
+        out.append([0, 0, 0])
+    out[0] = [0, 0, 0]
+    out[1] = [0, 0, 0]
+    return out
+
+
+def encode_cram_palette(pal: list[list[int]] | list[tuple[int, int, int]]) -> bytes:
+    """Encode 16 RGB triplets into 32-byte Mega Drive CRAM big-endian words (0000 BBB0 GGG0 RRR0)."""
+    out = bytearray()
+    for i in range(16):
+        r, g, b = pal[i] if i < len(pal) else (0, 0, 0)
+        rb = max(0, min(7, int(round(r / 34.0))))
+        gb = max(0, min(7, int(round(g / 34.0))))
+        bb = max(0, min(7, int(round(b / 34.0))))
+        word = (bb << 9) | (gb << 5) | (rb << 1)
+        out.extend(struct.pack(">H", word))
+    return bytes(out)
+
+
+def decode_cram_palette(data: bytes) -> list[list[int]]:
+    out: list[list[int]] = []
+    for i in range(16):
+        w = struct.unpack_from(">H", data, i * 2)[0]
+        r = ((w >> 1) & 7) * 34
+        g = ((w >> 5) & 7) * 34
+        b = ((w >> 9) & 7) * 34
+        out.append([r, g, b])
+    return out
+
+
+def generate_alt_palettes(p1_pal: list[list[int]]) -> dict[str, list[list[int]]]:
+    """Generate HUD-safe 2P / 3P / 4P alternate palettes by rotating outfit/accent hues (indices 6..12)
+    while locking HUD-safe indices (0..5) and natural skin tones (13..15)."""
+    p1 = snap_palette(p1_pal)
+    shifts = {"p2": 0.38, "p3": 0.62, "p4": 0.14}
+    result = {"p1": p1}
+    for key, dh in shifts.items():
+        alt = [list(c) for c in p1]
+        for idx in range(6, 13):
+            r, g, b = [c / 255.0 for c in p1[idx]]
+            h, s, v = colorsys.rgb_to_hsv(r, g, b)
+            nh = (h + dh) % 1.0
+            ns = min(1.0, max(0.25, s * 1.05)) if s > 0.08 else s
+            nr, ng, nb = colorsys.hsv_to_rgb(nh, ns, v)
+            alt[idx] = snap_md_rgb((int(round(nr * 255)), int(round(ng * 255)), int(round(nb * 255))))
+        result[key] = alt
+    return result
+
+
+def indexed_to_rgba(idx_arr: np.ndarray, pal: list[list[int]] | list[tuple[int, int, int]]) -> Image.Image:
+    h, w = idx_arr.shape
+    lut = np.zeros((16, 4), dtype=np.uint8)
+    for i in range(1, min(16, len(pal))):
+        lut[i, 0] = pal[i][0]
+        lut[i, 1] = pal[i][1]
+        lut[i, 2] = pal[i][2]
+        lut[i, 3] = 255
+    rgba = lut[np.clip(idx_arr, 0, 15)]
+    return Image.fromarray(rgba, mode="RGBA")
+
+
+def rgba_to_indexed_exact_or_nearest(
+    im_rgba: Image.Image,
+    pal: list[list[int]] | list[tuple[int, int, int]],
+    *,
+    strip_greenscreen: bool = False,
+) -> np.ndarray:
+    """Convert RGBA image to 4-bit indexed array (0=transparent, 1..15=nearest MD palette entry)."""
+    arr = np.array(im_rgba.convert("RGBA"), dtype=np.uint8)
+    rgb = arr[:, :, :3].astype(np.int32)
+    alpha = arr[:, :, 3] > 127
+
+    if strip_greenscreen:
+        # Remove vivid chroma-key green background (#00FF00 / bright green)
+        r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+        is_green = (g > 150) & (g - np.maximum(r, b) > 55)
+        alpha = alpha & (~is_green)
+
+    out = np.zeros(alpha.shape, dtype=np.uint8)
+    if not np.any(alpha):
+        return out
+
+    pal_arr = np.array(pal[1:16], dtype=np.int32)  # shape (15, 3)
+    # Perceptual RGB distance weighting (2*dR^2 + 4*dG^2 + 3*dB^2)
+    fg_rgb = rgb[alpha]  # (N, 3)
+    diff = fg_rgb[:, None, :] - pal_arr[None, :, :]  # (N, 15, 3)
+    dist = 2 * diff[:, :, 0] ** 2 + 4 * diff[:, :, 1] ** 2 + 3 * diff[:, :, 2] ** 2
+    best_idx = np.argmin(dist, axis=1).astype(np.uint8) + 1
+    out[alpha] = best_idx
+    return out
+
+
+def import_png_to_112_canvas(
+    png_bytes: bytes,
+    pal: list[list[int]],
+    *,
+    mode: str = "ground",
+    target_height: int = 68,
+    strip_greenscreen: bool = False,
+    auto_fit: bool = True,
+    max_tiles: int = MAX_TILES_SAFE,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Import an arbitrary PNG (pixel art, transparent cutout, or green-screen sheet crop) into a
+    clean, centered, foot-aligned 112x112 MD indexed sprite with strict <= max_tiles VRAM safety."""
+    im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+
+    # Fast path: already an exact 112x112 frame with auto_fit=False
+    if im.size == (CANVAS_W, CANVAS_H) and not auto_fit:
+        idx = rgba_to_indexed_exact_or_nearest(im, pal, strip_greenscreen=strip_greenscreen)
+        return idx, analyze_frame_vdp(idx)
+
+    # First strip green screen if requested, then tight-crop foreground
+    arr = np.array(im, dtype=np.uint8)
+    if strip_greenscreen:
+        r, g, b = arr[:, :, 0].astype(np.int32), arr[:, :, 1].astype(np.int32), arr[:, :, 2].astype(np.int32)
+        is_green = (g > 150) & (g - np.maximum(r, b) > 55)
+        arr[is_green, 3] = 0
+        im = Image.fromarray(arr, mode="RGBA")
+
+    alpha = arr[:, :, 3] > 127
+    if not np.any(alpha):
+        empty = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+        return empty, analyze_frame_vdp(empty)
+
+    ys, xs = np.where(alpha)
+    crop = im.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
+    cw, ch = crop.size
+
+    # Fit within safe margin inside 112x112 (ground: bottom at y=77, top >= 4; air: centered in y=6..96)
+    max_w = 100
+    max_h = 74 if mode == "ground" else 88
+    if auto_fit:
+        scale = min(target_height / max(1, ch), max_w / max(1, cw), max_h / max(1, ch))
+        if cw <= max_w and ch <= max_h and abs(ch - target_height) <= 10:
+            # Already MD pixel-scale: keep 1:1 crisp pixels
+            scale = 1.0
+    else:
+        scale = min(1.0, max_w / max(1, cw), max_h / max(1, ch))
+
+    # Iteratively fit under max_tiles hardware cap if oversized
+    best_idx = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+    for attempt in range(8):
+        s = scale * (0.94 ** attempt)
+        nw = max(4, int(round(cw * s)))
+        nh = max(4, int(round(ch * s)))
+        resample = Image.NEAREST if s == 1.0 else Image.LANCZOS
+        resized = crop.resize((nw, nh), resample)
+        sub_idx = rgba_to_indexed_exact_or_nearest(resized, pal, strip_greenscreen=False)
+
+        canvas = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+        ox = max(4, min(CANVAS_W - 4 - nw, CANVAS_CENTER_X - nw // 2))
+        if mode == "ground":
+            oy = max(3, min(CANVAS_H - 4 - nh, CANVAS_GROUND_Y - nh))
+        else:
+            oy = max(4, min(CANVAS_H - 4 - nh, 48 - nh // 2))
+        canvas[oy : oy + nh, ox : ox + nw] = sub_idx
+        best_idx = canvas
+        diag = analyze_frame_vdp(canvas)
+        if diag["tiles"] <= max_tiles:
+            break
+
+    return best_idx, analyze_frame_vdp(best_idx)
+
+
+def analyze_frame_vdp(canvas: np.ndarray) -> dict[str, Any]:
+    """Run real Mega Drive VDP hardware diagnostics on a 112x112 indexed frame."""
+    ys, xs = np.where(canvas > 0)
+    if len(ys) == 0:
+        return {
+            "empty": True,
+            "tiles": 0,
+            "pieces": 0,
+            "bbox": [0, 0, 0, 0],
+            "foot_y": 0,
+            "edge_clipped": False,
+            "over_safe_cap": False,
+            "over_hard_cap": False,
+            "tile_grid": [],
+        }
+
+    xmin, xmax = int(xs.min()), int(xs.max())
+    ymin, ymax = int(ys.min()), int(ys.max())
+    x0 = (xmin // 8) * 8
+    y0 = (ymin // 8) * 8
+    x1 = ((xmax // 8) + 1) * 8
+    y1 = ((ymax // 8) + 1) * 8
+
+    occ_tiles: list[list[int]] = []
+    th_all = (y1 - y0) // 8
+    tw_all = (x1 - x0) // 8
+    occ = np.zeros((th_all, tw_all), dtype=bool)
+    for ty in range(th_all):
+        for tx in range(tw_all):
+            blk = canvas[y0 + ty * 8 : y0 + (ty + 1) * 8, x0 + tx * 8 : x0 + (tx + 1) * 8]
+            cnt = int((blk > 0).sum())
+            if cnt > 0:
+                occ[ty, tx] = True
+                occ_tiles.append([x0 + tx * 8, y0 + ty * 8, cnt])
+
+    # Count hardware sprite pieces using strict 100%-occupied greedy 4x4 packer
+    used = np.zeros_like(occ)
+    piece_count = 0
+    for ty in range(th_all):
+        for tx in range(tw_all):
+            if not occ[ty, tx] or used[ty, tx]:
+                continue
+            best = (1, 1)
+            best_area = 0
+            for ph in range(min(4, th_all - ty), 0, -1):
+                for pw in range(min(4, tw_all - tx), 0, -1):
+                    if used[ty : ty + ph, tx : tx + pw].any():
+                        continue
+                    if occ[ty : ty + ph, tx : tx + pw].all():
+                        if pw * ph > best_area:
+                            best_area = pw * ph
+                            best = (pw, ph)
+            pw, ph = best
+            used[ty : ty + ph, tx : tx + pw] = True
+            piece_count += 1
+
+    n_tiles = len(occ_tiles)
+    edge_clipped = (ymin <= 1) or (xmin <= 1) or (xmax >= CANVAS_W - 2)
+    return {
+        "empty": False,
+        "tiles": n_tiles,
+        "pieces": piece_count,
+        "bbox": [xmin, ymin, xmax, ymax],
+        "foot_y": ymax,
+        "edge_clipped": edge_clipped,
+        "over_safe_cap": n_tiles > MAX_TILES_SAFE,
+        "over_hard_cap": n_tiles > MAX_TILES_HARD,
+        "tile_grid": occ_tiles,
+    }
+
+
+def pack_frame_to_treasure_vdp(
+    canvas: np.ndarray,
+    start_tile: int,
+    *,
+    y_offset_rom: int = 2,
+    max_tiles_per_frame: int = MAX_TILES_HARD,
+) -> tuple[bytes, bytes, int]:
+    """Pack a 112x112 indexed frame into Mega Drive 4bpp column-major tiles + Treasure Meta-Sprite descriptor."""
+    ys, xs = np.where(canvas > 0)
+    if len(ys) == 0:
+        return b"", b"\x80\x00\x00\x00\x80\x00\x00\x00", 0
+
+    x0 = (int(xs.min()) // 8) * 8
+    y0 = (int(ys.min()) // 8) * 8
+    x1 = ((int(xs.max()) // 8) + 1) * 8
+    y1 = ((int(ys.max()) // 8) + 1) * 8
+    padded = canvas[y0:y1, x0:x1].copy()
+    th_all, tw_all = padded.shape[0] // 8, padded.shape[1] // 8
+
+    counts = np.zeros((th_all, tw_all), dtype=np.int32)
+    for ty in range(th_all):
+        for tx in range(tw_all):
+            counts[ty, tx] = int((padded[ty * 8 : (ty + 1) * 8, tx * 8 : (tx + 1) * 8] > 0).sum())
+
+    occ = counts > 0
+    if int(occ.sum()) > max_tiles_per_frame:
+        occ_coords = [(int(counts[ty, tx]), ty, tx) for ty in range(th_all) for tx in range(tw_all) if occ[ty, tx]]
+        occ_coords.sort()
+        for _, ty, tx in occ_coords[: len(occ_coords) - max_tiles_per_frame]:
+            occ[ty, tx] = False
+            padded[ty * 8 : (ty + 1) * 8, tx * 8 : (tx + 1) * 8] = 0
+
+    used = np.zeros_like(occ)
+    pieces: list[tuple[int, int, int, int]] = []
+    for ty in range(th_all):
+        for tx in range(tw_all):
+            if not occ[ty, tx] or used[ty, tx]:
+                continue
+            best = (1, 1)
+            best_area = 0
+            for ph in range(min(4, th_all - ty), 0, -1):
+                for pw in range(min(4, tw_all - tx), 0, -1):
+                    if used[ty : ty + ph, tx : tx + pw].any():
+                        continue
+                    if occ[ty : ty + ph, tx : tx + pw].all():
+                        if pw * ph > best_area:
+                            best_area = pw * ph
+                            best = (pw, ph)
+            pw, ph = best
+            used[ty : ty + ph, tx : tx + pw] = True
+            pieces.append((tx, ty, pw, ph))
+
+    tile_bytes = bytearray()
+    desc_pieces = bytearray()
+    rel_tile = 0
+    for idx_p, (tx, ty, pw, ph) in enumerate(pieces):
+        for cx_t in range(pw):
+            for cy_t in range(ph):
+                blk = padded[(ty + cy_t) * 8 : (ty + cy_t + 1) * 8, (tx + cx_t) * 8 : (tx + cx_t + 1) * 8]
+                for row in range(8):
+                    for col in range(0, 8, 2):
+                        tile_bytes.append(((int(blk[row, col]) & 0xF) << 4) | (int(blk[row, col + 1]) & 0xF))
+        px_center = (x0 + tx * 8 + pw * 4) - CANVAS_CENTER_X
+        py_center = y0 + ty * 8 + ph * 4 + y_offset_rom
+        is_last = 0x80 if idx_p == len(pieces) - 1 else 0x00
+        b0 = is_last | ((px_center + 0x40) & 0x7F)
+        b1 = max(0, min(255, py_center))
+        b2 = ((pw - 1) << 2) | (ph - 1)
+        b3 = rel_tile & 0xFF
+        desc_pieces.extend([b0, b1, b2, b3])
+        rel_tile += pw * ph
+
+    header = struct.pack(">HH", 0x8000 | (start_tile & 0x7FFF), rel_tile)
+    return bytes(tile_bytes), header + bytes(desc_pieces), rel_tile
+
+
+def encode_col_major_4bpp(idx_arr: np.ndarray) -> bytes:
+    """Encode an HxW (multiples of 8) indexed image into Mega Drive 4bpp packed column-major tiles."""
+    h, w = idx_arr.shape
+    assert h % 8 == 0 and w % 8 == 0
+    tw, th = w // 8, h // 8
+    out = bytearray()
+    for tx in range(tw):
+        for ty in range(th):
+            blk = idx_arr[ty * 8 : (ty + 1) * 8, tx * 8 : (tx + 1) * 8]
+            for row in range(8):
+                for col in range(0, 8, 2):
+                    out.append(((int(blk[row, col]) & 0xF) << 4) | (int(blk[row, col + 1]) & 0xF))
+    return bytes(out)
+
+
+def decode_col_major_4bpp(data: bytes, tw: int, th: int) -> np.ndarray:
+    """Decode Mega Drive 4bpp packed column-major tiles back into an (th*8, tw*8) indexed array."""
+    out = np.zeros((th * 8, tw * 8), dtype=np.uint8)
+    pos = 0
+    for tx in range(tw):
+        for ty in range(th):
+            for row in range(8):
+                for col in range(0, 8, 2):
+                    b = data[pos]
+                    pos += 1
+                    out[ty * 8 + row, tx * 8 + col] = (b >> 4) & 0xF
+                    out[ty * 8 + row, tx * 8 + col + 1] = b & 0xF
+    return out
+
+
+def render_kanji_nameplate_32x16(text: str) -> np.ndarray:
+    """Render a crisp 32x16 Mega Drive HUD character nameplate (idx 0=transparent, 1=shadow, 2=white)."""
+    text = (text or "新角").strip()[:4]
+    mask = Image.new("L", (32, 16), 0)
+    draw = ImageDraw.Draw(mask)
+    font = None
+    font_candidates = [
+        r"C:\Windows\Fonts\msyhbd.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\msgothic.ttc",
+        r"C:\Windows\Fonts\msyh.ttc",
+    ]
+    size = 13 if len(text) <= 2 else (10 if len(text) == 3 else 8)
+    for fp in font_candidates:
+        if Path(fp).exists():
+            try:
+                font = ImageFont.truetype(fp, size)
+                break
+            except Exception:
+                pass
+    if font is None:
+        font = ImageFont.load_default()
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    ox = max(0, (31 - tw) // 2 - bbox[0])
+    oy = max(0, (15 - th) // 2 - bbox[1])
+    draw.text((ox, oy), text, fill=255, font=font)
+    arr = np.array(mask) > 110
+    out = np.zeros((16, 32), dtype=np.uint8)
+    # 1px (+1,+1) drop shadow in idx 1, foreground in idx 2 (exact Treasure HUD spec)
+    out[1:, 1:][arr[:-1, :-1]] = 1
+    out[arr] = 2
+    return out
+
+
+def encode_portrait_png_to_32x32(png_bytes: bytes, pal: list[list[int]]) -> tuple[np.ndarray, bytes]:
+    """Quantize an uploaded portrait image into a crisp 32x32 4bpp column-major MD HUD portrait (512B)."""
+    im = Image.open(io.BytesIO(png_bytes)).convert("RGBA").resize((32, 32), Image.LANCZOS)
+    idx = rgba_to_indexed_exact_or_nearest(im, pal, strip_greenscreen=False)
+    # Force opaque dark backdrop on transparent corners
+    idx[idx == 0] = 1
+    return idx, encode_col_major_4bpp(idx)

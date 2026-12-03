@@ -39,6 +39,8 @@ local MINI_FONT = {
   ["I"] = { "111", "010", "010", "010", "111" },
   ["P"] = { "110", "101", "110", "100", "100" },
   ["C"] = { "011", "100", "100", "100", "011" },
+  ["S"] = { "011", "100", "010", "001", "110" },
+  ["B"] = { "110", "101", "110", "101", "110" },
   ["0"] = { "111", "101", "101", "101", "111" },
   ["1"] = { "010", "110", "010", "010", "111" },
   ["2"] = { "111", "001", "111", "100", "111" },
@@ -193,6 +195,46 @@ local function enforce_realtime_av()
   end
 end
 
+-- Pure in-RAM .yyhpatch Character Mod soft-patcher (ZERO modified ROM file ever written to disk!)
+local function apply_yyhpatch_in_ram(patch_path)
+  if not patch_path or patch_path == "" then return true end
+  local f = io.open(patch_path, "rb")
+  if not f then return false end
+  local data = f:read("*a")
+  f:close()
+  if not data or #data < 16 or data:sub(1, 4) ~= "YYHP" then return false end
+  local function u32_le(p)
+    local b1, b2, b3, b4 = data:byte(p, p + 3)
+    return b1 + b2 * 256 + b3 * 65536 + b4 * 16777216
+  end
+  local function u32_be(p)
+    local b1, b2, b3, b4 = data:byte(p, p + 3)
+    return b1 * 16777216 + b2 * 65536 + b3 * 256 + b4
+  end
+  local ver = u32_le(5)
+  local n_chunks = u32_le(13)
+  if ver ~= 1 then return false end
+  memory.usememorydomain("MD CART")
+  local pos = 17
+  for _ = 1, n_chunks do
+    local off = u32_le(pos)
+    local clen = u32_le(pos + 4)
+    pos = pos + 8
+    local i = 0
+    while i + 4 <= clen do
+      memory.write_u32_be(off + i, u32_be(pos + i))
+      i = i + 4
+    end
+    while i < clen do
+      memory.write_u8(off + i, data:byte(pos + i))
+      i = i + 1
+    end
+    pos = pos + clen
+  end
+  memory.usememorydomain("M68K BUS")
+  return true
+end
+
 local build_state_path = cfg.build_state or ""
 local mode = cfg.mode or "1v1"
 
@@ -202,9 +244,13 @@ local function direct_build_match(force_random_foes)
     return false, "Missing builder savestate"
   end
 
+  gui.clearGraphics()
   emu.limitframerate(false)
   client.SetSoundOn(false)
   savestate.load(build_state_path)
+  if cfg.mod_patch and cfg.mod_patch ~= "" then
+    apply_yyhpatch_in_ram(cfg.mod_patch)
+  end
 
   local used = {}
   -- Seed used table with any fixed (non-random) picks first so random slots don't collide with them
@@ -216,10 +262,74 @@ local function direct_build_match(force_random_foes)
   end
 
   local rand_p1 = force_random_foes and (mode == "ai_vs_ai")
-  local i0, i1, i2, i3
+  local i0, i1, i2, i3 = 0, 0, 0, 0
   local st = resolve_stage(cfg.stage, force_random_foes)
+  local rom_diff = cfg.rom_diff
+  if rom_diff ~= 0 and rom_diff ~= 2 and rom_diff ~= 4 and rom_diff ~= 6 then
+    rom_diff = 6
+  end
 
-  if mode == "1v1" or mode == "ai_vs_ai" then
+  if cfg.flexible_roster == true then
+    local is_2p = (mode == "1v1" or mode == "ai_vs_ai")
+    local s_teams = cfg.slot_teams or {}
+    local s_ctrls = cfg.slot_ctrls or {}
+    local s_brains = cfg.slot_brains or {}
+    local chars = { 0, 0, 0, 0 }
+    local teams = { 0, 0, 0, 0 }
+    local ctrls = { 0, 0, 0, 0 }
+    if is_2p then
+      local r0 = force_random_foes and (s_brains[1] ~= "human")
+      local r3 = force_random_foes and (s_brains[4] ~= "human")
+      i0 = resolve_char(cfg.s0, used, r0)
+      i3 = resolve_char(cfg.s3, used, r3)
+      chars[1], chars[4] = i0, i3
+      teams[1] = (s_teams[1] and s_teams[1] > 0) and s_teams[1] or 1
+      teams[4] = (s_teams[4] and s_teams[4] > 0) and s_teams[4] or 4
+      ctrls[1] = s_ctrls[1] or 1
+      ctrls[4] = s_ctrls[4] or 2
+    else
+      local specs = { cfg.s0, cfg.s1, cfg.s2, cfg.s3 }
+      for idx = 1, 4 do
+        local rs = force_random_foes and (s_brains[idx] ~= "human")
+        chars[idx] = resolve_char(specs[idx], used, rs)
+        if s_teams[idx] and s_teams[idx] > 0 then
+          teams[idx] = s_teams[idx]
+        elseif mode == "ffa" then
+          teams[idx] = idx
+        elseif mode == "2v2" then
+          teams[idx] = (idx <= 2) and 1 or 2
+        else
+          teams[idx] = (idx == 1) and 1 or 2
+        end
+        ctrls[idx] = s_ctrls[idx] or 0
+      end
+      i0, i1, i2, i3 = chars[1], chars[2], chars[3], chars[4]
+    end
+    local hchars = { 0, 0, 0, 0 }
+    for idx = 1, 4 do
+      memory.write_u8(0xFFA100 + idx - 1, chars[idx])
+      memory.write_u8(0xFFA104 + idx - 1, ctrls[idx])
+      memory.write_u8(0xFFA10C + idx - 1, teams[idx])
+      if ctrls[idx] >= 1 and ctrls[idx] <= 4 then
+        hchars[ctrls[idx]] = chars[idx]
+      end
+    end
+    for idx = 1, 4 do
+      memory.write_u8(0xFFA110 + idx - 1, hchars[idx])
+    end
+    if is_2p then
+      memory.write_u8(0xFFA140, i0)
+      memory.write_u8(0xFFA141, i3)
+      memory.write_u8(0xFFA142, 0)
+      memory.write_u8(0xFFA143, 0)
+    else
+      for idx = 1, 4 do
+        memory.write_u8(0xFFA140 + idx - 1, chars[idx])
+      end
+    end
+    memory.write_u8(0xFFA061, st)
+    memory.write_u8(0xFFFF13, rom_diff)
+  elseif mode == "1v1" or mode == "ai_vs_ai" then
     i0 = resolve_char(cfg.s0, used, rand_p1)
     i3 = resolve_char(cfg.s3, used, force_random_foes)
     -- Direct write to ROM match-builder struct (2P native mode)
@@ -388,11 +498,25 @@ end
 
 local function patch_teams_if_needed(cur_mode, n_fighters)
   if n_fighters ~= 4 then return end
+  if cfg.flexible_roster == true and type(cfg.slot_teams) == "table" then
+    for idx = 1, 4 do
+      local tm = cfg.slot_teams[idx]
+      if tm and tm > 0 then
+        memory.write_u8(SLOT_BASES[idx] + 0x6F, tm)
+      end
+    end
+    return
+  end
   if cur_mode == "1v3" then
     memory.write_u8(0xFF846F, 1)
     memory.write_u8(0xFF886F, 2)
     memory.write_u8(0xFF8C6F, 2)
     memory.write_u8(0xFF906F, 2)
+  elseif cur_mode == "ffa" then
+    memory.write_u8(0xFF846F, 1)
+    memory.write_u8(0xFF886F, 2)
+    memory.write_u8(0xFF8C6F, 3)
+    memory.write_u8(0xFF906F, 4)
   elseif cur_mode == "2v2" then
     memory.write_u8(0xFF846F, 1)
     memory.write_u8(0xFF906F, 1)
@@ -437,11 +561,15 @@ local function run_replay_mode()
   end
   local raw = fh:read("*a") or ""
   fh:close()
-  local total_frames = math.floor(#raw / 4)
+  local rec_ports = (cfg.rec_ports == 4) and 4 or 2
+  local stride = rec_ports * 2
+  local total_frames = math.floor(#raw / stride)
   if total_frames <= 0 then
     return
   end
 
+  local start_state_path = cfg.replay_start_state or ""
+  local use_start_state = (start_state_path ~= "") and file_exists(start_state_path)
   local verify_out = cfg.replay_verify_out or ""
   local is_verify = (verify_out ~= "")
   local rep_ai_p1 = cfg.ai_p1 == true
@@ -457,7 +585,15 @@ local function run_replay_mode()
   local finished = false
 
   local function restart_replay()
-    direct_build_match(false)
+    if use_start_state then
+      emu.limitframerate(false)
+      client.SetSoundOn(false)
+      savestate.load(start_state_path)
+      round_patch_frames = 24  -- start savestate already has settled teams & ports!
+    else
+      direct_build_match(false)
+      round_patch_frames = 0
+    end
     if is_verify then
       emu.limitframerate(false)
       client.SetSoundOn(false)
@@ -465,7 +601,6 @@ local function run_replay_mode()
       enforce_realtime_av()
     end
     idx = 1
-    round_patch_frames = 0
     finished = false
     paused = false
   end
@@ -500,67 +635,110 @@ local function run_replay_mode()
     end
 
     if paused then
+      gui.clearGraphics()
+      local _, _, nf_p, _ = read_battle_state()
+      if nf_p >= 2 and memory.read_s16_be(0xFF8408) > 0 then
+        draw_ai_hud_badges(nf_p, rep_ai_p1, rep_ai_p2, badge)
+      end
       if show_osd then
         gui.text(8, 8, string.format("[REPLAY PAUSED %s / %s] Space:Resume | F5:Restart | F10:Hide", fmt_sec(idx - 1), fmt_sec(total_frames)), 0xFFFFE040, "bottomleft")
       end
       emu.yield()
+    elseif finished and not is_verify then
+      gui.clearGraphics()
+      local _, _, nf_fin, _ = read_battle_state()
+      if nf_fin >= 2 and memory.read_s16_be(0xFF8408) > 0 then
+        draw_ai_hud_badges(nf_fin, rep_ai_p1, rep_ai_p2, badge)
+      end
+      if show_osd then
+        gui.text(8, 8, string.format("[REPLAY FINISHED %s] F5:Rewatch | F10:Hide | Close window to exit", fmt_sec(total_frames)), 0xFFFFE040, "bottomleft")
+      end
+      emu.yield()
     else
       local fighters, _, n_fighters, _ = read_battle_state()
-      if n_fighters >= 2 then
-        if rep_ai_p2 and memory.read_u16_be(0xFF9004) == 0x100 and memory.read_u8(0xFF9076) ~= 1 then
-          memory.write_u8(0xFF9076, 1)
+      if not use_start_state then
+        if n_fighters >= 2 then
+          if cfg.flexible_roster == true and type(cfg.slot_ctrls) == "table" then
+            for si = 1, 4 do
+              local b = SLOT_BASES[si]
+              if memory.read_u16_be(b + 0x04) == 0x100 then
+                local cv = cfg.slot_ctrls[si] or 0
+                local want = (cv >= 1 and cv <= 4) and (cv - 1) or 0xFF
+                if memory.read_u8(b + 0x76) ~= want then
+                  memory.write_u8(b + 0x76, want)
+                end
+              end
+            end
+          else
+            if rep_ai_p2 and memory.read_u16_be(0xFF9004) == 0x100 and memory.read_u8(0xFF9076) ~= 1 then
+              memory.write_u8(0xFF9076, 1)
+            end
+            if rep_ai_p1 and memory.read_u16_be(0xFF8404) == 0x100 and memory.read_u8(0xFF8476) ~= 0 then
+              memory.write_u8(0xFF8476, 0)
+            end
+          end
         end
-        if rep_ai_p1 and memory.read_u16_be(0xFF8404) == 0x100 and memory.read_u8(0xFF8476) ~= 0 then
-          memory.write_u8(0xFF8476, 0)
+        if n_fighters == 4 and (cfg.flexible_roster == true or mode == "1v3" or mode == "2v2" or mode == "ffa") then
+          if round_patch_frames < 24 then
+            patch_teams_if_needed(mode, n_fighters)
+            round_patch_frames = round_patch_frames + 1
+          end
+        else
+          round_patch_frames = 0
         end
-      end
-      if n_fighters == 4 and (mode == "1v3" or mode == "2v2") then
-        if round_patch_frames < 24 then
-          patch_teams_if_needed(mode, n_fighters)
-          round_patch_frames = round_patch_frames + 1
-        end
-      else
-        round_patch_frames = 0
       end
 
       if idx <= total_frames then
-        local off = (idx - 1) * 4 + 1
+        local off = (idx - 1) * stride + 1
         local b1, b2, b3, b4 = string.byte(raw, off, off + 3)
         local p1_m = (b1 or 0) + (b2 or 0) * 256
         local p2_m = (b3 or 0) + (b4 or 0) * 256
         joypad.set(mask_to_pad(p1_m), 1)
         joypad.set(mask_to_pad(p2_m), 2)
+        if rec_ports == 4 then
+          local b5, b6, b7, b8 = string.byte(raw, off + 4, off + 7)
+          local p3_m = (b5 or 0) + (b6 or 0) * 256
+          local p4_m = (b7 or 0) + (b8 or 0) * 256
+          pcall(joypad.set, mask_to_pad(p3_m), 3)
+          pcall(joypad.set, mask_to_pad(p4_m), 4)
+        end
         idx = idx + 1
       else
         joypad.set(EMPTY_PAD, 1)
         joypad.set(EMPTY_PAD, 2)
+        if rec_ports == 4 then
+          pcall(joypad.set, EMPTY_PAD, 3)
+          pcall(joypad.set, EMPTY_PAD, 4)
+        end
         finished = true
       end
 
       if not is_verify then
-        if n_fighters >= 2 then
+        gui.clearGraphics()
+        if n_fighters >= 2 and memory.read_s16_be(0xFF8408) > 0 then
           draw_ai_hud_badges(n_fighters, rep_ai_p1, rep_ai_p2, badge)
         end
         if show_osd then
-          if finished then
-            gui.text(8, 8, "[REPLAY FINISHED] F5:Rewatch | F10:Hide | Close window to exit", 0xFFFFE040, "bottomleft")
-          else
-            gui.text(8, 8, string.format("[REPLAY %s / %s] Space:Pause | F5:Restart | F10:Hide", fmt_sec(idx - 1), fmt_sec(total_frames)), 0xFF80F0FF, "bottomleft")
-          end
+          gui.text(8, 8, string.format("[REPLAY %s / %s] Space:Pause | F5:Restart | F10:Hide", fmt_sec(math.min(idx - 1, total_frames)), fmt_sec(total_frames)), 0xFF80F0FF, "bottomleft")
         end
       end
 
-      emu.frameadvance()
+      if not finished then
+        emu.frameadvance()
+      end
 
-      if is_verify and idx > total_frames then
-        local end_f, _, _, _ = read_battle_state()
-        local out_fh = io.open(verify_out, "w")
-        if out_fh then
-          out_fh:write(string.format('{"total_frames":%d,"fighters":[%s]}', total_frames, table.concat(end_f, ",")))
-          out_fh:close()
+      if idx > total_frames then
+        finished = true
+        if is_verify then
+          local end_f, _, _, _ = read_battle_state()
+          local out_fh = io.open(verify_out, "w")
+          if out_fh then
+            out_fh:write(string.format('{"total_frames":%d,"fighters":[%s]}', total_frames, table.concat(end_f, ",")))
+            out_fh:close()
+          end
+          client.exit()
+          return
         end
-        client.exit()
-        return
       end
     end
   end
@@ -569,6 +747,9 @@ end
 -- ---- Startup ---------------------------------------------------------------
 math.randomseed(os.time() + (cfg.seed or 0))
 math.random(); math.random()
+if cfg.mod_patch and cfg.mod_patch ~= "" then
+  apply_yyhpatch_in_ram(cfg.mod_patch)
+end
 memory.usememorydomain("M68K BUS")
 
 if cfg.replay_mode == true then
@@ -586,13 +767,29 @@ end
 local toast_msg = ""
 local toast_timer = 0
 local compat_manual = cfg.compat_manual == true
-local record_replay = (cfg.record_replay == true) and (not compat_manual)
+local record_replay = (cfg.record_replay == true)
 local rec_buf = {}
 local rec_active = false
+local ko_tail_active = false
+local ko_tail_frames = 0
+local KO_TAIL_MAX = 120
+local last_valid_fighters = {}
 
 local ai_p1 = cfg.ai_p1 == true
 local ai_p2 = cfg.ai_p2 == true
+local ai_ports = { ai_p1, ai_p2, false, false }
+if type(cfg.ai_ports) == "table" then
+  for p = 1, 4 do
+    ai_ports[p] = (cfg.ai_ports[p] == true)
+  end
+  ai_p1 = ai_ports[1]
+  ai_p2 = ai_ports[2]
+end
 local toggle_port = cfg.toggle_port or 2
+
+local function any_ai_active()
+  return ai_ports[1] or ai_ports[2] or ai_ports[3] or ai_ports[4]
+end
 
 local function flush_rec_json()
   if #rec_buf == 0 then return "[]" end
@@ -601,16 +798,108 @@ local function flush_rec_json()
   return s
 end
 
-local function notify_match_start(i0, i1, i2, i3, st)
+local function read_live_match_meta()
+  local slots = { 0, 0, 0, 0 }
+  local teams = { 0, 0, 0, 0 }
+  local team_counts = {}
+  local distinct_teams = 0
+  local n_active = 0
+  for i = 1, 4 do
+    local b = SLOT_BASES[i]
+    if memory.read_u16_be(b + 0x04) == 0x100 then
+      local t = memory.read_u8(b + 0x6F)
+      local cid = memory.read_u16_be(b + 0x20)
+      if t > 0 and cid >= 14 and cid <= 34 and (cid % 2 == 0) then
+        slots[i] = math.floor((cid - 12) / 2)
+        teams[i] = t
+        n_active = n_active + 1
+        if not team_counts[t] then
+          team_counts[t] = 0
+          distinct_teams = distinct_teams + 1
+        end
+        team_counts[t] = team_counts[t] + 1
+      end
+    end
+  end
+
+  local inferred_mode = tostring(mode)
+  if n_active == 2 then
+    inferred_mode = (ai_p1 and ai_p2) and "ai_vs_ai" or "1v1"
+  elseif n_active == 4 then
+    local t0 = teams[1]
+    if distinct_teams == 2 and t0 > 0 and team_counts[t0] == 1 then
+      inferred_mode = "1v3"
+    elseif distinct_teams == 2 and t0 > 0 and team_counts[t0] == 2 then
+      inferred_mode = "2v2"
+    else
+      inferred_mode = "4p"
+    end
+  elseif n_active == 3 then
+    inferred_mode = (distinct_teams == 2) and "1v2" or "3p"
+  end
+
+  local st = memory.read_u8(0xFFA061)
+  return inferred_mode, slots, teams, st
+end
+
+local function format_match_desc(m_mode, slots, teams, st)
+  local st_num = math.floor((st or 0) / 2) + 1
+  if m_mode == "1v1" or m_mode == "ai_vs_ai" then
+    local opp = slots[4]
+    if opp == 0 then
+      for i = 2, 4 do if slots[i] > 0 then opp = slots[i]; break end end
+    end
+    return string.format("%s vs %s (Stage %d)", CHAR_SHORT[slots[1]] or "?", CHAR_SHORT[opp] or "?", st_num)
+  elseif m_mode == "2v2" then
+    local t1, t2 = {}, {}
+    local ref = (teams and teams[1] and teams[1] > 0) and teams[1] or 1
+    for i = 1, 4 do
+      if slots[i] > 0 then
+        if teams and teams[i] == ref then t1[#t1 + 1] = CHAR_SHORT[slots[i]] or "?"
+        else t2[#t2 + 1] = CHAR_SHORT[slots[i]] or "?" end
+      end
+    end
+    return string.format("%s vs %s (Stage %d)", table.concat(t1, "+"), table.concat(t2, "+"), st_num)
+  elseif m_mode == "1v3" or m_mode == "1v2" then
+    local foes = {}
+    for i = 2, 4 do if slots[i] > 0 then foes[#foes + 1] = CHAR_SHORT[slots[i]] or "?" end end
+    return string.format("%s vs %s (Stage %d)", CHAR_SHORT[slots[1]] or "?", table.concat(foes, "/"), st_num)
+  else
+    local all = {}
+    for i = 1, 4 do if slots[i] > 0 then all[#all + 1] = CHAR_SHORT[slots[i]] or "?" end end
+    return string.format("%s (Stage %d)", table.concat(all, "/"), st_num)
+  end
+end
+
+local function notify_match_start(m_mode, slots, teams, st, anchor, state_file)
   rec_buf = {}
+  ko_tail_active = false
+  ko_tail_frames = 0
+  last_valid_fighters = {}
   rec_active = record_replay
   if record_replay then
+    local safe_sf = tostring(state_file or ""):gsub("\\", "/")
     send_recv(string.format(
-      '{"type":"match_start","mode":"%s","slots":[%d,%d,%d,%d],"stage":%d,"ai_p1":%s,"ai_p2":%s}',
-      tostring(mode), i0, i1, i2, i3, st,
+      '{"type":"match_start","anchor":"%s","state_file":"%s","mode":"%s","slots":[%d,%d,%d,%d],"teams":[%d,%d,%d,%d],"stage":%d,"ai_p1":%s,"ai_p2":%s}',
+      tostring(anchor or "direct_build"),
+      safe_sf,
+      tostring(m_mode),
+      slots[1] or 0, slots[2] or 0, slots[3] or 0, slots[4] or 0,
+      teams[1] or 0, teams[2] or 0, teams[3] or 0, teams[4] or 0,
+      st or 0,
       ai_p1 and "true" or "false", ai_p2 and "true" or "false"
     ))
   end
+end
+
+local function default_teams_for_mode(m_mode)
+  if cfg.flexible_roster == true and type(cfg.slot_teams) == "table" then
+    return { cfg.slot_teams[1] or 0, cfg.slot_teams[2] or 0, cfg.slot_teams[3] or 0, cfg.slot_teams[4] or 0 }
+  end
+  if m_mode == "1v1" or m_mode == "ai_vs_ai" then return { 1, 0, 0, 4 } end
+  if m_mode == "ffa" then return { 1, 2, 3, 4 } end
+  if m_mode == "2v2" then return { 1, 2, 2, 1 } end
+  return { 1, 2, 2, 2 }
 end
 
 if not compat_manual then
@@ -619,19 +908,22 @@ if not compat_manual then
   if ok_build then
     toast_msg = "Match Ready: " .. build_desc
     toast_timer = 180
-    notify_match_start(i0, i1, i2, i3, st)
+    notify_match_start(mode, { i0, i1, i2, i3 }, default_teams_for_mode(mode), st, "direct_build", "")
   end
 else
   enforce_realtime_av()
-  toast_msg = "Manual Mode: Pick fighters in game, AI auto-engages in battle"
+  toast_msg = "Manual Mode: Pick fighters in game, AI & Auto-Replay engage in battle"
   toast_timer = 240
 end
 
 -- ---- Main 60fps Realtime Loop ----------------------------------------------
 local q_p1 = { 0, 0, 0, 0 }
 local q_p2 = { 0, 0, 0, 0 }
+local q_p3 = { 0, 0, 0, 0 }
+local q_p4 = { 0, 0, 0, 0 }
 local q_idx = 5
 local was_in_battle = false
+local in_battle_frames = 0
 local round_patch_frames = 0
 local intro_frames = 0
 local init_x0 = nil
@@ -643,14 +935,28 @@ local prev_f5 = false
 local show_osd = true
 local last_hud = cfg.hud_label or ""
 
+local function finalize_recording(reason, end_fighters)
+  rec_active = false
+  ko_tail_active = false
+  ko_tail_frames = 0
+  last_hud = cfg.hud_label or ""
+  local ef = (end_fighters and #end_fighters > 0) and end_fighters or last_valid_fighters
+  local resp = send_recv(string.format(
+    '{"type":"reset","reason":"%s","rec":%s,"fighters":[%s]}',
+    tostring(reason or "round_end"),
+    flush_rec_json(),
+    table.concat(ef or {}, ",")
+  ))
+  last_valid_fighters = {}
+  return resp
+end
+
 local function rebuild_instant(force_random_foes)
   local end_f, _, _, _ = read_battle_state()
-  if was_in_battle or (#rec_buf > 0) then
+  if was_in_battle or rec_active or ko_tail_active or (#rec_buf > 0) then
     was_in_battle = false
-    send_recv(string.format(
-      '{"type":"reset","reason":"rematch","rec":%s,"fighters":[%s]}',
-      flush_rec_json(), table.concat(end_f, ",")
-    ))
+    in_battle_frames = 0
+    finalize_recording("rematch", (#end_f >= 2) and end_f or last_valid_fighters)
   end
   local ok_b, desc, i0, i1, i2, i3, st = direct_build_match(force_random_foes)
   enforce_realtime_av()
@@ -663,7 +969,7 @@ local function rebuild_instant(force_random_foes)
   if ok_b then
     toast_msg = (force_random_foes and "F9 Random: " or "F5 Rematch: ") .. desc
     toast_timer = 160
-    notify_match_start(i0, i1, i2, i3, st)
+    notify_match_start(mode, { i0, i1, i2, i3 }, default_teams_for_mode(mode), st, "direct_build", "")
   end
 end
 
@@ -678,13 +984,12 @@ while true do
   local keys = input.get()
   local cur_f11 = keys["F11"] == true
   if cur_f11 and not prev_f11 then
-    if toggle_port == 1 then
-      ai_p1 = not ai_p1
-      toast_msg = ai_p1 and "1P AI: ON (AI Fighting)" or "1P AI: OFF (YOUR CONTROL!)"
-    else
-      ai_p2 = not ai_p2
-      toast_msg = ai_p2 and "2P AI: ON (Active)" or "2P AI: PAUSED"
-    end
+    local tp = toggle_port
+    if tp < 1 or tp > 4 then tp = 2 end
+    ai_ports[tp] = not ai_ports[tp]
+    ai_p1 = ai_ports[1]
+    ai_p2 = ai_ports[2]
+    toast_msg = string.format("%dP AI: %s", tp, ai_ports[tp] and "ON" or "OFF (HUMAN)")
     toast_timer = 150
     q_idx = 5
   end
@@ -711,18 +1016,31 @@ while true do
   -- 2. Read M68K RAM fighter state
   local fighters, objects, n_fighters, alive_teams = read_battle_state()
 
-  -- Safety net: ensure AI-controlled slots NEVER fall back to weak 1994 ROM CPU (0xFF)
+  -- Safety net: ensure AI/Human/ROM-CPU control bytes (+0x76) stay locked to configured roster
   if n_fighters >= 2 then
-    if ai_p2 and memory.read_u16_be(0xFF9004) == 0x100 and memory.read_u8(0xFF9076) ~= 1 then
-      memory.write_u8(0xFF9076, 1)
-    end
-    if ai_p1 and memory.read_u16_be(0xFF8404) == 0x100 and memory.read_u8(0xFF8476) ~= 0 then
-      memory.write_u8(0xFF8476, 0)
+    if cfg.flexible_roster == true and type(cfg.slot_ctrls) == "table" then
+      for idx = 1, 4 do
+        local b = SLOT_BASES[idx]
+        if memory.read_u16_be(b + 0x04) == 0x100 then
+          local cval = cfg.slot_ctrls[idx] or 0
+          local want = (cval >= 1 and cval <= 4) and (cval - 1) or 0xFF
+          if memory.read_u8(b + 0x76) ~= want then
+            memory.write_u8(b + 0x76, want)
+          end
+        end
+      end
+    else
+      if ai_p2 and memory.read_u16_be(0xFF9004) == 0x100 and memory.read_u8(0xFF9076) ~= 1 then
+        memory.write_u8(0xFF9076, 1)
+      end
+      if ai_p1 and memory.read_u16_be(0xFF8404) == 0x100 and memory.read_u8(0xFF8476) ~= 0 then
+        memory.write_u8(0xFF8476, 0)
+      end
     end
   end
 
   -- Keep 4P teams locked cleanly (both direct-built and any native continuation)
-  if n_fighters == 4 and (mode == "1v3" or mode == "2v2") then
+  if n_fighters == 4 and (cfg.flexible_roster == true or mode == "1v3" or mode == "2v2" or mode == "ffa") then
     if round_patch_frames < 24 then
       patch_teams_if_needed(mode, n_fighters)
       round_patch_frames = round_patch_frames + 1
@@ -735,11 +1053,20 @@ while true do
   local in_battle = (n_fighters >= 2) and (alive_teams >= 2)
 
   if in_battle then
+    -- If a new round/match started while previous post-KO tail was still active, finalize previous replay first!
+    if ko_tail_active then
+      local r = finalize_recording("round_end", last_valid_fighters)
+      if not r then break end
+    end
+
     if not was_in_battle then
       was_in_battle = true
+      in_battle_frames = 0
       intro_frames = 0
       init_x0 = memory.read_s16_be(0xFF8408)
     end
+    in_battle_frames = in_battle_frames + 1
+    last_valid_fighters = fighters
 
     local cur_x0 = memory.read_s16_be(0xFF8408)
     if (not init_x0 or init_x0 == 0) and cur_x0 > 0 then
@@ -748,23 +1075,44 @@ while true do
     local cur_hp0 = memory.read_s16_be(0xFF8478)
     local intro_limit = (n_fighters == 4) and 288 or 274
     local playable = (intro_frames >= intro_limit) or (init_x0 and init_x0 > 0 and cur_x0 ~= init_x0) or (cur_hp0 < 223)
+
+    -- AUTO-MONITOR: Automatically capture & record ANY match started in-game (in-game Rematch, Character Select, Tournament, or Manual Entry)!
+    -- Wait until frame 26 of battle (after team patching & ROM init settle, still ~4s before FIGHT!) or first playable frame.
+    if record_replay and (not rec_active) and (in_battle_frames >= 26 or (playable and in_battle_frames >= 2)) then
+      local live_mode, live_slots, live_teams, live_st = read_live_match_meta()
+      local auto_state_path = temp_dir .. "/yyh_auto_start.state"
+      savestate.save(auto_state_path)
+      notify_match_start(live_mode, live_slots, live_teams, live_st, "savestate", auto_state_path)
+      if toast_timer <= 0 then
+        toast_msg = "Auto-Rec: " .. format_match_desc(live_mode, live_slots, live_teams, live_st)
+        toast_timer = 140
+      end
+    end
+
     if not playable then
       -- Lock AI-controlled ports to neutral during "READY... FIGHT!" intro so stray keys never leak!
-      if ai_p1 then joypad.set(EMPTY_PAD, 1) end
-      if ai_p2 then joypad.set(EMPTY_PAD, 2) end
+      if ai_ports[1] then joypad.set(EMPTY_PAD, 1) end
+      if ai_ports[2] then joypad.set(EMPTY_PAD, 2) end
       if cur_x0 > 0 then
         intro_frames = intro_frames + 1
+      end
+      if rec_active and #rec_buf >= 64 then
+        send_recv(string.format('{"type":"rec_chunk","rec":%s}', flush_rec_json()))
       end
     else
       battle_frames = battle_frames + 1
 
-      if ai_p1 or ai_p2 then
+      if any_ai_active() then
         if q_idx > 4 then
           local payload = string.format(
-            '{"type":"step","frame":%d,"ai_p1":%s,"ai_p2":%s,"rec":%s,"fighters":[%s],"objects":[%s]}',
+            '{"type":"step","frame":%d,"ai_p1":%s,"ai_p2":%s,"ai_ports":[%s,%s,%s,%s],"rec":%s,"fighters":[%s],"objects":[%s]}',
             emu.framecount(),
-            ai_p1 and "true" or "false",
-            ai_p2 and "true" or "false",
+            ai_ports[1] and "true" or "false",
+            ai_ports[2] and "true" or "false",
+            ai_ports[1] and "true" or "false",
+            ai_ports[2] and "true" or "false",
+            ai_ports[3] and "true" or "false",
+            ai_ports[4] and "true" or "false",
             flush_rec_json(),
             table.concat(fighters, ","),
             table.concat(objects, ",")
@@ -778,17 +1126,23 @@ while true do
           end
           local p1_arr = parse_int_array(resp, "p1")
           local p2_arr = parse_int_array(resp, "p2")
+          local p3_arr = parse_int_array(resp, "p3")
+          local p4_arr = parse_int_array(resp, "p4")
           if p1_arr and #p1_arr >= 4 then q_p1 = p1_arr else q_p1 = { 0, 0, 0, 0 } end
           if p2_arr and #p2_arr >= 4 then q_p2 = p2_arr else q_p2 = { 0, 0, 0, 0 } end
+          if p3_arr and #p3_arr >= 4 then q_p3 = p3_arr else q_p3 = { 0, 0, 0, 0 } end
+          if p4_arr and #p4_arr >= 4 then q_p4 = p4_arr else q_p4 = { 0, 0, 0, 0 } end
           local hud = parse_string_field(resp, "hud")
           if hud and hud ~= "" then last_hud = hud end
           q_idx = 1
         end
 
-        if ai_p1 then joypad.set(mask_to_pad(q_p1[q_idx]), 1) end
-        if ai_p2 then joypad.set(mask_to_pad(q_p2[q_idx]), 2) end
+        if ai_ports[1] then joypad.set(mask_to_pad(q_p1[q_idx]), 1) end
+        if ai_ports[2] then joypad.set(mask_to_pad(q_p2[q_idx]), 2) end
+        if ai_ports[3] then pcall(joypad.set, mask_to_pad(q_p3[q_idx]), 3) end
+        if ai_ports[4] then pcall(joypad.set, mask_to_pad(q_p4[q_idx]), 4) end
         q_idx = q_idx + 1
-      elseif record_replay and #rec_buf >= 32 then
+      elseif record_replay and rec_active and #rec_buf >= 32 then
         -- Even when AI is paused (F11 human-only), periodically flush recorded frames
         send_recv(string.format('{"type":"rec_chunk","rec":%s}', flush_rec_json()))
       end
@@ -796,24 +1150,53 @@ while true do
   else
     if was_in_battle then
       was_in_battle = false
+      in_battle_frames = 0
       intro_frames = 0
       init_x0 = nil
       q_idx = 5
       q_p1 = { 0, 0, 0, 0 }
       q_p2 = { 0, 0, 0, 0 }
-      rec_active = false
-      local resp = send_recv(string.format(
-        '{"type":"reset","reason":"round_end","rec":%s,"fighters":[%s]}',
-        flush_rec_json(), table.concat(fighters, ",")
-      ))
-      if not resp then
-        break
+      if n_fighters >= 2 then
+        last_valid_fighters = fighters
+      end
+      if rec_active and n_fighters >= 2 and (not headless_test) then
+        -- Keep recording ~2.0s of dramatic slow-mo KO finish (stopping early if game leaves arena!)
+        ko_tail_active = true
+        ko_tail_frames = 0
+      else
+        local resp = finalize_recording("round_end", (n_fighters >= 2) and fighters or last_valid_fighters)
+        if not resp then
+          break
+        end
+      end
+    elseif ko_tail_active then
+      if n_fighters >= 2 then
+        last_valid_fighters = fighters
+        ko_tail_frames = ko_tail_frames + 1
+        if ko_tail_frames >= KO_TAIL_MAX then
+          local resp = finalize_recording("round_end", fighters)
+          if not resp then
+            break
+          end
+        elseif #rec_buf >= 32 then
+          local resp = send_recv(string.format('{"type":"rec_chunk","rec":%s}', flush_rec_json()))
+          if not resp then
+            break
+          end
+        end
+      else
+        -- Exited battle arena before KO tail elapsed -> finalize immediately without menu frames!
+        local resp = finalize_recording("round_end", last_valid_fighters)
+        if not resp then
+          break
+        end
       end
     end
   end
 
-  -- 3. Pixel-exact HUD version badge (replaces 1P/2P with e.g. "V3.3" / "V5.0" / "V6.4" when AI controls that slot!)
-  if n_fighters >= 2 then
+  -- 3. Pixel-exact HUD version badge (strictly cleared outside battle / menus / loading / AI-off!)
+  gui.clearGraphics()
+  if n_fighters >= 2 and memory.read_s16_be(0xFF8408) > 0 and (ai_p1 or ai_p2) then
     draw_ai_hud_badges(n_fighters, ai_p1, ai_p2, cfg.ai_badge or "AI")
   end
 
@@ -843,14 +1226,21 @@ while true do
   if rec_active then
     rec_buf[#rec_buf + 1] = pad_to_mask(joypad.get(1))
     rec_buf[#rec_buf + 1] = pad_to_mask(joypad.get(2))
+    if cfg.rec_ports == 4 then
+      local ok3, p3 = pcall(joypad.get, 3)
+      local ok4, p4 = pcall(joypad.get, 4)
+      rec_buf[#rec_buf + 1] = ok3 and pad_to_mask(p3) or 0
+      rec_buf[#rec_buf + 1] = ok4 and pad_to_mask(p4) or 0
+    end
   end
 
   if headless_test and battle_frames >= cfg.test_frames then
     local end_f, _, _, _ = read_battle_state()
     rec_active = false
+    ko_tail_active = false
     send_recv(string.format(
       '{"type":"done","battle_frames":%d,"rec":%s,"fighters":[%s]}',
-      battle_frames, flush_rec_json(), table.concat(end_f, ",")
+      battle_frames, flush_rec_json(), table.concat((#end_f >= 2) and end_f or last_valid_fighters, ",")
     ))
     client.exit()
     break

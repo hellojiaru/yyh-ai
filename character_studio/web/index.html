@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>幽游白书 · 魔强统一战 — 角色工坊 (YYH Character Studio)</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- TOP IDE HEADER -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">霊</div>
+      <div>
+        <div class="brand-title">YYH Character Studio <span class="badge-ver">v1.3</span></div>
+        <div class="brand-sub">魔强统一战 · 纯 Mod 角色与配音工坊</div>
+      </div>
+    </div>
+
+    <div class="project-bar">
+      <label class="muted-label">当前角色</label>
+      <select id="projectSelect" class="select-ctrl"></select>
+      <button id="btnNewProject" class="btn btn-ghost" title="新建或克隆角色工程">＋ 新建</button>
+      <button id="btnImportPkg" class="btn btn-ghost" title="导入社区分享的 .yyhchar 模组包">📥 导入 .yyhchar</button>
+      <input id="fileImportPkg" type="file" accept=".yyhchar,.zip" hidden />
+    </div>
+
+    <div class="bank-meter" title="1994 Mega Drive 单角色 128KB 精灵瓦片库容量（上限 4096 tiles）">
+      <div class="bank-meter-top">
+        <span>128KB 瓦片库</span>
+        <span id="bankMeterText">0 / 4096 t</span>
+      </div>
+      <div class="meter-track"><div id="bankMeterFill" class="meter-fill" style="width:0%"></div></div>
+    </div>
+
+    <div class="top-actions">
+      <button id="btnSave" class="btn btn-secondary">💾 保存 <span id="dirtyDot" class="dirty-dot hidden">●</span></button>
+      <button id="btnExportTop" class="btn btn-primary" title="导出纯原创无版权 .yyhchar 角色 Mod 包（绝不修改原版 ROM）">📦 导出 Mod</button>
+      <button id="btnQuickPlay" class="btn btn-accent" title="基于已认证官方 ROM 纯内存热加载试玩">▶ 内存试玩</button>
+    </div>
+  </header>
+
+  <!-- MAIN SHELL -->
+  <div class="workspace-shell">
+    <!-- LEFT DOCK NAVIGATION -->
+    <nav class="left-dock">
+      <button class="dock-btn active" data-tab="anim">
+        <span class="dock-icon">🎬</span>
+        <span class="dock-lbl">动画与判定</span>
+      </button>
+      <button class="dock-btn" data-tab="sprites">
+        <span class="dock-icon">🎨</span>
+        <span class="dock-lbl">精灵与瓦片</span>
+      </button>
+      <button class="dock-btn" data-tab="palettes">
+        <span class="dock-icon">🌈</span>
+        <span class="dock-lbl">4P 调色板</span>
+      </button>
+      <button class="dock-btn" data-tab="skills">
+        <span class="dock-icon">⚡</span>
+        <span class="dock-lbl">必杀技积木</span>
+      </button>
+      <button class="dock-btn" data-tab="voices">
+        <span class="dock-icon">🎙️</span>
+        <span class="dock-lbl">声音配音</span>
+      </button>
+      <button class="dock-btn" data-tab="profile">
+        <span class="dock-icon">🪪</span>
+        <span class="dock-lbl">档案与 HUD</span>
+      </button>
+      <button class="dock-btn" data-tab="build">
+        <span class="dock-icon">🚀</span>
+        <span class="dock-lbl">导出与试玩</span>
+      </button>
+    </nav>
+
+    <!-- MAIN CONTENT STAGE -->
+    <main class="main-stage">
+
+      <!-- ================================================================
+           TAB 1: ANIMATIONS & INTERACTIVE HITBOX STUDIO (CROWN JEWEL)
+           ================================================================ -->
+      <section id="tab-anim" class="tab-panel active">
+        <div class="split-3col">
+          <!-- Left: Animation List -->
+          <aside class="pane pane-list">
+            <div class="pane-head">
+              <span>动作列表 (Treasure Script)</span>
+              <label class="chk-inline"><input type="checkbox" id="chkShowAllAnims" /> 全部 192</label>
+            </div>
+            <input id="animSearch" class="input-ctrl search-box" placeholder="搜索招式 / 编号 (如 5A, 236, 170)..." />
+            <div id="animList" class="scroll-list"></div>
+          </aside>
+
+          <!-- Center: Frame Data Bar + 60fps Interactive Hitbox Canvas + Keyframe Strip -->
+          <div class="pane pane-canvas-col">
+            <!-- Street Fighter 6 style Frame-Data Strip -->
+            <div class="frame-meter-card">
+              <div class="fm-header">
+                <div>
+                  <strong id="animTitle">站立待机 (Idle)</strong>
+                  <span id="animInputTag" class="pill-tag">中立</span>
+                </div>
+                <div id="frameDataStats" class="fm-stats">总 0f · 前摇 - · 持续 - · 收招 -</div>
+              </div>
+              <div id="frameMeterBar" class="fm-bar"></div>
+            </div>
+
+            <!-- Canvas Toolbar -->
+            <div class="canvas-toolbar">
+              <div class="tb-group">
+                <button id="btnAnimPlay" class="btn btn-xs btn-primary">▶ 播放</button>
+                <button id="btnAnimPrev" class="btn btn-xs btn-ghost">⏮</button>
+                <button id="btnAnimNext" class="btn btn-xs btn-ghost">⏭</button>
+                <select id="animSpeed" class="select-xs">
+                  <option value="1">1.0x (60fps)</option>
+                  <option value="0.5">0.5x 慢放</option>
+                  <option value="0.25">0.25x 逐帧</option>
+                </select>
+                <select id="animZoom" class="select-xs">
+                  <option value="3">3x</option>
+                  <option value="4" selected>4x</option>
+                  <option value="5">5x</option>
+                </select>
+                <select id="animPalSel" class="select-xs">
+                  <option value="p1">1P 配色</option>
+                  <option value="p2">2P 配色</option>
+                  <option value="p3">3P 配色</option>
+                  <option value="p4">4P 配色</option>
+                </select>
+              </div>
+              <div class="tb-group">
+                <label class="chk-pill red"><input type="checkbox" id="chkBoxAtk" checked /> 攻击框</label>
+                <label class="chk-pill amber"><input type="checkbox" id="chkBoxGrd" checked /> 防御感应</label>
+                <label class="chk-pill blue"><input type="checkbox" id="chkBoxHrt" checked /> 受击框</label>
+                <label class="chk-pill green"><input type="checkbox" id="chkBoxPsh" checked /> 推挤框</label>
+                <label class="chk-pill"><input type="checkbox" id="chkAnimOnion" checked /> 洋葱皮</label>
+                <label class="chk-pill"><input type="checkbox" id="chkAnimFlip" /> 左右镜像</label>
+              </div>
+            </div>
+
+            <!-- Interactive Hitbox & Animation Canvas -->
+            <div class="canvas-viewport">
+              <canvas id="animCanvas" width="448" height="448"></canvas>
+              <div class="canvas-hint">
+                提示：直接点击画布中的红/蓝/绿/黄框并 <strong>拖拽平移</strong> 或 <strong>拉动 8 个角点缩放</strong>，实时写入 MD 原生碰撞表！
+              </div>
+            </div>
+
+            <!-- Keyframe Timeline Strip -->
+            <div class="timeline-card">
+              <div class="tl-head">
+                <span>关键帧时间轴 (8B/帧)</span>
+                <div class="tb-group">
+                  <button id="btnKfAdd" class="btn btn-xs btn-ghost">＋ 复制当前帧</button>
+                  <button id="btnKfLeft" class="btn btn-xs btn-ghost">← 左移</button>
+                  <button id="btnKfRight" class="btn btn-xs btn-ghost">右移 →</button>
+                  <button id="btnKfDel" class="btn btn-xs btn-danger">🗑 删除帧</button>
+                </div>
+              </div>
+              <div id="keyframeStrip" class="kf-strip"></div>
+            </div>
+          </div>
+
+          <!-- Right: Keyframe & Hitbox Properties Inspector -->
+          <aside class="pane pane-inspector">
+            <div class="subtabs">
+              <button class="subtab-btn active" data-sub="hb">判定框 & 伤害</button>
+              <button class="subtab-btn" data-sub="kf">关键帧脚本</button>
+            </div>
+
+            <div id="insp-hb" class="insp-body">
+              <div class="field-row compact">
+                <label>Hitbox 槽位 ID</label>
+                <span id="lblHbId" class="mono-badge">#0</span>
+              </div>
+              <div class="field-row compact">
+                <label>关联 Meta 精灵槽</label>
+                <input id="inpHbMetaSlot" type="number" min="0" max="155" class="input-xs" />
+              </div>
+
+              <div class="section-divider">攻击判定属性 (Flag 0x40)</div>
+              <div class="grid-2">
+                <label class="mini-field"><span>伤害 Damage</span><input id="inpAtkDmg" type="number" min="0" max="223" class="input-xs" /></label>
+                <label class="mini-field"><span>削血/眩晕</span><input id="inpAtkChip" type="number" min="0" max="127" class="input-xs" /></label>
+                <label class="mini-field"><span>命中属性 (hex)</span><input id="inpAtkProp" type="text" class="input-xs mono" /></label>
+                <label class="mini-field"><span>硬直标志 (hex)</span><input id="inpAtkFlag" type="text" class="input-xs mono" /></label>
+              </div>
+
+              <div class="section-divider">
+                <span>碰撞框列表</span>
+                <div class="btn-mini-row">
+                  <button id="btnAddAtkBox" class="btn btn-xxs red">＋攻</button>
+                  <button id="btnAddHrtBox" class="btn btn-xxs blue">＋受</button>
+                  <button id="btnAddGrdBox" class="btn btn-xxs amber">＋防</button>
+                  <button id="btnTogglePsh" class="btn btn-xxs green">推挤</button>
+                </div>
+              </div>
+              <div id="boxList" class="box-list"></div>
+
+              <div id="selectedBoxEditor" class="sel-box-card hidden">
+                <div class="sel-box-head">
+                  <strong id="selBoxTitle">已选中框</strong>
+                  <button id="btnDelSelBox" class="btn btn-xxs btn-danger">删除</button>
+                </div>
+                <div class="grid-2">
+                  <label class="mini-field"><span>中心 X (cx)</span><input id="inpBoxCx" type="number" min="-120" max="120" class="input-xs" /></label>
+                  <label class="mini-field"><span>中心 Y (cy)</span><input id="inpBoxCy" type="number" min="-120" max="60" class="input-xs" /></label>
+                  <label class="mini-field"><span>半宽 (hw)</span><input id="inpBoxHw" type="number" min="1" max="120" class="input-xs" /></label>
+                  <label class="mini-field"><span>半高 (hh)</span><input id="inpBoxHh" type="number" min="1" max="120" class="input-xs" /></label>
+                </div>
+              </div>
+            </div>
+
+            <div id="insp-kf" class="insp-body hidden">
+              <div class="grid-2">
+                <label class="mini-field"><span>持续帧数 (dur)</span><input id="inpKfDur" type="number" min="1" max="255" class="input-xs" /></label>
+                <label class="mini-field"><span>Hitbox 槽 (hb_slot)</span><input id="inpKfHbSlot" type="number" min="0" max="180" class="input-xs" /></label>
+                <label class="mini-field"><span>绘制偏移 X (dx)</span><input id="inpKfDx" type="number" min="-64" max="64" class="input-xs" /></label>
+                <label class="mini-field"><span>绘制偏移 Y (dy)</span><input id="inpKfDy" type="number" min="-80" max="40" class="input-xs" /></label>
+              </div>
+              <label class="mini-field full" style="margin-top:8px">
+                <span>该槽位映射的精灵帧 (slot → frame)</span>
+                <select id="selKfFrame" class="input-xs"></select>
+              </label>
+              <div class="section-divider">原生字节标志 (Treasure 8B)</div>
+              <div class="grid-3">
+                <label class="mini-field"><span>b2 Flags</span><input id="inpKfB2" type="text" class="input-xs mono" /></label>
+                <label class="mini-field"><span>b3 Cancel</span><input id="inpKfB3" type="text" class="input-xs mono" /></label>
+                <label class="mini-field"><span>b4 SFX</span><input id="inpKfB4" type="text" class="input-xs mono" /></label>
+              </div>
+              <p class="help-note">
+                说明：<code>dur</code> 为 60fps 下的持续 tick 数；<code>dy = -16</code> 为标准地面站立基线；<code>b3 = 0x08/0x0A</code> 允许普攻/冲刺取消，<code>0x00</code> 为不可取消必杀段。
+              </p>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 2: SPRITES & MD VDP PIXEL STUDIO
+           ================================================================ -->
+      <section id="tab-sprites" class="tab-panel">
+        <div class="split-3col">
+          <!-- Left: Sprite Frame Library -->
+          <aside class="pane pane-list">
+            <div class="pane-head">
+              <span>精灵帧库 (<span id="spriteCount">0</span>)</span>
+              <button id="btnOpenImportPng" class="btn btn-xs btn-primary">＋ 导入 PNG</button>
+            </div>
+            <input id="spriteSearch" class="input-ctrl search-box" placeholder="筛选动作帧 (idle / walk / air)..." />
+            <div id="spriteGrid" class="sprite-grid"></div>
+          </aside>
+
+          <!-- Center: Interactive 112x112 Pixel & VDP Tile Canvas -->
+          <div class="pane pane-canvas-col">
+            <div class="canvas-toolbar">
+              <div class="tb-group">
+                <button class="tool-btn active" data-tool="pencil" title="画笔">✏️ 画笔</button>
+                <button class="tool-btn" data-tool="eraser" title="橡皮 (透明色 0)">🧽 橡皮</button>
+                <button class="tool-btn" data-tool="picker" title="吸管">💧 吸管</button>
+                <select id="brushSize" class="select-xs">
+                  <option value="1">1px</option>
+                  <option value="2">2px</option>
+                  <option value="3">3px</option>
+                </select>
+                <button id="btnPixUndo" class="btn btn-xs btn-ghost">↩ 撤销</button>
+              </div>
+              <div class="tb-group">
+                <button id="btnNudgeL" class="btn btn-xs btn-ghost" title="左移 1px">◀</button>
+                <button id="btnNudgeU" class="btn btn-xs btn-ghost" title="上移 1px">▲</button>
+                <button id="btnNudgeD" class="btn btn-xs btn-ghost" title="下移 1px">▼</button>
+                <button id="btnNudgeR" class="btn btn-xs btn-ghost" title="右移 1px">▶</button>
+                <button id="btnAutoGround" class="btn btn-xs btn-ghost" title="自动脚底贴齐地面线 y=78">⬇ 脚底对齐</button>
+                <button id="btnFlipH" class="btn btn-xs btn-ghost" title="水平翻转">⇄ 翻转</button>
+                <button id="btnSaveFrame" class="btn btn-xs btn-primary">💾 保存本帧</button>
+              </div>
+            </div>
+
+            <div class="canvas-toolbar sub">
+              <div class="tb-group">
+                <label class="chk-pill"><input type="checkbox" id="chkVdpGrid" checked /> 8×8 VRAM 瓦片网格</label>
+                <label class="chk-pill"><input type="checkbox" id="chkGroundLine" checked /> 脚底/中心轴</label>
+                <label class="chk-pill"><input type="checkbox" id="chkPixOnion" /> 洋葱皮参考:</label>
+                <select id="selOnionFrame" class="select-xs"></select>
+              </div>
+              <div class="tb-group">
+                <select id="pixPalSel" class="select-xs">
+                  <option value="p1">1P</option><option value="p2">2P</option><option value="p3">3P</option><option value="p4">4P</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="canvas-viewport">
+              <canvas id="pixelCanvas" width="448" height="448"></canvas>
+              <div class="canvas-hint" id="pixCoordInfo">112×112 MD 精灵画布 · 脚底基线 Y=78 · 中心轴 X=56</div>
+            </div>
+          </div>
+
+          <!-- Right: Palette Swatches & VDP Hardware Guardrail Inspector -->
+          <aside class="pane pane-inspector">
+            <div class="pane-head"><span id="lblActiveFrameName">idle_1</span></div>
+            <div class="insp-body">
+              <div class="vdp-health-box" id="vdpHealthBox"></div>
+
+              <div class="section-divider">调色板画笔色 (0=透明, 1..15)</div>
+              <div id="pixPaletteGrid" class="mini-pal-grid"></div>
+
+              <div class="section-divider">替换当前帧图像</div>
+              <button id="btnReplaceCurrentPng" class="btn btn-secondary full-w">📂 上传 PNG / 绿幕图替换本帧</button>
+
+              <div class="section-divider">引用本帧的 ROM 槽位</div>
+              <div id="frameSlotChips" class="chip-wrap"></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 3: 4P MEGA DRIVE CRAM PALETTE STUDIO
+           ================================================================ -->
+      <section id="tab-palettes" class="tab-panel">
+        <div class="pal-layout">
+          <div class="card">
+            <div class="card-head">
+              <div class="tb-group">
+                <button class="btn btn-sm pal-tab active" data-pal="p1">1P 主色</button>
+                <button class="btn btn-sm pal-tab" data-pal="p2">2P 配色</button>
+                <button class="btn btn-sm pal-tab" data-pal="p3">3P 配色</button>
+                <button class="btn btn-sm pal-tab" data-pal="p4">4P 配色</button>
+              </div>
+              <button id="btnAutoPal" class="btn btn-primary btn-sm">✨ 基于 1P 自动生成 2P/3P/4P（锁 HUD 与肤色）</button>
+            </div>
+            <p class="help-note" style="margin-bottom:10px">
+              Mega Drive 硬件使用 <strong>9-bit CRAM 色深</strong>（RGB 每通道仅 8 档：0 / 34 / 68 / 102 / 136 / 170 / 204 / 238），工坊自动硬件吸附。
+              注意 <strong>Index 0~5 同时参与原版血条/头像边框渲染</strong>，请保留红/橙/金黄顺序以防破坏 HUD！
+            </p>
+            <div id="paletteRows" class="pal-table"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <strong>4P 实时同屏换色预览</strong>
+              <select id="palPreviewFrame" class="select-xs"></select>
+            </div>
+            <div class="pal-preview-grid" id="palPreviewGrid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 4: DATA-DRIVEN SPECIAL MOVES STUDIO (ZERO 68000 ASSEMBLY)
+           ================================================================ -->
+      <section id="tab-skills" class="tab-panel">
+        <div class="skills-header">
+          <div>
+            <h2>⚡ 参数化必杀技工坊（零 68000 汇编）</h2>
+            <p class="muted-text">所有滑块与开关在运行时按需打包为内存 68000 参数差分，改完点击右上角「▶ 内存试玩」即可在官方原版 ROM 之上动态热挂载验手感。</p>
+          </div>
+          <canvas id="trajPreviewCanvas" width="260" height="120" title="空中弹幕角度实时轨迹预览"></canvas>
+        </div>
+        <div id="skillsGrid" class="skills-grid"></div>
+      </section>
+
+      <!-- ================================================================
+           TAB 5: VOICE & SFX STUDIO (MEGA DRIVE Z80 4-BIT DPCM BANK)
+           ================================================================ -->
+      <section id="tab-voices" class="tab-panel">
+        <div class="voices-header">
+          <div>
+            <h2>🎙️ 声音与配音工坊（Mega Drive Z80 4-bit DPCM）</h2>
+            <p class="muted-text">
+              直连 1994 MD 实机 Z80 声道（<code>0x002E0000</code> · 32KB 独立语音银行 · 8000Hz 4-bit 压缩 · 8 轨全覆盖）。支持上传 WAV / AI 配音 / <strong>麦克风直录</strong>，随 <code>.yyhchar</code> Mod 包导出并在内存中热挂载。
+            </p>
+          </div>
+          <div class="voices-header-right">
+            <div class="voice-bank-card">
+              <div class="bank-meter-top">
+                <span>Z80 语音银行</span>
+                <span id="voiceBankText" class="mono">0 / 32,768 B (0.0s / 8.18s)</span>
+              </div>
+              <div class="meter-track"><div id="voiceBankFill" class="meter-fill" style="width:0%"></div></div>
+              <div id="voiceBankNote" class="voice-bank-note">每轨可独立变调、增益、头尾裁切与自动去静音</div>
+            </div>
+            <div class="tb-group">
+              <button id="btnVoicePlayAll" class="btn btn-secondary">▶ 连续试听全套 (MD音质)</button>
+              <button id="btnVoiceSynthAll" class="btn btn-primary">🎹 一键合成 8 轨原创配音</button>
+            </div>
+          </div>
+        </div>
+        <div id="voicesGrid" class="voices-grid"></div>
+        <input id="fileVoiceWav" type="file" accept=".wav,audio/*" hidden />
+      </section>
+
+      <!-- ================================================================
+           TAB 6: CHARACTER PROFILE & HUD ASSETS
+           ================================================================ -->
+      <section id="tab-profile" class="tab-panel">
+        <div class="profile-grid">
+          <div class="card">
+            <h3>🪪 角色档案与基础战斗参数</h3>
+            <div class="form-stack">
+              <label class="field-label"><span>角色名称</span><input id="profName" class="input-ctrl" /></label>
+              <label class="field-label"><span>称号 / 简介标题</span><input id="profTitle" class="input-ctrl" /></label>
+              <div class="grid-2">
+                <label class="field-label"><span>作者署名</span><input id="profAuthor" class="input-ctrl" /></label>
+                <label class="field-label"><span>版本号</span><input id="profVersion" class="input-ctrl" /></label>
+              </div>
+              <label class="field-label">
+                <span>眩晕耐力阈值 (Dizzy Threshold, 原版 40~64, 越高越难被打晕)</span>
+                <input id="profDizzy" type="number" min="16" max="120" class="input-ctrl" />
+              </label>
+              <label class="field-label"><span>创作说明 / 招式备注</span><textarea id="profNotes" rows="4" class="input-ctrl"></textarea></label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>🖼️ HUD 32×32 头像 & 32×16 汉字名牌</h3>
+            <div class="hud-asset-row">
+              <div class="hud-box">
+                <div class="hud-box-title">32×32 HUD 头像 (4×4 MD Tiles)</div>
+                <img id="imgPortraitPreview" class="pixel-img big-port" alt="portrait" />
+                <button id="btnUploadPortrait" class="btn btn-secondary btn-sm">上传替换头像 PNG</button>
+                <input id="filePortrait" type="file" accept="image/*" hidden />
+              </div>
+              <div class="hud-box">
+                <div class="hud-box-title">32×16 点阵汉字名牌 (4×2 Tiles)</div>
+                <img id="imgKanjiPreview" class="pixel-img big-kanji" alt="kanji" />
+                <div class="inline-gen">
+                  <input id="profKanji" maxlength="4" class="input-ctrl" placeholder="最多4字，如 苍锋" />
+                  <button id="btnGenKanji" class="btn btn-primary btn-sm">生成点阵</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="section-divider" style="margin-top:20px">官方示例与工程体检</div>
+            <div id="profileHealthSummary" class="health-summary"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 7: COMPLIANT MOD EXPORT, LAUNCHER INSTALL & IN-RAM PLAYTEST
+           ================================================================ -->
+      <section id="tab-build" class="tab-panel">
+        <div id="complianceBanner" class="compliance-banner">
+          <div class="cb-left">
+            <strong>🔒 合规纯 Mod 模式（零 ROM 修改）</strong>
+            <span>工坊绝不修改原版 ROM，也不在硬盘生成任何改版 <code>.md</code> 镜像。仅导出纯原创 <code>.yyhchar</code> Mod 包，由启动器在已认证官方原版 ROM 上通过内存软补丁动态加载。</span>
+          </div>
+          <div id="romStatusBadge" class="rom-status-badge">正在检测官方认证 ROM...</div>
+        </div>
+
+        <div class="build-layout">
+          <div class="card">
+            <h3>🔍 Mod 硬件合规校验与内存补丁体检</h3>
+            <p class="muted-text">在不改动本地原版 ROM 的前提下，验证精灵瓦片预算、重定位碰撞表 (<code>0x002BF000</code>)、参数化 68000 引擎与 <strong>32KB Z80 语音银行 (<code>0x002E0000</code>)</strong> 的纯内存差分完整性。</p>
+            <div class="btn-row-lg">
+              <button id="btnVerifyMod" class="btn btn-primary">🔍 运行 Mod 合规校验</button>
+              <button id="btnSmokeTest" class="btn btn-secondary">🧪 运行纯内存实机冒烟校验 (95帧)</button>
+            </div>
+            <div id="buildReportPanel" class="report-panel">点击上方「🔍 运行 Mod 合规校验」检查硬件预算与内存补丁完整性（绝不改写任何 ROM 文件）。</div>
+          </div>
+
+          <div class="card">
+            <h3>📦 导出 Mod 包 &amp; 加载到主启动器</h3>
+            <p class="muted-text"><code>.yyhchar</code> 仅包含你的原创精灵 PNG、调色板、帧数据、判定框、招式参数与 8 轨配音 WAV（<strong>0 字节原版版权 ROM</strong>），可合法分享社区或一键安装进主启动器 <code>char_mods/</code> 目录。</p>
+            <div class="btn-row-lg">
+              <button id="btnExportPkg" class="btn btn-primary">📤 导出 .yyhchar Mod 包</button>
+              <button id="btnInstallMod" class="btn btn-accent">🚀 一键安装到主启动器</button>
+              <button id="btnImportPkg2" class="btn btn-ghost">📥 导入他人 .yyhchar</button>
+              <a id="lnkRenderSheet" class="btn btn-ghost" target="_blank" style="text-decoration:none">🖼️ 全帧图鉴 PNG</a>
+            </div>
+
+            <div class="section-divider" style="margin-top:16px">🎮 纯内存热加载试玩（基于玩家自备官方认证 ROM）</div>
+            <div class="play-cards">
+              <div class="play-card">
+                <div class="pc-title">🥋 BizHawk 练功房沙盒（不改 ROM · MD CART 内存热挂载）</div>
+                <p>官方原版 ROM 只读启动，Lua 在内存中动态挂载本 Mod！自带不死木桩 + <code>[1-7]</code> 一键必杀 + <strong><code>[H]</code> 实时判定框</strong>。</p>
+                <button class="btn btn-accent full-w" data-play="training">启动内存练功房试玩</button>
+              </div>
+              <div class="play-card">
+                <div class="pc-title">✨ L3 高清 HD-2D 客户端（yyh_hd.dll 纯内存软补丁）</div>
+                <p>OpenGL 3.3 高清客户端在内存中将本 Mod 叠加到已认证官方 ROM，60fps 实战体验高清画质与完整配音！</p>
+                <button class="btn btn-primary full-w" data-play="hd_client">启动 L3 高清内存试玩</button>
+              </div>
+              <div class="play-card">
+                <div class="pc-title">🤖 官方主启动器 · AI 实战加载 (--char-mod)</div>
+                <p>以标准 <code>.yyhchar</code> Mod 形式拉起官方主启动器，直接用你的原创角色挑战强化学习大师 AI！</p>
+                <button class="btn btn-secondary full-w" data-play="vs_ai">拉起主启动器加载本 Mod</button>
+              </div>
+            </div>
+
+            <div class="section-divider" style="margin-top:16px">🤖 AI Agent 自动化创作接口 (`/api/v1`)</div>
+            <p class="muted-text">支持 Claude Code / Codex / Antigravity / Cursor 等 AI Agent 直接通过 HTTP API 或 <code>character_studio/studio_client.py</code> 自动创作、视觉自检、内存冒烟并安装/导出 <code>.yyhchar</code> Mod。</p>
+            <div class="btn-row-lg">
+              <a href="/api/v1/agent-guide" target="_blank" class="btn btn-secondary" style="text-decoration:none">📖 Agent Guide JSON</a>
+              <a href="/api/v1/openapi.json" target="_blank" class="btn btn-ghost" style="text-decoration:none">📐 OpenAPI 3.1</a>
+              <button id="btnCopyAgentPrompt" class="btn btn-accent">📋 复制 AI Agent 提示词</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: NEW PROJECT -->
+  <div id="modalNewProj" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3>＋ 新建原创角色工程</h3>
+      <div class="form-stack">
+        <label class="field-label"><span>工程 ID (英文/数字，如 flame_blade / iron_monk)</span><input id="newProjId" class="input-ctrl" placeholder="flame_blade" /></label>
+        <label class="field-label"><span>角色名称</span><input id="newProjName" class="input-ctrl" placeholder="炎刃 (Flame Blade)" /></label>
+        <label class="field-label"><span>HUD 汉字名 (1~4 字)</span><input id="newProjKanji" class="input-ctrl" maxlength="4" placeholder="炎刃" /></label>
+        <label class="field-label"><span>称号</span><input id="newProjTitle" class="input-ctrl" placeholder="烈焰武斗家" /></label>
+        <label class="field-label"><span>初始化模板</span>
+          <select id="newProjTemplate" class="input-ctrl">
+            <option value="azure_fang">基于原创 Demo「苍锋」克隆（推荐：含完整 77 帧与 181 碰撞框框架）</option>
+            <option value="">全新极简空白角色模板（从 1 张占位精灵起步）</option>
+          </select>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button id="btnCancelNewProj" class="btn btn-ghost">取消</button>
+        <button id="btnConfirmNewProj" class="btn btn-primary">创建工程</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: IMPORT PNG FRAME -->
+  <div id="modalImportPng" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <h3>📂 导入 PNG / 绿幕图到 112×112 MD 精灵库</h3>
+      <div class="form-stack">
+        <label class="field-label"><span>目标帧名称（可填现有帧覆盖，或填新名新增）</span><input id="impFrameName" class="input-ctrl" placeholder="idle_1" /></label>
+        <label class="field-label"><span>选择图像文件 (PNG/WebP/JPG)</span><input id="impFrameFile" type="file" accept="image/*" class="input-ctrl" /></label>
+        <div class="grid-2">
+          <label class="field-label"><span>对齐模式</span>
+            <select id="impFrameMode" class="input-ctrl">
+              <option value="ground">地面站立 (自动脚底贴齐 y=78)</option>
+              <option value="air">空中动作 (画布居中对齐)</option>
+            </select>
+          </label>
+          <label class="field-label"><span>目标角色高度 (px)</span><input id="impTargetH" type="number" value="68" min="24" max="90" class="input-ctrl" /></label>
+        </div>
+        <label class="chk-inline"><input type="checkbox" id="impStripGreen" /> 自动扣除纯绿幕背景 (#00FF00)</label>
+        <label class="chk-inline"><input type="checkbox" id="impAutoFit" checked /> 自动缩放至 MD 比例并保证 ≤56 Tiles 安全上限</label>
+      </div>
+      <div class="modal-actions">
+        <button id="btnCancelImpPng" class="btn btn-ghost">取消</button>
+        <button id="btnConfirmImpPng" class="btn btn-primary">自动量化并导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -10,13 +10,44 @@ runtime/
 emulator/
 user_settings.json
 lua/play_vs_ai_cfg.lua
+
+# External community mod packs & character mods (user-imported only, NEVER commit!)
+hd_packs/*/
+!hd_packs/README.md
+char_mods/*.yyhchar
+char_mods/archived/
+!char_mods/README.md
+*.yyhpatch
+
+# Character Studio local projects, exports, and build outputs
+character_studio/projects/
+character_studio/exports/
+character_studio/preview_shots/
+
+# Procedural HD-2D compiled binaries, build intermediates, upstream checkout & external packs
+hd_client/bin/
+hd_client/build_client/
+hd_client/build_core/
+hd_client/states/
+hd_client/third_party/Genesis-Plus-GX/
+hd_client/assets/stages/
+hd_client/assets/portraits/
+
+# Binary / model / savestate / replay / build artifacts
 *.bin
 *.gen
 *.smd
 *.state
+*.gpgxstate
 *.pt
 *.pth
 *.onnx
 *.yyhrep.gz
+*.dll
+*.exe
+*.obj
+*.lib
+*.exp
+*.res
 __pycache__/
 *.pyc

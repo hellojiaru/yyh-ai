@@ -23,19 +23,23 @@ SOFTWARE.
 -------------------------------------------------------------------------------
 SCOPE & HYBRID DISTRIBUTION NOTICE (Pluto Model)
 -------------------------------------------------------------------------------
-1. The MIT License above applies to all source files in this repository,
-   including the desktop launcher (`scripts/play_vs_ai.py`, `运行启动器.bat`),
+1. The MIT License above applies to all original source files in this repository,
+   including the desktop launcher (`scripts/play_vs_ai.py`, `scripts/mod_subscriptions.py`,
+   `scripts/multiplayer_config.py`, `scripts/multi_ai_runtime.py`, `scripts/launcher_help.py`,
+   `Launch_YYH_AI.bat`, `运行启动器.bat`, `启动_角色工坊.bat`), the Procedural HD-2D
+   OpenGL 3.3 client source (`hd_client/src/`), YYH Character Studio (`character_studio/`),
    the anti-cheat & replay Lua bridge (`lua/play_vs_ai.lua`), the first-run
    zero-savestate bootstrapper (`lua/bootstrap_states.lua`), and documentation.
 
 2. Pre-trained neural network weights (`models/*.onnx`) and the standalone
-   inference runtime distributed via GitHub Releases are provided free of
-   charge for personal play, non-commercial research, streaming, video
-   creation, and community tournaments (with attribution to
+   inference runtime (`core/yyh_infer.py`) distributed via GitHub Releases are
+   provided free of charge for personal play, non-commercial research, streaming,
+   video creation, and community tournaments (with attribution to
    `github.com/hellojiaru/yyh-ai`). Commercial resale, paid redistribution,
    or bundling with copyrighted commercial game ROMs is strictly prohibited.
 
-3. This project does NOT include, host, or link to any copyrighted ROM files
-   or savestate dumps. *Yu Yu Hakusho: Makyou Toitsusen* (1994) is the
-   property of Treasure, SEGA, Yoshihiro Togashi, Shueisha, and respective
-   rights holders. Users must supply their own legally obtained ROM image.
+3. This project does NOT include, host, or link to any copyrighted ROM files,
+   savestate dumps, or third-party IP derivative art packs. *Yu Yu Hakusho:
+   Makyou Toitsusen* (1994) is the property of Treasure, SEGA, Yoshihiro Togashi,
+   Shueisha, Fuji TV, and Studio Pierrot. Users must supply their own legally
+   obtained ROM image.
