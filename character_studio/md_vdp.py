@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Mega Drive VDP 4bpp Packed Tile, 9-bit CRAM Palette & Hardware Guardrail Utilities.
 
 Implements bit-exact Mega Drive VDP encoding/decoding:
@@ -161,6 +165,74 @@ def rgba_to_indexed_exact_or_nearest(
     return out
 
 
+def _despill_and_key_ai_concept(arr: np.ndarray) -> np.ndarray:
+    """Clean AI concept art RGBA array for 1994 Mega Drive sprites:
+    1) Removes chroma-key green (#00FF00) AND uniform solid corner backdrops via border flood-fill.
+    2) Removes semi-transparent anti-aliased fringe (alpha < 175) and despills green halo edges.
+    """
+    out = arr.copy()
+    h, w, _ = out.shape
+    r = out[:, :, 0].astype(np.int32)
+    g = out[:, :, 1].astype(np.int32)
+    b = out[:, :, 2].astype(np.int32)
+    a = out[:, :, 3]
+
+    # Step 1: Strip vivid green-screen pixels
+    is_green = (g > 135) & (g - np.maximum(r, b) > 42)
+    out[is_green, 3] = 0
+
+    # Step 2: If corners are opaque & mutually consistent (solid white/gray/studio backdrop), flood-fill remove
+    corners = [out[0, 0], out[0, w - 1], out[h - 1, 0], out[h - 1, w - 1]]
+    opaque_corners = [c[:3].astype(np.int32) for c in corners if int(c[3]) > 200]
+    if len(opaque_corners) >= 3:
+        med = np.median(np.stack(opaque_corners, axis=0), axis=0)
+        corner_spread = max(int(np.abs(c - med).max()) for c in opaque_corners)
+        if corner_spread <= 36:
+            rgb_i = out[:, :, :3].astype(np.int32)
+            diff = np.abs(rgb_i - med[None, None, :]).max(axis=2)
+            bg_cand = (out[:, :, 3] > 0) & (diff <= 34)
+            # BFS flood-fill strictly from image perimeter so internal body whites/grays stay untouched!
+            visited = np.zeros((h, w), dtype=bool)
+            q: list[tuple[int, int]] = []
+            for x in range(w):
+                if bg_cand[0, x]:
+                    visited[0, x] = True
+                    q.append((0, x))
+                if bg_cand[h - 1, x] and not visited[h - 1, x]:
+                    visited[h - 1, x] = True
+                    q.append((h - 1, x))
+            for y in range(1, h - 1):
+                if bg_cand[y, 0] and not visited[y, 0]:
+                    visited[y, 0] = True
+                    q.append((y, 0))
+                if bg_cand[y, w - 1] and not visited[y, w - 1]:
+                    visited[y, w - 1] = True
+                    q.append((y, w - 1))
+            head = 0
+            while head < len(q):
+                cy, cx = q[head]
+                head += 1
+                for ny, nx in ((cy - 1, cx), (cy + 1, cx), (cy, cx - 1), (cy, cx + 1)):
+                    if 0 <= ny < h and 0 <= nx < w and not visited[ny, nx] and bg_cand[ny, nx]:
+                        visited[ny, nx] = True
+                        q.append((ny, nx))
+            out[visited, 3] = 0
+
+    # Step 3: Crisp binary alpha + 1px green-halo edge despill
+    out[out[:, :, 3] < 175, 3] = 0
+    fg = out[:, :, 3] > 0
+    if np.any(fg):
+        # Detect foreground pixels adjacent to transparent background
+        pad = np.pad(fg, 1, mode="constant", constant_values=False)
+        edge = fg & (~(pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:]))
+        r2 = out[:, :, 0].astype(np.int32)
+        g2 = out[:, :, 1].astype(np.int32)
+        b2 = out[:, :, 2].astype(np.int32)
+        halo = edge & (g2 > np.maximum(r2, b2) + 18)
+        out[halo, 1] = np.maximum(r2[halo], b2[halo]).astype(np.uint8)
+    return out
+
+
 def import_png_to_112_canvas(
     png_bytes: bytes,
     pal: list[list[int]],
@@ -170,19 +242,29 @@ def import_png_to_112_canvas(
     strip_greenscreen: bool = False,
     auto_fit: bool = True,
     max_tiles: int = MAX_TILES_SAFE,
+    preset: str = "standard",
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Import an arbitrary PNG (pixel art, transparent cutout, or green-screen sheet crop) into a
-    clean, centered, foot-aligned 112x112 MD indexed sprite with strict <= max_tiles VRAM safety."""
+    """Import an arbitrary PNG (pixel art, transparent cutout, green-screen sheet crop, or AI concept art)
+    into a clean, centered, foot-aligned 112x112 MD indexed sprite with strict <= max_tiles VRAM safety.
+
+    `preset='ai_concept'` enables automatic green-screen/solid-backdrop flood-fill keying, green-fringe
+    edge despill, crisp alpha cutout, bottom-anchor at Y=78, locked 15-color CRAM snap & <=56t auto-fit.
+    """
     im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+    use_ai_preset = str(preset or "standard").strip().lower() == "ai_concept"
 
     # Fast path: already an exact 112x112 frame with auto_fit=False
-    if im.size == (CANVAS_W, CANVAS_H) and not auto_fit:
+    if im.size == (CANVAS_W, CANVAS_H) and not auto_fit and not use_ai_preset:
         idx = rgba_to_indexed_exact_or_nearest(im, pal, strip_greenscreen=strip_greenscreen)
         return idx, analyze_frame_vdp(idx)
 
-    # First strip green screen if requested, then tight-crop foreground
+    # First strip green screen / AI backdrop if requested, then tight-crop foreground
     arr = np.array(im, dtype=np.uint8)
-    if strip_greenscreen:
+    if use_ai_preset:
+        arr = _despill_and_key_ai_concept(arr)
+        im = Image.fromarray(arr, mode="RGBA")
+        auto_fit = True
+    elif strip_greenscreen:
         r, g, b = arr[:, :, 0].astype(np.int32), arr[:, :, 1].astype(np.int32), arr[:, :, 2].astype(np.int32)
         is_green = (g > 150) & (g - np.maximum(r, b) > 55)
         arr[is_green, 3] = 0
@@ -197,12 +279,12 @@ def import_png_to_112_canvas(
     crop = im.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
     cw, ch = crop.size
 
-    # Fit within safe margin inside 112x112 (ground: bottom at y=77, top >= 4; air: centered in y=6..96)
+    # Fit within safe margin inside 112x112 (ground: bottom at y=78, top >= 4; air: centered in y=6..96)
     max_w = 100
     max_h = 74 if mode == "ground" else 88
     if auto_fit:
         scale = min(target_height / max(1, ch), max_w / max(1, cw), max_h / max(1, ch))
-        if cw <= max_w and ch <= max_h and abs(ch - target_height) <= 10:
+        if not use_ai_preset and cw <= max_w and ch <= max_h and abs(ch - target_height) <= 10:
             # Already MD pixel-scale: keep 1:1 crisp pixels
             scale = 1.0
     else:
@@ -216,6 +298,10 @@ def import_png_to_112_canvas(
         nh = max(4, int(round(ch * s)))
         resample = Image.NEAREST if s == 1.0 else Image.LANCZOS
         resized = crop.resize((nw, nh), resample)
+        if use_ai_preset:
+            rarr = np.array(resized, dtype=np.uint8)
+            rarr[rarr[:, :, 3] < 145, 3] = 0
+            resized = Image.fromarray(rarr, mode="RGBA")
         sub_idx = rgba_to_indexed_exact_or_nearest(resized, pal, strip_greenscreen=False)
 
         canvas = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
@@ -314,7 +400,9 @@ def pack_frame_to_treasure_vdp(
     """Pack a 112x112 indexed frame into Mega Drive 4bpp column-major tiles + Treasure Meta-Sprite descriptor."""
     ys, xs = np.where(canvas > 0)
     if len(ys) == 0:
-        return b"", b"\x80\x00\x00\x00\x80\x00\x00\x00", 0
+        # CRITICAL MD HARDWARE RULE: VDP DMA length 0 wraps to 65,536 words (128KB), nuking ALL 64KB VRAM!
+        # Always emit a safe 1-tile (32B) blank descriptor with 0 drawn sprite pieces (matching Treasure's own ROM).
+        return b"\x00" * 32, struct.pack(">HH", 0x8000 | (start_tile & 0x7FFF), 1) + b"\x80\x00\x00\x00", 1
 
     x0 = (int(xs.min()) // 8) * 8
     y0 = (int(ys.min()) // 8) * 8
@@ -375,6 +463,9 @@ def pack_frame_to_treasure_vdp(
         b3 = rel_tile & 0xFF
         desc_pieces.extend([b0, b1, b2, b3])
         rel_tile += pw * ph
+
+    if rel_tile == 0:
+        return b"\x00" * 32, struct.pack(">HH", 0x8000 | (start_tile & 0x7FFF), 1) + b"\x80\x00\x00\x00", 1
 
     header = struct.pack(">HH", 0x8000 | (start_tile & 0x7FFF), rel_tile)
     return bytes(tile_bytes), header + bytes(desc_pieces), rel_tile

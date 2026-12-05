@@ -1,3 +1,7 @@
+/* Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+ * Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+ * See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+ * third-party platform/lobby integration, and rebranded redistribution are prohibited. */
 /* Zero-SDK dynamic loader for SDL2.dll (uses emulator/dll/SDL2.dll already bundled in repo). */
 #ifndef YYH_SDL2_DYN_H
 #define YYH_SDL2_DYN_H

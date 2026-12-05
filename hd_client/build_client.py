@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Build Win64 C11/OpenGL 3.3 client hd_client/bin/yyh_hd.dll with MSVC 2022 and bundle SDL2.dll.
 
 Pure DLL architecture (zero custom .exe!): hosted cleanly inside official signed Python 3.12 (runtime/pythonw.exe)

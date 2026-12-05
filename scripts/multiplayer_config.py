@@ -1,8 +1,12 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Flexible Local Multi-Player Roster, Multi-Gamepad Poller & Controller Pairing Hub.
 
 Clean modular companion to scripts/play_vs_ai.py (kept isolated from Mods Hub code):
   - Supports 4 match modes: 1v1 (2 seats), 2v2 (4 seats, 2v2), 1v3 (1 Boss vs 3), ffa (4P Free-For-All).
-  - Every seat independently chooses Human, Neural AI (V2.4 4-tier / V5.0 Crowd / V6.4 / V3.3 / V2.3),
+  - Every seat independently chooses Human, Neural AI (V2.7 4-tier / V5.0 Crowd / V6.4 / V3.3 / V2.3),
     or Official ROM Built-in CPU (SUPER / HARD / NORMAL / EASY).
   - Solves multi-controller matching & remapping with 6 decoupled physical devices:
     KB1, KB2, Pad #1..#4 (XInput/DirectInput aligned), interactive "Press Any Button to Claim Seat",
@@ -73,10 +77,10 @@ TEAM_META: dict[str, dict[int, tuple[str, str, str]]] = {
 # kind: "human" | "ai" | "rom_cpu"
 BRAIN_CATALOG: tuple[tuple[str, str, str, str, str], ...] = (
     ("human",       "👤 人类玩家",           "👤 Human Player",         "human",   "P"),
-    ("v22_master",  "🤖 AI · V2.4S 宗师",    "🤖 AI · V2.4S Master",    "ai",      "V2.4S"),
-    ("v22_pro",     "🤖 AI · V2.4A 高手",    "🤖 AI · V2.4A Pro",       "ai",      "V2.4A"),
-    ("v22_veteran", "🤖 AI · V2.4B 进阶",    "🤖 AI · V2.4B Veteran",   "ai",      "V2.4B"),
-    ("v22_casual",  "🤖 AI · V2.4C 休闲",    "🤖 AI · V2.4C Casual",    "ai",      "V2.4C"),
+    ("v22_master",  "🤖 AI · V2.7S 宗师",    "🤖 AI · V2.7S Master",    "ai",      "V2.7S"),
+    ("v22_pro",     "🤖 AI · V2.7A 高手",    "🤖 AI · V2.7A Pro",       "ai",      "V2.7A"),
+    ("v22_veteran", "🤖 AI · V2.7B 进阶",    "🤖 AI · V2.7B Veteran",   "ai",      "V2.7B"),
+    ("v22_casual",  "🤖 AI · V2.7C 休闲",    "🤖 AI · V2.7C Casual",    "ai",      "V2.7C"),
     ("v50_crowd",   "🤖 AI · V1.5 1v3专精",  "🤖 AI · V1.5 1v3 Spec",   "ai",      "V1.5"),
     ("agile",       "🤖 AI · V1.6 未禁止冲B", "🤖 AI · V1.6 No Dash-B Ban", "ai",  "V1.6"),
     ("rom_super",   "💻 原版 PC · 最高难度",  "💻 ROM CPU · SUPER",      "rom_cpu", "CP"),
@@ -90,10 +94,10 @@ BRAIN_INFO: dict[str, tuple[str, str, str, str]] = {
 }
 
 BRAIN_DESC_PILL: dict[str, tuple[str, str]] = {
-    "v22_master":  ("纯净规范 · 随机流派", "Clean · Random Style"),
-    "v22_pro":     ("纯净规范 · 随机流派", "Clean · Random Style"),
-    "v22_veteran": ("纯净规范 · 随机流派", "Clean · Random Style"),
-    "v22_casual":  ("纯净规范 · 随机流派", "Clean · Random Style"),
+    "v22_master":  ("纯胜率纯净 · 涌现4分身", "Pure-Win Clean · 4-Niche"),
+    "v22_pro":     ("纯胜率纯净 · 涌现4分身", "Pure-Win Clean · 4-Niche"),
+    "v22_veteran": ("纯胜率纯净 · 涌现4分身", "Pure-Win Clean · 4-Niche"),
+    "v22_casual":  ("纯胜率纯净 · 涌现4分身", "Pure-Win Clean · 4-Niche"),
     "v50_crowd":   ("1v3 / 多人团战专精",  "1v3 / Crowd Spec"),
     "agile":       ("未禁止冲B · 随机流派","Dash-B · Random"),
     "rom_super":   ("1994 原版内置 AI",    "1994 Native CPU"),
@@ -834,6 +838,7 @@ def open_controller_hub_dialog(
                 relief="flat",
                 padx=10,
                 pady=3,
+                takefocus=0,
                 cursor="hand2",
                 command=_start_pair_listen,
             )
@@ -933,6 +938,7 @@ def open_controller_hub_dialog(
             relief="flat",
             width=14,
             pady=3,
+            takefocus=0,
             cursor="hand2",
             command=lambda k=sk, lb=dl: (
                 kb_listen.__setitem__("act", k),
@@ -1099,6 +1105,7 @@ def open_controller_hub_dialog(
             relief="flat",
             width=20,
             pady=3,
+            takefocus=0,
             cursor="hand2",
             command=_start_pad_listen,
         )
@@ -1139,7 +1146,7 @@ def open_controller_hub_dialog(
         ).pack(side="left", padx=(0, 8))
 
     # ================= KEYBOARD CAPTURE + LIVE 20Hz GAMEPAD POLLER ============
-    def _on_key_press(event) -> None:
+    def _on_key_press(event) -> str | None:
         is_esc = (event.keysym == "Escape" or getattr(event, "keycode", 0) == 0x1B)
         if is_esc:
             pair_listen["slot"] = None
@@ -1148,12 +1155,12 @@ def open_controller_hub_dialog(
             _refresh_pair_rows()
             _refresh_kb_grid()
             _refresh_pad_grid()
-            return
+            return "break"
 
         if cur_tab["k"] == "pair" and pair_listen["slot"] is not None:
             mapped = tk_event_to_bizhawk(event)
             if not mapped:
-                return
+                return "break"
             kb1_keys = {v.lower() for v in work_kb1.values() if v}
             kb2_keys = {v.lower() for v in work_kb2.values() if v}
             sl = pair_listen["slot"]
@@ -1165,12 +1172,12 @@ def open_controller_hub_dialog(
                 _assign_device_to_slot(sl, "kb1")
                 pair_hint_var.set(f"Bound Keyboard 1 to Seat {sl + 1}!" if is_en else f"已将「键盘 1」绑定到 {sl + 1}P！")
                 pair_hint_lbl.configure(fg=GREEN)
-            return
+            return "break"
 
         if cur_tab["k"] == "kb" and kb_listen["act"] is not None:
             mapped = tk_event_to_bizhawk(event)
             if not mapped:
-                return
+                return "break"
             act = kb_listen["act"]
             cur_d = _cur_kb_dict()
             oth_d = _other_kb_dict()
@@ -1190,6 +1197,8 @@ def open_controller_hub_dialog(
                     if is_en else f"已成功绑定为 [{format_kb_token(mapped)}]。"
                 )
                 kb_hint_lbl.configure(fg=GREEN)
+            return "break"
+        return None
 
     dlg.bind("<KeyPress>", _on_key_press)
 

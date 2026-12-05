@@ -1,33 +1,75 @@
-"""Zero-Dependency Python Agent SDK for YYH Character Studio REST API (`/api/v1`).
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
+"""Zero-Dependency Python Agent SDK for YYH Character Studio REST API (`/api/v1`, v2.0).
 
 Designed so any AI Coding Agent, multimodal agent, or community automation script can
-create, import sprites, tune hitboxes/animations/skills, validate, visually inspect,
-compile, and hardware-test custom Mega Drive fighters in just a few lines of Python.
+create Original Fighters OR overhaul any of the 11 Vanilla Fighters — importing sprites
+(including `preset="ai_concept"`), whole-fighter proportional scaling, tuning physics/native
+moves/hitboxes/animations/modular & Skill-Forge 68000 scripts (with static hardware Linter),
+symmetric FX packing & Z80 voices, running quantitative quality audits (physique & scanline),
+verifying single or Dual-Mod combat + screenshots on snapshot-isolated headless BizHawk,
+recording 60fps stereo MP4 showcase videos purely in RAM, exporting copyright-free `.yyhchar`
+packages, and installing to the Launcher.
 
-Example:
+Quickstart (zero server boilerplate via `StudioClient.local()`):
     from character_studio.studio_client import StudioClient
 
-    api = StudioClient("http://127.0.0.1:19940")
-    api.create_project("crimson_monk", name="赤拳罗汉", kanji="赤拳", clone_from="azure_fang")
-    api.update_hitbox("crimson_monk", 44, attack_hdr={"damage": 12, "chip_stun": 4, "hit_prop": 12, "hit_flag": 16})
-    api.update_skills("crimson_monk", {"rush_combo": {"dash_speed": 4.25, "wave_damage": 9}})
-    assert api.validate("crimson_monk")["ok"]
-    rep = api.build("crimson_monk")
-    smoke = api.smoke_test("crimson_monk")
+    with StudioClient.local() as api:
+        api.create_project("crimson_monk", name="赤拳罗汉", kanji="赤拳", clone_from="azure_fang")
+        api.update_skills("crimson_monk", {"rush_combo": {"dash_speed": 4.25, "damage": 9}})
+        assert api.quality_audit("crimson_monk")["score"] >= 85
+        res = api.run_bizhawk_test("crimson_monk")
+        assert res["ok"] and not res["crashed"]
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 
 class StudioClient:
-    def __init__(self, base_url: str = "http://127.0.0.1:19940", timeout: float = 120.0) -> None:
+    def __init__(self, base_url: str = "http://127.0.0.1:19940", timeout: float = 150.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+
+    @classmethod
+    @contextmanager
+    def local(
+        cls,
+        preferred_url: str = "http://127.0.0.1:19940",
+        *,
+        reuse_running: bool = True,
+        timeout: float = 150.0,
+    ) -> Iterator["StudioClient"]:
+        """Connect to a live up-to-date local Studio server if available, else spawn a clean
+        ephemeral in-process Studio server on an unused localhost port and shut it down on exit."""
+        if reuse_running and preferred_url:
+            try:
+                probe = cls(preferred_url, timeout=2.5)
+                meta = probe.meta()
+                caps = set(meta.get("capabilities") or meta.get("features") or [])
+                if "video_recorder_v2.0" in caps:
+                    yield cls(preferred_url, timeout=timeout)
+                    return
+            except Exception:
+                pass
+        from .server import start_server
+        srv = start_server("127.0.0.1", 0)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            yield cls(f"http://127.0.0.1:{port}", timeout=timeout)
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def _req(self, method: str, path: str, body: Any = None, expect_json: bool = True) -> Any:
         url = f"{self.base_url}{path}"
@@ -49,6 +91,9 @@ class StudioClient:
     def agent_guide(self) -> dict[str, Any]:
         return self._req("GET", "/api/v1/agent-guide")
 
+    def meta(self) -> dict[str, Any]:
+        return self._req("GET", "/api/v1/meta")
+
     def openapi(self) -> dict[str, Any]:
         return self._req("GET", "/api/v1/openapi.json")
 
@@ -57,6 +102,10 @@ class StudioClient:
 
     def list_char_mods(self) -> list[dict[str, Any]]:
         return self._req("GET", "/api/v1/char-mods")["mods"]
+
+    def list_vanilla_fighters(self) -> list[dict[str, Any]]:
+        """Return all 11 official 1994 fighters (slot 0..10, rom_idx, names, native move summaries)."""
+        return self._req("GET", "/api/v1/vanilla-roster")["fighters"]
 
     # --- Projects ---
     def list_projects(self) -> list[dict[str, Any]]:
@@ -83,6 +132,36 @@ class StudioClient:
             "author": author,
             "clone_from": clone_from,
         })
+
+    def create_vanilla_project(
+        self,
+        pid: str,
+        *,
+        vanilla_slot: int,
+        name: str = "",
+        title: str = "",
+        author: str = "AI Agent",
+        skill_mode: str = "hybrid",
+    ) -> dict[str, Any]:
+        return self._req("POST", "/api/v1/projects/from-vanilla", {
+            "id": pid,
+            "vanilla_slot": int(vanilla_slot),
+            "name": name,
+            "title": title,
+            "author": author,
+            "skill_mode": skill_mode,
+        })
+
+    def update_physics(self, pid: str, **fields: Any) -> dict[str, Any]:
+        return self._req("PATCH", f"/api/v1/projects/{pid}/physics", fields)
+
+    def update_native_moves(self, pid: str, **payload: Any) -> dict[str, Any]:
+        return self._req("PATCH", f"/api/v1/projects/{pid}/native-moves", payload)
+
+    def get_native_moves(self, pid: str) -> list[dict[str, Any]]:
+        """Return decoded real 1994 ROM native special moves (with override_motion/button) for a Vanilla Mod."""
+        vi = self.get_project(pid).get("vanilla_info") or {}
+        return list(vi.get("native_moves_full") or [])
 
     def delete_project(self, pid: str) -> dict[str, Any]:
         return self._req("DELETE", f"/api/v1/projects/{pid}")
@@ -129,6 +208,7 @@ class StudioClient:
         strip_greenscreen: bool = False,
         auto_fit: bool = True,
         bind_slots: list[int] | None = None,
+        preset: str = "standard",
     ) -> dict[str, Any]:
         return self._req("POST", f"/api/v1/projects/{pid}/frames/import", {
             "name": name,
@@ -138,6 +218,7 @@ class StudioClient:
             "strip_greenscreen": strip_greenscreen,
             "auto_fit": auto_fit,
             "bind_slots": bind_slots or [],
+            "preset": preset,
         })
 
     def batch_import_frames(self, pid: str, frames: list[dict[str, Any]]) -> dict[str, Any]:
@@ -155,6 +236,7 @@ class StudioClient:
         target_height: int = 68,
         strip_greenscreen: bool = False,
         auto_fit: bool = True,
+        preset: str = "standard",
     ) -> dict[str, Any]:
         return self._req("POST", f"/api/v1/projects/{pid}/frames/import-sheet", {
             "file_path": str(file_path),
@@ -165,10 +247,88 @@ class StudioClient:
             "target_height": target_height,
             "strip_greenscreen": strip_greenscreen,
             "auto_fit": auto_fit,
+            "preset": preset,
         })
 
     def bind_slots(self, pid: str, slot_to_frame: dict[int | str, str]) -> dict[str, Any]:
         return self._req("PUT", f"/api/v1/projects/{pid}/slots", {"slot_to_frame": {str(k): v for k, v in slot_to_frame.items()}})
+
+    def transform_frame(
+        self,
+        pid: str,
+        name: str,
+        *,
+        scale: float = 1.0,
+        scale_x: float | None = None,
+        scale_y: float | None = None,
+        target_height: int | None = None,
+        dx: int = 0,
+        dy: int = 0,
+        flip_x: bool = False,
+        align: str = "keep_anchor",
+        max_tiles: int = 56,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "scale": scale,
+            "dx": dx,
+            "dy": dy,
+            "flip_x": flip_x,
+            "align": align,
+            "max_tiles": max_tiles,
+        }
+        if scale_x is not None:
+            payload["scale_x"] = scale_x
+        if scale_y is not None:
+            payload["scale_y"] = scale_y
+        if target_height is not None:
+            payload["target_height"] = target_height
+        return self._req("POST", f"/api/v1/projects/{pid}/frames/{name}/transform", payload)
+
+    def normalize_frames(
+        self,
+        pid: str,
+        *,
+        frame_names: list[str] | None = None,
+        target_idle_height: int | None = None,
+        center_x: int = 56,
+        ground_y: int = 78,
+        fix_scale_outliers: bool = True,
+        center_all: bool = True,
+        ground_snap: bool = True,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "center_x": center_x,
+            "ground_y": ground_y,
+            "fix_scale_outliers": fix_scale_outliers,
+            "center_all": center_all,
+            "ground_snap": ground_snap,
+        }
+        if frame_names is not None:
+            payload["frame_names"] = frame_names
+        if target_idle_height is not None:
+            payload["target_idle_height"] = target_idle_height
+        return self._req("POST", f"/api/v1/projects/{pid}/frames/normalize-batch", payload)
+
+    def scale_all_frames(
+        self,
+        pid: str,
+        *,
+        scale_factor: float | None = None,
+        target_stand_height: int | None = None,
+        max_tiles_per_frame: int = 56,
+        also_autofit_hitboxes: bool = True,
+    ) -> dict[str, Any]:
+        """Proportionally scale EVERY sprite frame of an Original Fighter (e.g. to match Kuwabara 71px)
+        and automatically resync all 181 Treasure hitboxes."""
+        payload: dict[str, Any] = {
+            "max_tiles_per_frame": int(max_tiles_per_frame),
+            "also_autofit_hitboxes": bool(also_autofit_hitboxes),
+        }
+        if scale_factor is not None:
+            payload["scale_factor"] = float(scale_factor)
+        if target_stand_height is not None:
+            payload["target_stand_height"] = int(target_stand_height)
+        return self._req("POST", f"/api/v1/projects/{pid}/frames/scale-all", payload)
 
     # --- Animations, Hitboxes & Specials ---
     def list_animations(self, pid: str) -> list[dict[str, Any]]:
@@ -180,17 +340,180 @@ class StudioClient:
     def update_animation(self, pid: str, anim_id: int, keyframes: list[dict[str, Any]]) -> dict[str, Any]:
         return self._req("PUT", f"/api/v1/projects/{pid}/animations/{anim_id}", {"keyframes": keyframes})
 
+    def list_hitboxes(self, pid: str) -> list[dict[str, Any]]:
+        return self._req("GET", f"/api/v1/projects/{pid}/hitboxes")["hitboxes"]
+
     def get_hitbox(self, pid: str, hb_id: int) -> dict[str, Any]:
         return self._req("GET", f"/api/v1/projects/{pid}/hitboxes/{hb_id}")["hitbox"]
 
-    def update_hitbox(self, pid: str, hb_id: int, **fields: Any) -> dict[str, Any]:
-        return self._req("PUT", f"/api/v1/projects/{pid}/hitboxes/{hb_id}", fields)
+    def update_hitbox(
+        self,
+        pid: str,
+        hb_id: int,
+        data: dict[str, Any] | None = None,
+        /,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        """Update a single Treasure hitbox slot (0..180). Accepts EITHER a positional dict OR keyword arguments."""
+        payload: dict[str, Any] = {}
+        if isinstance(data, dict):
+            payload.update(data)
+        payload.update(fields)
+        return self._req("PUT", f"/api/v1/projects/{pid}/hitboxes/{hb_id}", payload)
+
+    def autofit_hitboxes(
+        self,
+        pid: str,
+        *,
+        hb_ids: list[int] | None = None,
+        fit_pushbox: bool = True,
+        fit_hurtboxes: bool = True,
+        fit_attack_boxes: bool = True,
+        fit_guard_boxes: bool = True,
+        preserve_damage: bool = True,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "fit_pushbox": fit_pushbox,
+            "fit_hurtboxes": fit_hurtboxes,
+            "fit_attack_boxes": fit_attack_boxes,
+            "fit_guard_boxes": fit_guard_boxes,
+            "preserve_damage": preserve_damage,
+        }
+        if hb_ids is not None:
+            payload["hb_ids"] = hb_ids
+        return self._req("POST", f"/api/v1/projects/{pid}/hitboxes/auto-fit", payload)
+
+    def autofit_hitbox(
+        self,
+        pid: str,
+        hb_id: int,
+        *,
+        fit_pushbox: bool = True,
+        fit_hurtboxes: bool = True,
+        fit_attack_boxes: bool = True,
+        fit_guard_boxes: bool = True,
+    ) -> dict[str, Any]:
+        return self._req("POST", f"/api/v1/projects/{pid}/hitboxes/{hb_id}/auto-fit", {
+            "fit_pushbox": fit_pushbox,
+            "fit_hurtboxes": fit_hurtboxes,
+            "fit_attack_boxes": fit_attack_boxes,
+            "fit_guard_boxes": fit_guard_boxes,
+        })
 
     def get_skills(self, pid: str) -> dict[str, Any]:
         return self._req("GET", f"/api/v1/projects/{pid}/skills")["skills"]
 
     def update_skills(self, pid: str, patch: dict[str, Any]) -> dict[str, Any]:
         return self._req("PATCH", f"/api/v1/projects/{pid}/skills", patch)
+
+    # --- Programmable 68000 Skill-Forge v1.8/v1.9 (Hardcore Custom Mechanics API) ---
+    def skill_forge_catalog(self) -> dict[str, Any]:
+        """Fetch all 10 conditions, 12 68000 primitives, 21 ROM native FX IDs, and 6 presets."""
+        return self._req("GET", "/api/v1/skill-forge/catalog")
+
+    def validate_skill_script(
+        self,
+        script: dict[str, Any] | None = None,
+        *,
+        preset: str | None = None,
+    ) -> dict[str, Any]:
+        """Dry-run validate and test-compile a `custom_script` JSON payload to 68000 machine code."""
+        payload: dict[str, Any] = {}
+        if script is not None:
+            payload["script"] = script
+        if preset:
+            payload["preset"] = preset
+        return self._req("POST", "/api/v1/skill-forge/validate", payload)
+
+    def install_skill_script(
+        self,
+        pid: str,
+        skill_key: str,
+        *,
+        preset: str | None = None,
+        script: dict[str, Any] | None = None,
+        name: str | None = None,
+        cmd_motion: str | None = None,
+        cmd_button: str | None = None,
+        sp_cost: int | None = None,
+        anim_id: int | None = None,
+        fx_sprite: str | None = None,
+        damage: int | None = None,
+        hit_effect: str | None = None,
+        box_scale: str | None = None,
+        require_low_hp: bool | None = None,
+        voice_slot: int | None = None,
+        enabled: bool = True,
+        apply_preset_defaults: bool = True,
+        auto_hybrid: bool = True,
+    ) -> dict[str, Any]:
+        """Install a programmable 68000 Skill-Forge script or preset onto any skill slot."""
+        payload: dict[str, Any] = {
+            "enabled": enabled,
+            "apply_preset_defaults": apply_preset_defaults,
+            "auto_hybrid": auto_hybrid,
+        }
+        for k, v in (
+            ("preset", preset),
+            ("script", script),
+            ("name", name),
+            ("cmd_motion", cmd_motion),
+            ("cmd_button", cmd_button),
+            ("sp_cost", sp_cost),
+            ("anim_id", anim_id),
+            ("fx_sprite", fx_sprite),
+            ("damage", damage),
+            ("hit_effect", hit_effect),
+            ("box_scale", box_scale),
+            ("require_low_hp", require_low_hp),
+            ("voice_slot", voice_slot),
+        ):
+            if v is not None:
+                payload[k] = v
+        return self._req("POST", f"/api/v1/projects/{pid}/skills/{skill_key}/script", payload)
+
+    def lint_skills(self, pid: str) -> dict[str, Any]:
+        """Run the Skill-Forge static Mega Drive hardware Linter on all skills in `pid`."""
+        return self._req("GET", f"/api/v1/projects/{pid}/skills/lint")
+
+    # --- Skill FX Sprite Workshop (8 Customizable FX Slots + 6 Visual Styles + Hardware Mirror Packing) ---
+    def list_fx(self, pid: str, pal: str = "p1") -> dict[str, Any]:
+        return self._req("GET", f"/api/v1/projects/{pid}/fx?pal={pal}")
+
+    def update_fx_style(
+        self,
+        pid: str,
+        *,
+        global_style: str | None = None,
+        slot_styles: dict[str, str] | None = None,
+        slot_symmetry: dict[str, str] | None = None,
+        apply_to_all: bool = True,
+        clear_custom: bool = False,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"apply_to_all": apply_to_all, "clear_custom": clear_custom}
+        if global_style:
+            payload["global_style"] = global_style
+        if slot_styles:
+            payload["slot_styles"] = slot_styles
+        if slot_symmetry:
+            payload["slot_symmetry"] = slot_symmetry
+        return self._req("PATCH", f"/api/v1/projects/{pid}/fx", payload)
+
+    def import_fx_png(
+        self,
+        pid: str,
+        fx_key: str,
+        file_path: str | Path,
+        *,
+        strip_greenscreen: bool = False,
+    ) -> dict[str, Any]:
+        return self._req("POST", f"/api/v1/projects/{pid}/fx/{fx_key}/import", {
+            "file_path": str(file_path),
+            "strip_greenscreen": strip_greenscreen,
+        })
+
+    def reset_fx_slot(self, pid: str, fx_key: str) -> dict[str, Any]:
+        return self._req("DELETE", f"/api/v1/projects/{pid}/fx/{fx_key}")
 
     # --- Voices & SFX (Z80 4-bit DPCM Bank @ 0x002D0000) ---
     def list_voices(self, pid: str) -> dict[str, Any]:
@@ -224,7 +547,10 @@ class StudioClient:
         p.write_bytes(raw)
         return p
 
-    # --- Validation, Visual Preview, Build, Smoke Test, Export ---
+    # --- Validation, Quality Audit, Visual Preview, Build, Smoke Test, Export ---
+    def quality_audit(self, pid: str) -> dict[str, Any]:
+        return self._req("GET", f"/api/v1/projects/{pid}/quality-audit")
+
     def validate(self, pid: str) -> dict[str, Any]:
         return self._req("GET", f"/api/v1/projects/{pid}/validate")
 
@@ -260,10 +586,80 @@ class StudioClient:
             payload["base_rom"] = base_rom
         return self._req("POST", f"/api/v1/projects/{pid}/smoke-test", payload)
 
-    def playtest(self, pid: str, mode: str = "training", base_rom: str | None = None) -> dict[str, Any]:
+    def run_bizhawk_test(
+        self,
+        pid: str,
+        *,
+        scenarios: list[dict[str, Any]] | None = None,
+        opponent_slot: int | None = None,
+        opponent_mod_id: str | None = None,
+        screenshot_dir: str | Path | None = None,
+        base_rom: str | None = None,
+        timeout_sec: int = 120,
+    ) -> dict[str, Any]:
+        """Run 1..12 snapshot-isolated combat scenarios on real headless BizHawk (in-RAM `.yyhpatch`, ZERO ROM modified!)
+        with full 68000 RAM telemetry, Dual-Mod P2 support (`opponent_mod_id`), state/anim frame histograms,
+        scanline saturation estimates, sub-object separation, reflection checks & PNG screenshots.
+
+        Pass `scenarios=None` to auto-generate scenarios covering all enabled skills + native preservation!
+        """
+        payload: dict[str, Any] = {"timeout_sec": int(timeout_sec)}
+        if scenarios is not None:
+            payload["scenarios"] = scenarios
+        if opponent_slot is not None:
+            payload["opponent_slot"] = int(opponent_slot)
+        if opponent_mod_id:
+            payload["opponent_mod_id"] = str(opponent_mod_id)
+        if screenshot_dir is not None:
+            payload["screenshot_dir"] = str(screenshot_dir)
+        if base_rom:
+            payload["base_rom"] = str(base_rom)
+        return self._req("POST", f"/api/v1/projects/{pid}/bizhawk-test", payload)
+
+    def record_showcase_video(
+        self,
+        pid: str,
+        *,
+        scenarios: list[dict[str, Any]] | None = None,
+        opponent_slot: int | None = None,
+        opponent_mod_id: str | None = None,
+        draw_hitboxes: bool = False,
+        scale: int = 4,
+        out_mp4_path: str | Path | None = None,
+        base_rom: str | None = None,
+        timeout_sec: int = 120,
+    ) -> dict[str, Any]:
+        """Record a crisp 60fps stereo MP4 showcase video (4x nearest-neighbor, CJK move banners, optional live
+        68000 hitbox overlay, single or Dual-Mod 3MB/4MB) purely in RAM via `genesis_plus_gx_hd.dll`."""
+        payload: dict[str, Any] = {
+            "draw_hitboxes": bool(draw_hitboxes),
+            "scale": int(scale),
+            "timeout_sec": int(timeout_sec),
+        }
+        if scenarios is not None:
+            payload["scenarios"] = scenarios
+        if opponent_slot is not None:
+            payload["opponent_slot"] = int(opponent_slot)
+        if opponent_mod_id:
+            payload["opponent_mod_id"] = str(opponent_mod_id)
+        if out_mp4_path is not None:
+            payload["out_mp4_path"] = str(out_mp4_path)
+        if base_rom:
+            payload["base_rom"] = str(base_rom)
+        return self._req("POST", f"/api/v1/projects/{pid}/record-showcase", payload)
+
+    def playtest(
+        self,
+        pid: str,
+        mode: str = "training",
+        base_rom: str | None = None,
+        opponent_mod_id: str | None = None,
+    ) -> dict[str, Any]:
         payload: dict[str, Any] = {"mode": mode}
         if base_rom:
             payload["base_rom"] = base_rom
+        if opponent_mod_id:
+            payload["opponent_mod_id"] = opponent_mod_id
         return self._req("POST", f"/api/v1/projects/{pid}/playtest", payload)
 
     def export_yyhchar(self, pid: str, out_path: str | Path) -> Path:

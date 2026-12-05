@@ -1,65 +1,66 @@
 <div align="center">
 
-# 幽游白书 · 魔强统一战 — 强化学习实战 AI (`yyh-ai v2.0.0`)
+# 幽游白书 · 魔强统一战 — 强化学习实战 AI (`yyh-ai v2.1.0`)
 
 **全网首个公开可实战的 1994 世嘉 MD《幽游白书：魔强统一战》强化学习 AI + 4人自由联机 + 程序化高清 HD-2D + 统一 Mods 中心 & 角色工坊**
-*全 11 角色 · V2.4 纯净四档单挑 AI (`4f/8f/12f/16f`) · 1v3 团战盲测 87.9% 胜率 · 1~4人本地同屏 & 4人混战 · 零素材程序化 HD-2D · 统一 Mods 扩展与订阅 · 角色工坊纯内存软补丁 · 60fps 零偏移回放 · 纯 CPU 零显卡*
+*全 11 角色 · V2.7 抗远程四档纯净 AI (`4f/8f/12f/16f`) · 1v3 团战盲测 87.9% 胜率 · 1~4人本地同屏 & 4人混战 · 零素材程序化 HD-2D & F10 实时判定框 · Character Studio v2.0 纯内存软补丁 · 60fps 零偏移回放 · 纯 CPU 零显卡*
 
-[![Version](https://img.shields.io/badge/Release-v2.0.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
-[![License: MIT](https://img.shields.io/badge/Launcher%20%26%20Studio-MIT-blue.svg)](#开源边界与许可声明)
+[![Version](https://img.shields.io/badge/Release-v2.1.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#三步开打无需-python无需独立显卡)
 [![HD-2D](https://img.shields.io/badge/Renderer-Procedural%20HD--2D%20OpenGL%203.3-ec4899.svg)](#-零素材程序化高清-hd-2d-引擎与合规架构)
 [![UI Language](https://img.shields.io/badge/UI-%E4%B8%AD%E6%96%87%20%7C%20English-38bdf8.svg)](#三步开打无需-python无需独立显卡)
-[![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.22ms%20%40%2060fps-22c55e.svg)](#防作弊自证与技术边界)
+[![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.24ms%20%40%2060fps-22c55e.svg)](#防作弊自证与技术边界)
 [![ROM Support](https://img.shields.io/badge/ROM-日版%20%7C%20巴西官方%20%7C%20简中-f59e0b.svg)](#关于游戏-rom原生满分适配日版巴西官方版与简体中文版)
 [![Replay](https://img.shields.io/badge/Replay-60fps%200偏移%20·%20~20KB-a855f7.svg)](#-本地-60fps-帧精确对局回放库yyhrepgz)
 [![QQ Group](https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-958687155-12B7F5.svg)](#致谢与联系)
 
-[**English**](README.md) · **简体中文** · [**下载实战包 (v2.0.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v2.0.0 重磅升级**](#-v200-重磅升级亮点) · [**Mods 与角色工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**QQ 交流群：958687155**](#致谢与联系) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
+[**English**](README.md) · **简体中文** · [**下载实战包 (v2.1.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v2.1.0 重磅升级**](#-v210-重磅升级亮点) · [**Mods 与角色工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**QQ 交流群：958687155**](#致谢与联系) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
 
 <br>
 
-![幽游白书 AI 实战启动器 v2.0.0](docs/images/launcher_screenshot.png)
+![幽游白书 AI 实战启动器](docs/images/launcher_screenshot.png)
 
-*▲ 0.2 秒秒开原生中英双语启动器（`v2.0.0`，右上角 `中文 | EN` 实时切换）：**四大模式自由席位编排**（`1v1 / 2v2 / 1v3 / 4人混战` + 一键快捷组合）、**多人控制器配对与改键中心**（双键盘 + 1~4 手柄物理隔离）、**统一 Mods 扩展中心**（高清包 / 角色 Mod / 用户自定义订阅）、**内置图文使用指南**与 **60fps 零偏移回放库***
+*▲ 0.2 秒秒开原生中英双语启动器（右上角 `中文 | EN` 实时切换）：**四大模式自由席位编排**（`1v1 / 2v2 / 1v3 / 4人混战` + 一键快捷组合）、**多人控制器配对与改键热重载**（双键盘 + 1~4 手柄物理隔离）、**统一 Mods 扩展中心**（高清包 / 角色 Mod / 用户自定义订阅）、**内置图文使用指南**与 **60fps 零偏移回放库***
 
 </div>
 
 ---
 
-## ✨ v2.0.0 重磅升级亮点
+## ✨ v2.1.0 重磅升级亮点
 
-[观看 v2.0.0 实机演示（60 帧 MP4）](https://github.com/hellojiaru/yyh-ai/releases/download/v2.0.0/yyh_v200_readme_demo_60fps.mp4)
+[观看实机演示视频（60 帧 MP4）](https://github.com/hellojiaru/yyh-ai/releases/download/v2.0.0/yyh_v200_readme_demo_60fps.mp4)
 
-`v2.0.0` 将 `yyh-ai` 全面升级为集 **社区纯净 AI 实战、4 人本地联机、程序化 HD-2D、开放 Mods 扩展与原创角色工坊** 于一体的 100% 版权合规对战平台：
+`v2.1.0` 在 `v2.0.0` 100% 版权合规净空壳架构基础上，全面升级 **V2.7 抗远程四档 AI、YYH Character Studio v2.0 角色工坊与原版技能魔改引擎、HD-2D `F10` 实时 68000 硬件判定框调试与改键热重载**，并将全项目统一升级为 **非商业源码开放许可（`YYH-AI Non-Commercial Source-Available License v1.0`）**：
 
-### 1. 全新 `V2.4` 真纯净四档单挑 AI（`V2.4S / V2.4A / V2.4B / V2.4C`）
-- **严格遵循社区竞赛纯净规范**：原生训练即全面禁用 **冲 B 压制漏洞、移动后瞬发 22、换线守投**，同时具备远距主动聚气/发波推进（彻底消除远距发呆）与精准命中确认超必杀。
-- **四档人类反应节奏 + 4 流派 + 单线模式**：采用双速节拍设计（连段与防反维持 4 帧 crisp 执行，立回按档位自然拉开反应窗口），覆盖 **V2.4S 宗师 (4f 巅峰)**、**V2.4A 高手 (8f，推荐试打)**、**V2.4B 进阶 (12f)** 与 **V2.4C 休闲 (16f)**；支持 4 种打法流派与 1v1 **单线模式** 一键切换。
-- **零 PyTorch 纯 CPU 极速推理**：编译为 `models/v24_duel.onnx`（`11.62 MB`，ONNX Runtime CPU 单步仅 **`~0.22 ms`**，与原 PyTorch 模型最大 logit 误差 `< 7.1e-5`）。
+### 1. 全新 `V2.7` 抗远程 & 三段凌空刃四档纯净 AI（`V2.7S / V2.7A / V2.7B / V2.7C`）
+- **抗人类针对性套路全面强化**：在严格遵循社区竞赛纯净规范（原生禁用 **冲 B 压制漏洞、移动后瞬发 22、换线守投**）的基础上，专项攻克远距弹幕封锁与桑原三段凌空刃陷阱——**6 大人类压测原型（换线跳投 / 骗招对空 / 骗超杀反击 / 角落牵制 / 弹幕封锁 / 三段距离陷阱）胜率全部达到 `100.0%`**，双线/单线抗远程与凌空刃测试胜率 **`90.9%–100.0%`**！
+- **原生 68000 黄星摇醒 + 补齐桑原近距凌空刃 + 涌现 4 分身**：
+  - 严格对齐 1994 ROM（`0x01A28E`）硬件机制，为 4 档 AI 加入按人类手速分级的原生黄星摇醒（`V2.7S` ~30Hz / `V2.7A` ~20Hz / `V2.7B` ~12Hz / `V2.7C` ~7.5Hz）；
+  - 补齐桑原近距凌空刃（`28+C`），独立推理核 `core/yyh_infer.py` 100% 对齐；
+  - 纯胜率自然涌现 4 组差异化战术分身，继续提供 **V2.7S 宗师 (4f)** / **V2.7A 高手 (8f，推荐试打)** / **V2.7B 进阶 (12f)** / **V2.7C 休闲 (16f)** 及 1v1 **单线模式**。
+- **零 PyTorch 纯 CPU 极速推理**：独立导出 Actor-only `models/v27_duel.onnx`（`11.62 MB`，ONNX Runtime CPU 单步仅 **`~0.24 ms`**，352 组全角色/流派/帧频/单双线对齐 PyTorch 最大 logit 误差 `1.58e-4`）。
 
-### 2. 本地 1~4 人同机联机与全自由席位编排（`1v1 / 2v2 / 1v3 / 4人混战`）
-- **原生 SEGA Team Player 4P 分线器硬件模拟**：单台电脑即可支持 **1~4 名真人玩家、最多 4 个独立神经网络 AI**（`V2.4S/A/B/C`、`V1.5 1v3 专精`、`V1.6 未禁止冲B`）与 **1994 原版电脑 PC** 在 `1P`–`4P` 任意混搭，并新增 **4人混战 (FFA)** 大逃杀模式！
-- **一键快捷组合按钮**：`1人+AI vs 双AI`、`双人合作打AI`、`1人1AI vs 1人1AI`、`4人本地双打`、`3人联手讨伐 Boss AI`、`4人同屏大混战`、`全AI表演赛` 一键配齐。
-- **多人控制器配对与改键中心**：支持 **双人同键盘零冲突**（`键盘1: WASD + J/K/L + U/I/O`、`键盘2: 方向键 + 小键盘 1~6`）与 **1~4 个 Xbox / PS / Switch / USB 摇杆** 智能自动隔离开设备，也支持逐席位手动指定物理控制器。
+### 2. 全新 YYH Character Studio v2.0 角色工坊 & 全项目非商业源码开放许可升级
+- **原创角色 + 零素材原版 11 人技能魔改双工作流**：
+  - 全新纯内存原版解码器与共享入口跳板隔离（[`vanilla_decoder.py`](character_studio/vanilla_decoder.py) / [`native_skills.py`](character_studio/native_skills.py)），支持在硬盘 **0 原版精灵 / 0 改版 ROM 落盘**的前提下，为原版 11 角色制作深度技能魔改（`hybrid` / `vanilla` / `replace`）与全新原创角色；
+  - 全新 **Skill-Forge 68000 声明式脚本引擎 + 5 项硬件静态防呆体检器（[`skill_forge.py`](character_studio/skill_forge.py)）**：无需手写汇编即可构建灵光镜弹反、蓄力磨血对波（`hold_charge_beam`）、多槽不冲突 VRAM 弹幕、全屏时停超杀、当身反击、命中确认派生、瞬移绕背与霸体攻倍等硬核 1994 战斗机制；
+  - 新增 **硬件级 `0x01EB40` 碰撞框对齐、原版体型标尺（浦饭 63px / 桑原 71px / 仙水 80px）、防缩水审计与全角色等比缩放（[`quality_tools.py`](character_studio/quality_tools.py)）**、**AI 原画转 MD 精灵预设（`ai_concept`）**、**8 槽 FX 硬件镜像打包（`h_mirror` / `hv_quad` 最高省 75% 瓦片，[`fx_builder.py`](character_studio/fx_builder.py)）**、**双 Mod 快照隔离自动化测试（[`bizhawk_harness.py`](character_studio/bizhawk_harness.py)）**、**纯内存 60fps 立体声招式演示录屏器（[`video_recorder.py`](character_studio/video_recorder.py)）** 与零样板 Python SDK（[`studio_client.py`](character_studio/studio_client.py)）；
+  - 便携发行包随附 **两份 100% 原创无版权争议示例角色**：**「苍锋 / Azure Fang」**（`azure_fang.yyhchar`）与 **「赤炎拳圣 / Crimson Fist」**（`crimson_fist.yyhchar`）。
+- **全项目统一非商业源码开放协议（保护玩家社区生态，防止商业平台白嫖换皮）**：
+  - 自 commit `76e73f0`（`v2.1.0+`）起，整个 `yyh-ai` 项目（启动器、HD-2D 客户端源码 `hd_client/src/`、Lua 防作弊桥、角色工坊 `character_studio/`、独立推理核与 ONNX 权重）统一适用根目录 **[`LICENSE`](LICENSE)（`YYH-AI Non-Commercial Source-Available License v1.0`）**：对个人玩家、开发者、主播与非营利社区**永久免费、源码全透明可审计**，创作者产出的 100% 原创 `.yyhchar` / `.yyhpatch` / `.yyhpack` / `.yyhrep.gz` **完全归创作者本人所有**；同时严禁任何商业化变现，严禁第三方对战平台/游戏大厅/模拟器盒子集成嵌入或换皮再分发；
+  - 链接上游的 `hd_client/core_hook/` 随上游继续遵循 **Genesis Plus GX Non-Commercial** 许可；历史已发布的 `v1.0.0`–`v2.0.0`（截至 `76e73f0`）代码快照保留其发布时附带的许可（AI 权重自始即为非商业许可）。
 
-### 3. 统一 Mods 扩展中心 & YYH Character Studio 角色工坊
-- **统一三栏 Mods 扩展中心（`🎨 高清材质` · `⚔️ 角色 Mod` · `🌐 订阅源列表`）**：
-  - **100% 净空壳合规架构**：本体**零预置任何第三方版权美术包、零硬编码任何外部 Mod 链接**（订阅列表默认完全为空）。
-  - 支持导入本地 `.zip` / `.yyhpack` / `.yyhchar` 扩展包，也支持玩家自行填写信任的社区订阅源（兼容 GameBanana 游戏/分类/单页、标准 JSON 订阅源与直链），内置全链路安全校验（**强制 HTTPS、512 MB 上限、MD5/SHA-256 校验、防 Zip-Slip 路径穿越、严禁可执行脚本与 Mega Drive ROM 文件头**）。
-- **YYH Character Studio 角色工坊（[`character_studio/`](character_studio/)）+ 零改版 ROM 纯内存软补丁**：
-  - 内置开源浏览器可视化工作台（`启动_角色工坊.bat`）与 OpenAPI REST Agent 接口（[`character_studio/AGENT_API.md`](character_studio/AGENT_API.md)），可从零创作 100% 原创 MD 格斗角色（112×112 4bpp VDP 精灵帧、9-bit CRAM 调色板、181 组判定框、参数化 68000 技能脚本与 32 KB Z80 语音库；首次启动自动生成 100% 原创官方示例角色 **「苍锋 / Azure Fang」**）。
-  - 导出零版权 ROM 字节的 `.yyhchar` 包；开战时强制校验玩家自备官方原版 ROM（CRC32）并仅在易失性内存中动态编译应用 `.yyhpatch` 差分补丁，**硬盘上的原版 ROM 永远只读、零修改、绝不落盘任何改版 `.md` 文件**。
-
-### 4. 内置双语新手指南（`📖 使用指南`）+ 四席位零偏移高清回放
-- 启动器右上角新增完整图文 **「使用指南 / 完整新手手册」**，覆盖 3 步上手、各版本 AI 区别、2~4 人多手柄配对、Mods 扩展与回放排查；
-- 回放系统升级支持 **4 人混战 (FFA) 与多席位混搭 0 偏移重演**，并新增局内 **`F12`** 一键无损截图。
+### 3. HD-2D 实时 68000 硬件判定框调试 (`F10`)、改键热重载与 4P 多 Mod 优化
+- **实时 68000 硬件判定框调试（`F10` / `⚙ 高级`）**：按 1994 ROM 汇编（`0x01EBA4`）精确校准，对战与回放中随时按 **`F10`**（经典 BizHawk 按 `H`）即可实时开关所有角色与飞弹的 `攻 ATK / 防 GRD / 受 HRT / 推 PSH` 真实判定框；
+- **改键保存实时热重载**：实战中途打开「🎮 多人控制器配对与改键中心」修改键位或手柄并点击 **「保存并应用」**，对战窗口即刻无缝生效，无需重开游戏；
+- **多槽位角色 Mod 并发挂载 + 中文/英文 Mod HUD 名牌 + 4P 同角色高对比配色**：完整修复同角色混战配色冲突，支持 Mod 角色自定义中文 HUD 名称，并加固外部 L4 高清角色包的子对象飞弹保护。
 
 ---
 
 ## 🎨 零素材程序化高清 HD-2D 引擎与合规架构
 
-在完全保留 1994 世嘉 MD 原版物理、受击框、帧数据与立体声音乐的前提下，开源 **C11 + OpenGL 3.3 高清客户端（[`hd_client/`](hd_client/)）** 默认以 **100% 零素材纯 GPU 程序化管线** 运行在实战与回放中：
+在完全保留 1994 世嘉 MD 原版物理、受击框、帧数据与立体声音乐的前提下，源码全公开的 **C11 + OpenGL 3.3 高清客户端（[`hd_client/`](hd_client/)）** 默认以 **100% 零素材纯 GPU 程序化管线** 运行在实战与回放中：
 
 <div align="center">
 
@@ -72,7 +73,7 @@
 - **只读原子 VDP 扫描线钩子（[`hd_client/core_hook/yyh_vdp_export.c`](hd_client/core_hook/yyh_vdp_export.c)）**：零修改上游 Genesis Plus GX 核心逻辑，实时分拆双卷轴背景、精灵与血条：
   - **实时反抖动 `xBRZ-4x` 双层视差舞台**：直接从本地 ROM 重建全 8 套战场，消除 16-bit 棋盘格/竖条纹抖动；
   - **2-Pass 赛璐珞动画风实时人物增强 (`F6`)**：5×5 去抖动 `xBRZ-4x` + `Anime4K` 护眼收细描边，全角色 0 闪烁（可随时按 `F6` 切回锐利像素）；
-  - **1v1 / 2v2 / 1v3 / 4人混战 全模式程序化矢量 HUD**：实时 ROM 解码 4× 头像、阵亡灰化、红血满气超必杀闪烁、多席位独立 AI 版本徽章（`V2.4S/A/B/C` / `V1.5` / `V1.6`）、柔和地面阴影 (`F3`) 与自适应 HDR 泛光 (`F2`)；
+  - **1v1 / 2v2 / 1v3 / 4人混战 全模式程序化矢量 HUD**：实时 ROM 解码 4× 头像、Mod 角色中英文名牌、阵亡灰化、红血满气超必杀闪烁、多席位独立 AI 版本徽章（`V2.7S/A/B/C` / `V1.5` / `V1.6`）、柔和地面阴影 (`F3`)、自适应 HDR 泛光 (`F2`) 与实时 68000 硬件判定框调试 (`F10`)；
   - **纯 Win64 DLL 架构（全包零自定义 `.exe`）**：`yyh_hd.dll` + `genesis_plus_gx_hd.dll` 直接托管于官方 PSF 签名的 `runtime/pythonw.exe`，零黑框、中文输入法底层免疫（`ImmAssociateContext`），并支持本地 MSVC 源码复现编译。
 
 ---
@@ -80,8 +81,8 @@
 ## 🧩 统一 Mods 扩展中心与角色工坊 (`character_studio/`)
 
 - **高清扩展包规范（[`hd_packs/README.md`](hd_packs/README.md)）**：可按需导入社区 L3 舞台/头像包或 L4 高清角色图集包多包叠加，任意未覆盖层自动回退内置程序化 HD-2D（局内 `F7` 随时开关 L4 角色包）。
-- **角色 Mod 规范（[`char_mods/README.md`](char_mods/README.md)）**：通过「🧩 Mods 扩展中心」导入原创 `.yyhchar` 角色包，仅对已认证官方原版 ROM 执行纯内存软补丁。
-- **角色工坊（[`character_studio/AGENT_API.md`](character_studio/AGENT_API.md)）**：双击 `启动_角色工坊.bat` 或在 Mods 扩展中心内启动，支持可视化编辑与 AI Agent REST API 自动化创作。
+- **角色 Mod 规范（[`char_mods/README.md`](char_mods/README.md)）**：通过「🧩 Mods 扩展中心」导入原创 `.yyhchar` 角色包或原版技能魔改包，仅对已认证官方原版 ROM 执行纯内存软补丁（支持多槽位并发挂载）。
+- **角色工坊（[`character_studio/AGENT_API.md`](character_studio/AGENT_API.md) · [`LICENSE`](LICENSE)）**：双击 `启动_角色工坊.bat` 或在 Mods 扩展中心内启动，支持浏览器可视化编辑、Skill-Forge 68000 脚本、无头 BizHawk 自动化验收与 OpenAPI REST Agent 接口。
 - **合规与架构白皮书**：完整的版权红线、第三方许可清单与架构隔离规范详见 [`docs/IP_COMPLIANCE_AND_ARCHITECTURE_GUIDE.md`](docs/IP_COMPLIANCE_AND_ARCHITECTURE_GUIDE.md)。
 
 ---
@@ -124,7 +125,7 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ![本地对局回放库](docs/images/replay_library_screenshot.png)
 
-*▲ 内置「本地对局回放库」：每局自动保存仅 ~13–35 KB，支持星标永久收藏、双击秒开 60fps 原声（或 HD-2D 高清）重放、一键定位分享文件*
+*▲ 内置「本地对局回放库」：每局自动保存仅 ~13–35 KB，支持星标永久收藏、双击秒开 60fps 原声（或 HD-2D 高清 + `F10` 判定框调试）重放、一键定位分享文件*
 
 </div>
 
@@ -135,15 +136,15 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ## 三步开打（无需 Python、无需独立显卡）
 
-1. **下载并完整解压**：前往 [**Releases 页面**](https://github.com/hellojiaru/yyh-ai/releases/latest) 下载 **`YYH-AI-v2.0.0-Windows-x64.zip`** 并**完整解压**到一个普通文件夹（**0 自定义 `.exe`、0 商业 ROM、0 预置存档、0 预置版权美术包**）。
+1. **下载并完整解压**：前往 [**Releases 页面**](https://github.com/hellojiaru/yyh-ai/releases/latest) 下载 **`YYH-AI-v2.1.0-Windows-x64.zip`** 并**完整解压**到一个普通文件夹（**0 自定义 `.exe`、0 商业 ROM、0 预置存档、0 预置版权美术包**）。
 2. **双击启动并导入自备 ROM（仅需一次）**：双击 **`运行启动器.bat`**（中文）或 **`Launch_YYH_AI.bat`**（英文），约 0.2 秒弹出图形启动器（右上角 `中文 | EN` 实时切换）。点顶部 **「选择 / 更换 ROM」** 导入您合法拥有的《魔强统一战》ROM（支持 `.md / .bin / .gen / .smd / .zip`）；首次冷启动自动生成 0 延迟缓存约 2–4 秒，此后每局 < 1 秒直达战斗。
-3. **选模式 / 配手柄，点 `▶ 启动实战`！**：在上方切换 `1v1 / 2v2 / 1v3 / 4人混战` 或点一键 **「快捷组合」**，在 **「🎮 多人控制器配对与改键中心」** 中配对双键盘或 1~4 个手柄（插上即玩），点 **`▶ 启动实战`** 即可开打！
+3. **选模式 / 配手柄，点 `▶ 启动实战`！**：在上方切换 `1v1 / 2v2 / 1v3 / 4人混战` 或点一键 **「快捷组合」**，在 **「🎮 多人控制器配对与改键中心」** 中配对双键盘或 1~4 个手柄（插上即玩、支持中途热重载），点 **`▶ 启动实战`** 即可开打！
 
 <div align="center">
 
 ![原生中文手柄改键与实时测试](docs/images/gamepad_dialog_screenshot.png)
 
-*▲ 内置中文控制器改键与实时按键测试弹窗：支持双键盘零冲突 + 1~4 手柄热插拔与双预设一键套用*
+*▲ 内置中文控制器改键与实时按键测试弹窗：支持双键盘零冲突 + 1~4 手柄热插拔、双预设一键套用与对战中实时热重载*
 
 </div>
 
@@ -163,7 +164,7 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 - **`F1`**：高清模式下实时切换 `程序化 HD-2D` / `CRT 扫描线` / `1994 原版像素`
 - **`F2` / `F3` / `F4` / `F6` / `F7`**：分别开关 `HDR 泛光` / `脚底软阴影` / `高清 HUD` / `赛璐珞高清人物` / `外部 L4 角色包`
 - **`F5` / `F9`**：0.3 秒原阵容重开 / 随机换将换图
-- **`F10` / `F11` / `F12`**：隐显底条 / 随时暂停或恢复 AI 接管 / 无损截图
+- **`F10` / `F11` / `F12`**：实时开关 **68000 硬件判定框调试**（经典 BizHawk 按 `H`） / 随时暂停或恢复 AI 接管 / 无损截图
 - **`Alt + Enter`**：全屏 / 窗口切换（回放中 `Space` 暂停/继续）
 
 </details>
@@ -185,40 +186,43 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ## AI 阵容与硬核实测战绩
 
-### `v2.0.0` 可选 AI 引擎一览
+### `v2.1.0` 可选 AI 引擎一览
 | 画面徽章 | 定位 | 核心特点 |
 | :---: | :--- | :--- |
-| **`V2.4S` / `V2.4A` / `V2.4B` / `V2.4C`** | **v2.0 全新社区纯净 1v1 AI** | 禁用冲 B / 瞬发 22 / 换线守投 · 四档人类节奏 (`4f/8f/12f/16f`) · 4 流派 + 单线模式 · CPU ONNX 仅 `~0.22 ms/步` |
+| **`V2.7S` / `V2.7A` / `V2.7B` / `V2.7C`** | **v2.1 全新抗远程纯净 1v1 AI** | 禁用冲 B / 瞬发 22 / 换线守投 · 抗弹幕 & 三段凌空刃特训 · 原生黄星摇醒 · 涌现 4 分身 + 单线模式 · CPU ONNX 仅 `~0.24 ms/步` |
 | **`V1.5`** *（核心 `V5.0`）* | **多人乱斗团战专家** | 6M 参数多目标注意力架构，专为 `1v3`、`2v2`、`4人混战` 打造 |
 | **`V1.6`** *（核心 `V6.4`）* | **无限制四流派 1v1 AI** | 保留完整旧版冲 B 压制与四流派自由切换（猛攻/控场/诡道/防反） |
 | **`CP`** | **1994 游戏原版电脑** | 调用原版 ROM 内置电脑（`最高难度 / 困难 / 普通 / 简单`） |
 
 ### 已验证双盲战绩（原版 Genesis Plus GX 引擎全量盲测）
+- **1v1 抗人类套路 & 抗远程特训（`V2.7`）**：
+  - 6 大人类针对性压测原型（换线跳投 / 骗招对空 / 骗超杀 / 角落牵制 / 弹幕封锁 / 三段距离陷阱）：**`6/6 全部 100.0% 胜率`**；
+  - 4 档全覆盖抗远程弹幕 & 桑原三段凌空刃特训（双线/单线）：**`V2.7S` 4/4 全 100.0%**、`V2.7A` `95.5%–100.0%`、`V2.7B` `90.9%–100.0%`；
+  - `V2.7S` 对阵 1994 原版 Super CPU **`100.0%`**（均血差 `+187.8`），对阵未禁止冲 B 的旧版 `V6.4` **`61.8%`**（纯净规则反向胜出！），对阵纯净 `V6.4` **`93.2%`**。
 - **1v3 最高难度电脑（`V5.0` / `V1.5`）**：未见阵容 **`145/165（87.9%）`** ｜ 未见随机种子 **`136/165（82.4%）`**（藏马 `30/30`、阵 `30/30` 双盲全胜）。
 - **1v2 最高难度电脑（`V5.0` / `V1.5`）**：未见阵容 **`55/55（100.0%）`** ｜ 未见随机种子 **`95/99（96.0%）`**。
-- **1v1 最高难度 Super CPU 胜拔**：**`V3.3`** `33/33` 全通（`363/363` 回合 `100.0%`）；**`V6.4` / `V1.6`** `11/11` 全角色全通（`121/121` 回合 `100.0%`，对阵 V3.3 KO 率 `97.5%`）。
 
 ---
 
 ## 防作弊自证与技术边界
 
-全部模拟器交互与回放桥代码（[`lua/play_vs_ai.lua`](lua/play_vs_ai.lua)、[`lua/bootstrap_states.lua`](lua/bootstrap_states.lua)）以及高清客户端源码（[`hd_client/`](hd_client/)）**100% 开源可审计**：
+全部模拟器交互与回放桥代码（[`lua/play_vs_ai.lua`](lua/play_vs_ai.lua)、[`lua/bootstrap_states.lua`](lua/bootstrap_states.lua)）以及高清客户端源码（[`hd_client/`](hd_client/)）**100% 源码公开可独立审计**：
 1. **战斗中零修改游戏数据**：绝不修改双方血量、灵力、坐标、眩晕值、受击框、无敌帧或攻击判定。
-2. **100% 纯合法 6 键手柄输入**：AI 仅通过标准世嘉 6 键手柄接口输出操作。
+2. **100% 纯合法 6 键手柄输入**：AI 仅通过标准世嘉 6 键手柄接口输出操作（含原生黄星摇醒输入）。
 3. **固定决策节拍（`4f`–`16f`）**：巅峰 4 帧（`~66.7ms`）决策一次，绝非 1 帧读招反制脚本。
-4. **坦诚披露技术边界**：读取公开 68000 RAM 战局状态（RAM 状态强化学习）；仅开局瞬间写入选人/场次/4P 编排字节以 1 秒直达战斗；纯 CPU ONNX 推理单步仅 **`~0.22–0.81 ms`**。
+4. **坦诚披露技术边界**：读取公开 68000 RAM 战局状态（RAM 状态强化学习）；仅开局瞬间写入选人/场次/4P 编排字节以 1 秒直达战斗；纯 CPU ONNX 推理单步仅 **`~0.24–0.81 ms`**。
 
 ---
 
 ## 🏆 全网人类高手踢馆名人堂（Hall of Fame）
 
-> 原版最高难度电脑终究是 1994 年的逻辑，**欢迎全网魔强老炮、游聚与 Fightcade 大神前来挑战 `V2.4S 宗师` 或 `V1.6`！**
+> 原版最高难度电脑终究是 1994 年的逻辑，**欢迎全网魔强老炮、游聚与 Fightcade 大神前来挑战 `V2.7S 宗师` 或 `V1.6`！**
 
 | 挑战者 ID | 主力角色 | 挑战档位（版本徽章） | FT10 比分（人 : AI） | 实战录像链接 |
 | :--- | :---: | :---: | :---: | :--- |
-| *虚位以待，欢迎成为第一位刻名者！* | — | `V2.4S 宗师` / `V1.6` | — | [提交你的挑战录像 Issue →](https://github.com/hellojiaru/yyh-ai/issues/new) |
+| *虚位以待，欢迎成为第一位刻名者！* | — | `V2.7S 宗师` / `V1.6` | — | [提交你的挑战录像 Issue →](https://github.com/hellojiaru/yyh-ai/issues/new) |
 
-**FT10 规则**：1v1 对战 `V2.4S` 或 `V1.6`，使用 🟢 **绿灯认证 ROM**（日版 `71CEAC6F` / 巴西官方 `FE3FB8EE` / 简中 `3AFFA6CC`），60fps 原速（高清 HD-2D 与 BizHawk 均可），保留顶部 AI 版本徽章（可用 `F10` 隐底条），禁大赛公认卡死性恶性 Bug；上传完整录像并在 Issue 提交 `[Hall of Fame]`（强烈推荐附上 `.yyhrep.gz` 回放）！
+**FT10 规则**：1v1 对战 `V2.7S` 或 `V1.6`，使用 🟢 **绿灯认证 ROM**（日版 `71CEAC6F` / 巴西官方 `FE3FB8EE` / 简中 `3AFFA6CC`），60fps 原速（高清 HD-2D 与 BizHawk 均可），保留顶部 AI 版本徽章，禁大赛公认卡死性恶性 Bug；上传完整录像并在 Issue 提交 `[Hall of Fame]`（强烈推荐附上 `.yyhrep.gz` 回放）！
 
 ---
 
@@ -228,16 +232,13 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ---
 
-## 开源边界与许可声明
+## 源码开放边界与非商业许可声明
 
 | 模块 | 许可协议 | 说明 |
 | :--- | :---: | :--- |
-| 启动器、多人席位引擎、Mods 订阅解析、Lua 防作弊回放桥、引导器与文档 | **MIT License** | 本仓库全量开源 |
-| 程序化 HD-2D & 4P OpenGL 3.3 客户端源码（[`hd_client/src/`](hd_client/src/)） | **MIT License** | 纯 C11 源码公开，支持本地 MSVC 复现编译 |
-| YYH Character Studio 角色工坊与内存软补丁编译器（[`character_studio/`](character_studio/)） | **MIT License** | 100% 原创 Web IDE、Agent API 与参数化 68000 引擎 |
-| Genesis Plus GX 核心 DLL 与只读 VDP 钩子（[`hd_client/core_hook/`](hd_client/core_hook/)） | **Genesis Plus GX Non-Commercial** | 未改上游核心（`51348f6`）+ 48 行只读导出钩子；详见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) |
-| 独立推理核心 (`core/yyh_infer.py`) 与 Actor-only ONNX 权重 | **免费社区非商业许可** | 随 Release 分发，免费游玩/直播/研究/办赛 |
-| 随包附带的 BizHawk 2.11.1、SDL2、stb、Python 3.12、NumPy、Pillow、ONNX Runtime | **MIT / zlib / BSD / PSF / HPND** | 完整版权与许可声明见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) |
+| 启动器、多人席位引擎、Mods 订阅解析、程序化 HD-2D 客户端源码（[`hd_client/src/`](hd_client/src/)）、Lua 防作弊回放桥、YYH Character Studio 角色工坊（[`character_studio/`](character_studio/)）、独立推理核（`core/yyh_infer.py`）与 Actor-only ONNX 权重 | **YYH-AI 非商业源码开放许可 v1.0**（[`LICENSE`](LICENSE)） | **全项目源码透明可审计、个人与非营利社区永久免费游玩/直播/创作/办赛**（原创 `.yyhchar` / `.yyhpack` / `.yyhrep.gz` 归作者所有）；**自 `v2.1.0`（commit `76e73f0` 之后）起严禁任何商用、第三方平台/大厅/盒子集成与换皮二次分发**（`v1.0.0`–`v2.0.0` 历史代码快照保留发布时许可，AI 权重自始非商用） |
+| Genesis Plus GX 核心 DLL 与只读 VDP 钩子（[`hd_client/core_hook/`](hd_client/core_hook/)） | **Genesis Plus GX Non-Commercial** | 未改上游核心（`51348f6`）+ 只读导出钩子，附对应上游完整源码归档；详见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) |
+| 随包附带的 BizHawk 2.11.1、SDL2、stb、Python 3.12、NumPy、Pillow、ONNX Runtime | **MIT / zlib / BSD / PSF / HPND** | 完整第三方版权与许可声明见 [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) |
 | 强化学习训练框架与奖励工程代码 | **闭源 / 内部研究** | 私有训练代码 |
 | 商业游戏 ROM / 存档 / 第三方 IP 衍生素材包 | **绝不包含** | 版权归 Treasure / SEGA / 富坚义博 / 集英社等权利方所有；详见 [IP 合规与架构白皮书](docs/IP_COMPLIANCE_AND_ARCHITECTURE_GUIDE.md) |
 

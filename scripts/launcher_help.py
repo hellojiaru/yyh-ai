@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """
 Built-in User Guide (Help Center) & Advanced Compatibility Settings Dialog
 for Yu Yu Hakusho: Makyou Toitsusen Live AI Launcher.
@@ -74,16 +78,16 @@ def _build_help_sections(version: str, build_date: str) -> list[dict[str, Any]]:
                 ("bullet", "1v3 围攻：1P（孤胆 Boss）独自迎战 2P+3P+4P 三人围攻！可以人类 1 挑 3，也可以 3 位好友联手挑战 V1.5 团战 Boss AI！"),
                 ("bullet", "4人混战（FFA）：4 个席位各自为战（四支独立阵营），混战大逃杀直到最后一人存活！"),
                 ("h2", "各版本 AI 区别与推荐选择"),
-                ("bullet", "🤖 V2.4S 宗师：最强纯净版 1v1 AI！严格遵守社区纯净竞赛规范（禁用冲B、禁用瞬发22、禁用换线守投），极速反应 + 精准命中确认超杀，流派默认随机。"),
-                ("bullet", "🤖 V2.4A 高手（强烈推荐新手/进阶试打）：同为 V2.4 纯净规范，采用拟人化立回节奏，连招与防反依然犀利，但给你留出合理的博弈空间。"),
-                ("bullet", "🤖 V2.4B 进阶：常规人类反应窗口，保留完整投后空连与换线思路，适合日常磨练手感。"),
-                ("bullet", "🤖 V2.4C 休闲：更宽松的反应节奏，会主动聚气发波推进不站桩，最适合刚上手的新玩家。"),
+                ("bullet", "🤖 V2.7S 宗师：最强纯净版 1v1 AI（抗远程飞道 + 三段凌空刃攻防特训 + 原生黄星摇醒）！双线61.8% (+38.7 HP) 创新高击穿全开放 V6.4，正面 61.8% 击败 V2.6，桑原/藏马大幅补强。"),
+                ("bullet", "🤖 V2.7A 高手（强烈推荐新手/进阶试打）：同为 V2.7 纯净规范，8帧拟人立回 + 同步强化抗远程与抗三段凌空刃，连招与防反犀利且留有博弈空间。"),
+                ("bullet", "🤖 V2.7B 进阶：12帧常规人类反应窗口，保留原生摇醒、前冲穿刀与完整空连，适合日常磨练手感。"),
+                ("bullet", "🤖 V2.7C 休闲：16帧宽松反应节奏，远距主动运营且大幅强化单线抗远程能力，最适合刚上手的新玩家。"),
                 ("bullet", "🤖 V1.5 1v3专精：专为 1v3 / 2v2 / 4人混战等多目标乱斗场景深度训练的团战专家，多目标走位与防夹击能力极强。"),
                 ("bullet", "🤖 V1.6 未禁止冲B：保留完整冲B压制与高频抢招打法的激进流派 AI，压迫感极强，适合老玩家体验高强度极限对抗。"),
                 ("bullet", "💻 原版 PC（最高难度 / 困难 / 普通 / 简单）：调用 1994 年游戏本体自带的经典内置电脑 AI（血条上方不显示 AI 徽章，标为 CP）。"),
                 ("h2", "单线模式与战斗画面识别"),
-                ("bullet", "单线模式 (1v1 V2.4)：在 1v1 中选用 V2.4 系列 AI 时会出现此勾选项；勾选后 AI 禁用换线，专注纯单线立回切磋。"),
-                ("bullet", "画面版本徽章：凡由本启动器神经网络 AI 操控的角色，血条上方都会显示醒目的版本徽章（如 [V2.4S]、[V1.5]、[V1.6]），方便一眼区分真人、AI 与原版 PC！"),
+                ("bullet", "单线模式 (1v1 V2.7)：在 1v1 中选用 V2.7 系列 AI 时会出现此勾选项；勾选后 AI 禁用换线，专注纯单线立回切磋。"),
+                ("bullet", "画面版本徽章：凡由本启动器神经网络 AI 操控的角色，血条上方都会显示醒目的版本徽章（如 [V2.7S]、[V1.5]、[V1.6]），方便一眼区分真人、AI 与原版 PC！"),
             ],
             "en_blocks": [
                 ("h2", "Four Flexible Match Modes"),
@@ -92,14 +96,14 @@ def _build_help_sections(version: str, build_date: str) -> list[dict[str, Any]]:
                 ("bullet", "1v3 Boss: 1P solo boss vs 2P+3P+4P team — challenge 3 foes alone or team up with 2 friends against a Boss AI."),
                 ("bullet", "4P Free-For-All (FFA): 4 independent teams — last fighter standing wins!"),
                 ("h2", "AI Engines & Difficulty Guide"),
-                ("bullet", "🤖 V2.4S Master: Peak community-clean 1v1 AI (no Dash-B spam, no instant-22 exploit, no lane-trap throws), crisp hit-confirm supers, randomized style."),
-                ("bullet", "🤖 V2.4A Pro (Recommended): Clean ruleset with human-like neutral cadence — challenging yet fair."),
-                ("bullet", "🤖 V2.4B Veteran: Standard human reaction window with full combos & neutral awareness."),
-                ("bullet", "🤖 V2.4C Casual: Relaxed reaction timing while staying active — ideal for newcomers."),
+                ("bullet", "🤖 V2.7S Master: Peak community-clean 1v1 AI (Anti-Zoner & 3-Range Dimension Sword mastery + native dizzy mash; record 61.8% / +38.7 HP vs unrestricted V6.4, 61.8% vs V2.6)."),
+                ("bullet", "🤖 V2.7A Pro (Recommended): Clean ruleset with 8f human-like cadence + anti-zoner/dimension-sword distillation — challenging yet fair."),
+                ("bullet", "🤖 V2.7B Veteran: Standard 12f human reaction window with full combos, native dizzy mash & anti-trap awareness."),
+                ("bullet", "🤖 V2.7C Casual: Relaxed 16f reaction pace while staying active — ideal for newcomers."),
                 ("bullet", "🤖 V1.5 (1v3 Spec): Purpose-trained multi-target crowd & 1v3 / 2v2 / FFA specialist."),
                 ("bullet", "🤖 V1.6 (No Dash-B Ban): Aggressive legacy ruleset allowing full Dash-B pressure."),
                 ("bullet", "💻 ROM CPU (SUPER / HARD / NORMAL / EASY): Authentic 1994 built-in game CPU."),
-                ("tip", "Tip: Every neural AI fighter displays its version badge (e.g. [V2.4S], [V1.5], [V1.6]) right above its HUD health bar."),
+                ("tip", "Tip: Every neural AI fighter displays its version badge (e.g. [V2.7S], [V1.5], [V1.6]) right above its HUD health bar."),
             ],
         },
         {
@@ -506,11 +510,12 @@ def open_advanced_settings_dialog(
     lang: str,
     version: str,
     compat_manual_var: tk.BooleanVar,
+    debug_hitboxes_var: tk.BooleanVar | None = None,
     theme: dict[str, Any],
     on_changed: Callable[[], None] | None = None,
     apply_icon: Callable[[tk.Toplevel], None] | None = None,
 ) -> tk.Toplevel:
-    """Focused Advanced / Compatibility dialog holding hidden power-user switches (e.g. Manual Entry)."""
+    """Focused Advanced / Compatibility & Debug dialog holding power-user switches (Manual Entry, Hitbox Debug)."""
     is_en = (lang == "en")
     BG = theme["BG"]
     HDR_BG = theme["HDR_BG"]
@@ -521,6 +526,7 @@ def open_advanced_settings_dialog(
     MUTED = theme["MUTED"]
     ACCENT = theme["ACCENT"]
     ACCENT_HI = theme["ACCENT_HI"]
+    GREEN = theme.get("GREEN", "#4ade80")
     GOLD = theme["GOLD"]
     FONT_H2 = theme["FONT_H2"]
     FONT_BODY = theme["FONT_BODY"]
@@ -529,8 +535,8 @@ def open_advanced_settings_dialog(
 
     dlg = tk.Toplevel(parent)
     dlg.title(
-        f"Advanced & Compatibility Options — v{version}"
-        if is_en else f"高级兼容选项 — 启动器 v{version}"
+        f"Advanced & Debug Options — v{version}"
+        if is_en else f"高级与调试选项 — 启动器 v{version}"
     )
     if apply_icon is not None:
         dlg.after(10, lambda d=dlg: apply_icon(d))
@@ -546,7 +552,7 @@ def open_advanced_settings_dialog(
     hdr.pack(fill="x")
     tk.Label(
         hdr,
-        text=("⚙ Advanced & Compatibility Options" if is_en else "⚙ 高级兼容选项（进阶 / 改版 ROM 专用）"),
+        text=("⚙ Advanced & Debug Options" if is_en else "⚙ 高级与调试选项（判定框调试 / 兼容模式）"),
         font=FONT_H2,
         bg=HDR_BG,
         fg=GOLD,
@@ -555,8 +561,53 @@ def open_advanced_settings_dialog(
     card = tk.Frame(dlg, bg=CARD, padx=sx(16), pady=sx(14), highlightbackground=BORDER, highlightthickness=1)
     card.pack(fill="both", expand=True, padx=sx(14), pady=sx(12))
 
+    local_debug_hb = tk.BooleanVar(value=(bool(debug_hitboxes_var.get()) if debug_hitboxes_var is not None else False))
     local_manual = tk.BooleanVar(value=bool(compat_manual_var.get()))
 
+    # --- Section 1: Real-Time 68000 Hardware Hitbox Debug Mode ---
+    if debug_hitboxes_var is not None:
+        chk_hb = tk.Checkbutton(
+            card,
+            text=(
+                "🔍 Enable Hitbox Debug Mode (show real-time 68000 Attack / Guard / Hurt / Push boxes in battles & replays)"
+                if is_en else "🔍 启用「判定框调试模式」（正常对战与回放中实时显示全部角色与气弹的硬件判定框）"
+            ),
+            variable=local_debug_hb,
+            font=FONT_BOLD,
+            bg=CARD,
+            fg=GREEN,
+            selectcolor=CARD2,
+            activebackground=CARD,
+            activeforeground=GREEN,
+            cursor="hand2",
+        )
+        chk_hb.pack(anchor="w")
+
+        hb_desc_txt = (
+            "• Displays live 68000 hardware collision boxes for all fighters (1v1 / 2v2 / 4P, front & back lanes) and active projectiles across HD-2D, CRT, MD Raw, and classic BizHawk modes.\n"
+            "• Color Legend: Red = Attack Box · Orange = Projectile Attack · Yellow = Guard Sensor · Blue = Hurtbox · Green = Pushbox.\n"
+            "• Live Toggle In-Game: Press [F10] anytime inside the HD-2D client (or [H] in classic BizHawk) to toggle hitboxes on/off without restarting."
+            if is_en else
+            "• 开启后，正常进入 1v1 / 2v2 / 4P 对战或观看回放时，都会实时画出场上所有角色（含前/后线与 Mod 角色）及飞行道具的 68000 原生判定框；高清、CRT、原版像素与经典模拟器均支持。\n"
+            "• 颜色图例：红 = 攻击框 (Attack) · 橙红 = 气弹攻击框 · 黄 = 防御感应框 (Guard) · 蓝 = 受击框 (Hurtbox) · 绿 = 推挤框 (Pushbox)。\n"
+            "• 局内热键：对战或回放中随时按 [F10]（HD 客户端）或 [H]（经典 BizHawk）可即时开关，无需退出重开。"
+        )
+        tk.Label(
+            card,
+            text=hb_desc_txt,
+            font=FONT_SMALL,
+            bg=CARD2,
+            fg=MUTED,
+            justify="left",
+            anchor="w",
+            padx=sx(12),
+            pady=sx(9),
+            wraplength=sx(600),
+        ).pack(fill="x", pady=(sx(6), sx(12)))
+
+        tk.Frame(card, bg=BORDER, height=1).pack(fill="x", pady=(0, sx(12)))
+
+    # --- Section 2: Manual Entry Compatibility Mode ---
     chk = tk.Checkbutton(
         card,
         text=(
@@ -592,20 +643,23 @@ def open_advanced_settings_dialog(
         justify="left",
         anchor="w",
         padx=sx(12),
-        pady=sx(10),
-        wraplength=sx(560),
-    ).pack(fill="x", pady=(sx(10), sx(4)))
+        pady=sx(9),
+        wraplength=sx(600),
+    ).pack(fill="x", pady=(sx(6), sx(4)))
 
     foot = tk.Frame(dlg, bg=HDR_BG, padx=sx(16), pady=sx(10))
     foot.pack(fill="x", side="bottom")
 
     def _apply_and_close() -> None:
+        if debug_hitboxes_var is not None:
+            debug_hitboxes_var.set(bool(local_debug_hb.get()))
         compat_manual_var.set(bool(local_manual.get()))
         if on_changed is not None:
             on_changed()
         dlg.destroy()
 
     def _reset_default() -> None:
+        local_debug_hb.set(False)
         local_manual.set(False)
 
     tk.Button(

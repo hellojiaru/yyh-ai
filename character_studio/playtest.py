@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """100% Compliant Runtime Mod Playtest Launchers for YYH Character Studio.
 
 ZERO Modified ROMs Written to Disk!
@@ -19,11 +23,15 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .m68k_parametric import SKILL_ORDER, normalize_skills_commands
 from .mod_patcher import (
+    ROM_FIGHTER_SLOTS,
+    build_multi_mod_runtime_patch,
     build_runtime_mod_patch_from_project,
+    install_project_as_char_mod,
     verify_official_rom,
 )
-from .project_io import REPO_DIR, export_yyhchar_bytes
+from .project_io import REPO_DIR, export_yyhchar_bytes, load_project_json
 
 EMU_EXE = REPO_DIR / "emulator" / "EmuHawk.exe"
 BASE_CFG = REPO_DIR / "emulator" / "yyh_play_config.ini"
@@ -68,18 +76,52 @@ def _build_training_config(stage_dir: Path, sound_on: bool = True) -> Path:
     return cfg_out
 
 
+def _build_lua_skill_cmds_table(skills: dict[str, Any] | None) -> str:
+    """Serialize the project's normalized 7-skill custom commands into a compact Lua table."""
+    cfg = normalize_skills_commands(skills)
+    short_names = {
+        "rush_combo": "Rush Combo",
+        "ground_projectile": "Projectile",
+        "air_barrage": "Air Barrage",
+        "sky_strike": "Sky Strike",
+        "blink_clones": "Blink Clones",
+        "fusion_heal": "Fusion Heal",
+        "super_storm": "Ultimate Super",
+    }
+    rows = []
+    for idx, key in enumerate(SKILL_ORDER, start=1):
+        sk = cfg[key]
+        lbl = short_names.get(key, key)
+        mot = str(sk["cmd_motion"]).replace('"', "")
+        btn = str(sk["cmd_button"]).replace('"', "")
+        disp = str(sk["input"]).replace('"', "'").replace("\\", "")
+        en = "true" if sk.get("enabled", True) else "false"
+        is_air = "true" if key == "air_barrage" else "false"
+        is_sup = "true" if sk.get("require_low_hp", key == "super_storm") else "false"
+        rows.append(
+            f'  [{idx}] = {{ key="{key}", label="{lbl}", mot="{mot}", btn="{btn}", disp="{disp}", en={en}, air={is_air}, sup={is_sup} }},'
+        )
+    return "{\n" + "\n".join(rows) + "\n}"
+
+
 def _write_studio_training_lua(
     stage_dir: Path,
     state_path: Path,
     patch_path: Path,
     char_title: str,
     smoke_frames: int = 0,
+    skills: dict[str, Any] | None = None,
+    p1_rom_idx: int = 4,
+    smoke_skill_idx: int = 2,
+    p2_rom_idx: int | None = None,
+    p2_label: str = "",
 ) -> Path:
     lua_path = stage_dir / "studio_training.lua"
     state_lua = str(state_path).replace("\\", "/")
     patch_lua = str(patch_path).replace("\\", "/")
     smoke_log = str(stage_dir / "smoke_result.json").replace("\\", "/")
     safe_title = char_title.replace('"', "'").replace("\\", "")
+    skill_cmds_lua = _build_lua_skill_cmds_table(skills)
 
     lua = r"""-- YYH Character Studio Live Training Sandbox + In-RAM Mod Soft-Patch + Real-Time Hitbox Overlay
 local STATE_PATH = "__STATE_PATH__"
@@ -135,13 +177,24 @@ local EMPTY = { Up=false, Down=false, Left=false, Right=false, A=false, B=false,
 
 local OPPONENTS = {
   {2, "Kurama"},
-  {3, "Hiei"},
-  {8, "Sensui"},
-  {1, "Kuwabara"},
-  {5, "Genkai"},
-  {9, "Toguro"},
+  {5, "Hiei"},
+  {6, "Sensui"},
+  {3, "Kuwabara"},
+  {1, "Genkai"},
+  {11, "Toguro"},
+  {4, "Yusuke"},
 }
+local P1_ROM_IDX = __P1_ROM_IDX__
+local P2_FORCED_ROM_IDX = __P2_FORCED_ROM_IDX__
+local P2_FORCED_LABEL = "__P2_FORCED_LABEL__"
+local SMOKE_SKILL_IDX = __SMOKE_SKILL_IDX__
 local opp_idx = 1
+if P2_FORCED_ROM_IDX > 0 then
+  table.insert(OPPONENTS, 1, {P2_FORCED_ROM_IDX, P2_FORCED_LABEL ~= "" and P2_FORCED_LABEL or "P2 Mod"})
+  opp_idx = 1
+elseif OPPONENTS[opp_idx][1] == P1_ROM_IDX then
+  opp_idx = 2
+end
 local DUMMY_MODES = {"STAND", "GUARD", "JUMP"}
 local dummy_mode_idx = 1
 local show_hitboxes = true
@@ -167,11 +220,15 @@ local function load_match(p2_slot, stage_id)
   emu.limitframerate(false)
   savestate.load(STATE_PATH)
   apply_yyhpatch_in_ram(MOD_PATCH_PATH)
-  local p1_slot = 4
+  local p1_slot = P1_ROM_IDX
+  local p2_pal = (p2_slot == p1_slot) and 1 or 0
   memory.write_u8(0xFFA100, p1_slot); memory.write_u8(0xFFA103, p2_slot)
-  memory.write_u8(0xFFA10C, 1);       memory.write_u8(0xFFA10F, p1_slot)
+  memory.write_u8(0xFFA108, 0);       memory.write_u8(0xFFA10B, p2_pal)
+  memory.write_u8(0xFFA10C, 1);       memory.write_u8(0xFFA10F, 2)
   memory.write_u8(0xFFA110, p1_slot); memory.write_u8(0xFFA111, p2_slot)
+  memory.write_u8(0xFFA114, 0);       memory.write_u8(0xFFA115, p2_pal)
   memory.write_u8(0xFFA140, p1_slot); memory.write_u8(0xFFA141, p2_slot)
+  memory.write_u8(0xFFA160, 0);       memory.write_u8(0xFFA161, p2_pal)
   memory.write_u8(0xFFA061, stage_id or 6)
 
   for _ = 1, 320 do
@@ -209,43 +266,104 @@ local function start_macro(name, seq)
   banner_timer = 90
 end
 
-local function trigger_macro(idx, fl)
+local SKILL_CMDS = __SKILL_CMDS__
+
+local function build_cmd_macro(mot, btn, fl, is_air)
   local fk = dir_key(fl, true)
-  if idx == 1 then
-    local s = {}; for i=1,16 do s[i] = (i%2==1) and {A=true} or {} end
-    start_macro("[1] Rush Combo (Mash A)", s)
-  elseif idx == 2 then
-    start_macro("[2] Projectile (236+B)", {{Down=true},{Down=true},{Down=true,[fk]=true},{Down=true,[fk]=true},{[fk]=true,B=true},{[fk]=true,B=true}})
-  elseif idx == 3 then
-    start_macro("[3] Air Barrage (Air 236+B)", {{Up=true,[fk]=true},{Up=true},{Up=true},{},{},{},{},{},{Down=true},{Down=true},{Down=true,[fk]=true},{[fk]=true,B=true},{[fk]=true,B=true}})
-  elseif idx == 4 then
-    start_macro("[4] Sky Strike (22+B)", {{Down=true},{Down=true},{},{},{Down=true,B=true},{Down=true,B=true}})
-  elseif idx == 5 then
-    start_macro("[5] Blink Clones (236+A)", {{Down=true},{Down=true},{Down=true,[fk]=true},{Down=true,[fk]=true},{[fk]=true,A=true},{[fk]=true,A=true}})
-  elseif idx == 6 then
-    start_macro("[6] Fusion Heal (22+A)", {{Down=true},{Down=true},{},{},{Down=true,A=true},{Down=true,A=true}})
-  elseif idx == 7 then
-    memory.write_u16_be(0xFF8478, 80); memory.write_u16_be(0xFF847A, 80); memory.write_u16_be(0xFF84B8, 223)
-    start_macro("[7] Ultimate Super (626+A)", {{[fk]=true},{[fk]=true},{Down=true},{Down=true},{[fk]=true,A=true},{[fk]=true,A=true}})
+  local bk = dir_key(fl, false)
+  local atk = (btn == "A") and "A" or ((btn == "C") and "C" or "B")
+  local seq = {}
+  local function push(t) seq[#seq + 1] = t end
+
+  if is_air then
+    push({Up=true, [fk]=true}); push({Up=true}); push({Up=true})
+    for _ = 1, 5 do push({}) end
   end
+
+  if mot == "mash" then
+    local mbtn = (btn == "B") and "B" or "A"
+    for i = 1, 16 do push((i % 2 == 1) and {[mbtn]=true} or {}) end
+    return seq
+  elseif mot == "ab" then
+    push({}); push({A=true, B=true}); push({A=true, B=true}); push({A=true, B=true})
+    return seq
+  elseif mot == "charge_28" then
+    for _ = 1, 34 do push({Down=true}) end
+    push({Up=true, [atk]=true}); push({Up=true, [atk]=true})
+    return seq
+  end
+
+  local d = {
+    ["236"]    = {{Down=true}, {Down=true,[fk]=true}, {[fk]=true}},
+    ["632"]    = {{[fk]=true}, {Down=true,[fk]=true}, {Down=true}},
+    ["214"]    = {{Down=true}, {Down=true,[bk]=true}, {[bk]=true}},
+    ["22"]     = {{Down=true}, {}, {Down=true}},
+    ["28"]     = {{Down=true}, {Up=true}},
+    ["88"]     = {{Up=true}, {}, {Up=true}},
+    ["33"]     = {{Down=true,[fk]=true}, {}, {Down=true,[fk]=true}},
+    ["46"]     = {{[bk]=true}, {[fk]=true}},
+    ["64"]     = {{[fk]=true}, {[bk]=true}},
+    ["626"]    = {{[fk]=true}, {Down=true}, {[fk]=true}},
+    ["262"]    = {{Down=true}, {[fk]=true}, {Down=true}},
+    ["226"]    = {{Down=true}, {}, {Down=true}, {[fk]=true}},
+    ["622"]    = {{[fk]=true}, {Down=true}, {}, {Down=true}},
+    ["268"]    = {{Down=true}, {[fk]=true}, {Up=true}},
+    ["628"]    = {{[fk]=true}, {Down=true}, {Up=true}},
+    ["269"]    = {{Down=true}, {[fk]=true}, {Up=true,[fk]=true}},
+    ["426"]    = {{[bk]=true}, {Down=true}, {[fk]=true}},
+    ["624"]    = {{[fk]=true}, {Down=true}, {[bk]=true}},
+    ["2626"]   = {{Down=true}, {[fk]=true}, {Down=true}, {[fk]=true}},
+    ["6262"]   = {{[fk]=true}, {Down=true}, {[fk]=true}, {Down=true}},
+    ["236236"] = {{Down=true}, {Down=true,[fk]=true}, {[fk]=true}, {Down=true}, {Down=true,[fk]=true}, {[fk]=true}},
+  }
+  local steps = d[mot] or d["236"]
+  for i = 1, #steps do
+    push(steps[i])
+  end
+  local last = steps[#steps]
+  local fin = {}
+  for k, v in pairs(last) do fin[k] = v end
+  fin[atk] = true
+  push(fin)
+  push(fin)
+  return seq
+end
+
+local function trigger_macro(idx, fl)
+  local sc = SKILL_CMDS[idx]
+  if not sc then return end
+  if not sc.en then
+    macro_name = string.format("[%d] %s (DISABLED)", idx, sc.label)
+    banner_timer = 60
+    return
+  end
+  if sc.sup then
+    memory.write_u16_be(0xFF8478, 80); memory.write_u16_be(0xFF847A, 80); memory.write_u16_be(0xFF84B8, 223)
+  end
+  local seq = build_cmd_macro(sc.mot, sc.btn, fl, sc.air)
+  start_macro(string.format("[%d] %s (%s)", idx, sc.label, sc.disp), seq)
 end
 
 -- Live Hardware Hitbox/Hurtbox/Pushbox Renderer directly from M68K ROM Tables!
-local function draw_box(cam_x, fx, fy, fl, b0, b1, b2, b3, col_line, col_fill)
-  local hw = b0 & 0x7F
+local function draw_box(sx, sy, draw_dx, draw_dy, sc, hflip, vflip, b0, b1, b2, b3, col_line, col_fill)
+  local hw = (b0 & 0x7F) * sc
   local cx = b1 - 0x80
-  if fl then cx = -cx end
-  local hh = b2
-  local cy = b3 - 0x90
-  local sx = (fx - cam_x) + cx
-  local sy = (fy - 16) + cy
-  local x0, y0, x1, y1 = sx - hw, sy - hh, sx + hw, sy + hh
-  if x1 >= 0 and x0 < 320 and y1 >= 0 and y0 < 224 then
+  if hflip then cx = -cx end
+  local hh = b2 * sc
+  local cy = b3 - 0x80
+  if vflip then cy = -cy end
+  local bx_c = sx + (draw_dx + cx) * sc
+  local by_c = sy + (draw_dy + cy) * sc
+  local x0 = math.floor(bx_c - hw + 0.5)
+  local y0 = math.floor(by_c - hh + 0.5)
+  local x1 = math.floor(bx_c + hw + 0.5)
+  local y1 = math.floor(by_c + hh + 0.5)
+  if x1 >= 0 and x0 < 320 and y1 >= 16 and y0 < 208 then
     gui.drawBox(x0, y0, x1, y1, col_line, col_fill)
   end
 end
 
-local function draw_fighter_boxes(base, cam_x)
+local function draw_fighter_boxes(base, is_sub)
   if memory.read_u16_be(base + 0x04) ~= 0x0100 then return end
   local htbl = memory.read_u32_be(base + 0x8C)
   local atbl = memory.read_u32_be(base + 0x50)
@@ -256,11 +374,17 @@ local function draw_fighter_boxes(base, cam_x)
   local hb_slot = memory.read_u8(atbl + aoff + aidx * 8 + 1)
   local flg = memory.read_u8(htbl + hb_slot * 4)
   local off = memory.read_u16_be(htbl + hb_slot * 4 + 2)
-  if flg == 0 or off >= 0x2000 then return end
+  if flg == 0 or off >= 0x4000 then return end
 
-  local fx = memory.read_s16_be(base + 0x40)
-  local fy = memory.read_s16_be(base + 0x44)
-  local fl = (memory.read_u8(base + 0x61) & 1) ~= 0
+  local sx = memory.read_s16_be(base + 0x08) - 128
+  local sy = memory.read_s16_be(base + 0x0C) - 128
+  local draw_dx = memory.read_s16_be(base + 0x28)
+  local draw_dy = memory.read_s16_be(base + 0x2A)
+  local sc_raw = memory.read_u16_be(base + 0x3E)
+  local sc = (sc_raw >= 0x80 and sc_raw <= 0x140) and (sc_raw / 256.0) or 1.0
+  local attr_hi = memory.read_u8(base + 0x24)
+  local hflip = (attr_hi & 0x08) ~= 0
+  local vflip = (attr_hi & 0x10) ~= 0
   local p = htbl + off
 
   local function read_list(col_l, col_f)
@@ -268,14 +392,14 @@ local function draw_fighter_boxes(base, cam_x)
       local b0 = memory.read_u8(p); local b1 = memory.read_u8(p+1)
       local b2 = memory.read_u8(p+2); local b3 = memory.read_u8(p+3)
       p = p + 4
-      draw_box(cam_x, fx, fy, fl, b0, b1, b2, b3, col_l, col_f)
+      draw_box(sx, sy, draw_dx, draw_dy, sc, hflip, vflip, b0, b1, b2, b3, col_l, col_f)
       if (b0 & 0x80) ~= 0 then break end
     end
   end
 
   if (flg & 0x40) ~= 0 then
     p = p + 4
-    read_list(0xFFFF3344, 0x55FF2233)
+    read_list(is_sub and 0xFFFF6622 or 0xFFFF3344, is_sub and 0x55FF6622 or 0x55FF2233)
   end
   if (flg & 0x20) ~= 0 then
     read_list(0xAAFFDD33, 0x20FFDD33)
@@ -283,10 +407,10 @@ local function draw_fighter_boxes(base, cam_x)
   if (flg & 0x10) ~= 0 then
     read_list(0xDD33AAFF, 0x302288FF)
   end
-  if (flg & 0x08) ~= 0 then
+  if (flg & 0x08) ~= 0 and (not is_sub) then
     local b0 = memory.read_u8(p); local b1 = memory.read_u8(p+1)
     local b2 = memory.read_u8(p+2); local b3 = memory.read_u8(p+3)
-    draw_box(cam_x, fx, fy, fl, b0, b1, b2, b3, 0xCC33EE88, 0x2022DD77)
+    draw_box(sx, sy, draw_dx, draw_dy, sc, hflip, vflip, b0, b1, b2, b3, 0xCC33EE88, 0x2022DD77)
   end
 end
 
@@ -363,7 +487,12 @@ while true do
     elseif frame_cnt == 35 then
       memory.write_u16_be(0xFF8440, 944); memory.write_u16_be(0xFF9040, 1072)
       memory.write_u8(0xFF8461, 0); memory.write_u8(0xFF9061, 1)
-      trigger_macro(2, false)
+      if SMOKE_SKILL_IDX > 0 then
+        trigger_macro(SMOKE_SKILL_IDX, false)
+      else
+        -- Pure vanilla balance mod: test native 236+B move
+        start_macro("[NATIVE] 236+B", build_cmd_macro("236", "B", false, false))
+      end
     elseif frame_cnt >= SMOKE_FRAMES or smoke_crashed then
       local f = io.open(SMOKE_LOG, "w")
       if f then
@@ -420,9 +549,10 @@ while true do
   end
 
   if show_hitboxes then
-    local cam_x = memory.read_s16_be(0xFFA012) - 320
-    draw_fighter_boxes(0xFF8400, cam_x)
-    draw_fighter_boxes(0xFF9000, cam_x)
+    for _, fb in ipairs({0xFF8400, 0xFF9000}) do
+      draw_fighter_boxes(fb, false)
+      for sub = 1, 3 do draw_fighter_boxes(fb + sub * 0x100, true) end
+    end
   end
 
   gui.text(4, 4, string.format("STUDIO: %s | VS %s [%s] | DMG:%d | [H]Box:%s",
@@ -442,6 +572,11 @@ end
         .replace("__SMOKE_FRAMES__", str(int(smoke_frames)))
         .replace("__SMOKE_LOG__", smoke_log)
         .replace("__CHAR_TITLE__", safe_title)
+        .replace("__SKILL_CMDS__", skill_cmds_lua)
+        .replace("__P1_ROM_IDX__", str(int(p1_rom_idx)))
+        .replace("__P2_FORCED_ROM_IDX__", str(int(p2_rom_idx) if p2_rom_idx else 0))
+        .replace("__P2_FORCED_LABEL__", (p2_label or "").replace('"', "'").replace("\\", ""))
+        .replace("__SMOKE_SKILL_IDX__", str(int(smoke_skill_idx)))
     )
     lua_path.write_text(lua, encoding="utf-8")
     return lua_path
@@ -452,8 +587,10 @@ def launch_playtest(
     mode: str = "training",
     char_title: str = "",
     base_rom_path: str | None = None,
+    opponent_mod_id: str | None = None,
 ) -> dict[str, Any]:
-    """Launch a live playtest strictly via in-RAM Mod soft-patching on top of the verified Official ROM."""
+    """Launch a live playtest strictly via in-RAM Mod soft-patching on top of the verified Official ROM.
+    Optionally mounts a second Character Studio Mod on P2 via `opponent_mod_id`!"""
     rom_info = verify_official_rom(base_rom_path)
     stage_dir = Path(tempfile.gettempdir()) / f"yyh_studio_play_{pid}"
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -468,28 +605,111 @@ def launch_playtest(
         play_script = REPO_DIR / "scripts" / "play_vs_ai.py"
         if not play_script.exists():
             raise FileNotFoundError(f"未找到 AI 对战脚本: {play_script}")
-        staged_mod = stage_dir / f"{pid}.yyhchar"
-        staged_mod.write_bytes(export_yyhchar_bytes(pid))
+        inst = install_project_as_char_mod(pid, activate_in_launcher=True)
+        cmd = [
+            sys.executable,
+            str(play_script),
+            "--nogui",
+            "--hd",
+            "--mode",
+            "1v1",
+            "--preset",
+            "v22_pro",
+            "--p1-char",
+            f"mod:{pid}",
+        ]
+        if opponent_mod_id:
+            install_project_as_char_mod(opponent_mod_id, activate_in_launcher=True)
+            cmd.extend(["--p2-char", f"mod:{opponent_mod_id}"])
         proc = subprocess.Popen(
-            [sys.executable, str(play_script), "--char-mod", str(staged_mod)],
+            cmd,
             cwd=str(REPO_DIR),
             creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
         )
-        return {"ok": True, "mode": "vs_ai", "pid": proc.pid, "mod_path": str(staged_mod), "rom_crc32": rom_info["crc32"]}
+        return {
+            "ok": True,
+            "mode": "vs_ai",
+            "pid": proc.pid,
+            "mod_path": str(inst["path"]),
+            "opponent_mod_id": opponent_mod_id,
+            "rom_crc32": rom_info["crc32"],
+        }
 
     patch_path = stage_dir / f"{pid}.yyhpatch"
-    _, rep = build_runtime_mod_patch_from_project(pid, out_patch_path=patch_path, base_rom_path=rom_info["path"])
+    proj_data = load_project_json(pid)
+    p2_rom_idx: int | None = None
+    p2_label = ""
+    if opponent_mod_id:
+        opp_data = load_project_json(opponent_mod_id)
+        p1_is_van = proj_data.get("project_kind") == "vanilla_mod" and proj_data.get("vanilla_slot") is not None
+        p2_is_van = opp_data.get("project_kind") == "vanilla_mod" and opp_data.get("vanilla_slot") is not None
+        p1_slot = int(proj_data["vanilla_slot"]) if p1_is_van else 3
+        p2_slot = int(opp_data["vanilla_slot"]) if p2_is_van else (1 if p1_slot == 3 else 3)
+        if p2_slot == p1_slot:
+            raise ValueError(f"P1 ({pid}) 与对手 Mod ({opponent_mod_id}) 占用了相同槽位 slot={p1_slot}")
+        pkg1 = stage_dir / f"{pid}.yyhchar"
+        pkg2 = stage_dir / f"{opponent_mod_id}.yyhchar"
+        pkg1.write_bytes(export_yyhchar_bytes(pid))
+        pkg2.write_bytes(export_yyhchar_bytes(opponent_mod_id))
+        _, rep = build_multi_mod_runtime_patch(
+            [(p1_slot, pkg1), (p2_slot, pkg2)],
+            out_patch_path=patch_path,
+            base_rom_path=rom_info["path"],
+        )
+        p2_rom_idx = ROM_FIGHTER_SLOTS[p2_slot]["rom_idx"]
+        p2_label = f"{opp_data.get('profile', {}).get('name', opponent_mod_id)} [Mod]"
+        if mode == "training" and rep.get("expanded_4mb"):
+            # Auto-upgrade to HD-2D Client when dual-mod needs 4MB ROM expansion (BizHawk MD CART is 3MB!)
+            mode = "hd_client"
+    else:
+        _, rep = build_runtime_mod_patch_from_project(pid, out_patch_path=patch_path, base_rom_path=rom_info["path"])
 
     if mode == "hd_client":
         if not HD_DLL.exists():
             raise FileNotFoundError(f"未找到 L3 高清引擎 DLL: {HD_DLL}")
+        p1_slot = int(rep.get("target_slot", 3))
+        p1_rom_idx_hd = ROM_FIGHTER_SLOTS[p1_slot]["rom_idx"]
+        mod_id_args = [f"{p1_rom_idx_hd}={pid}"]
+        if opponent_mod_id and p2_rom_idx is not None:
+            mod_id_args.append(f"{p2_rom_idx}={opponent_mod_id}")
+        # Automatically attach user's enabled HD packs from Launcher settings!
+        hd_packs_arg = ""
+        try:
+            settings_p = REPO_DIR / "user_settings.json"
+            if settings_p.is_file():
+                us = json.loads(settings_p.read_text(encoding="utf-8"))
+                en_ids = us.get("enabled_hd_packs") or []
+                ord_ids = us.get("hd_pack_order") or []
+                hd_root = REPO_DIR / "hd_packs"
+                if hd_root.is_dir() and en_ids:
+                    valid_dirs = []
+                    for pid_hd in en_ids:
+                        d_hd = hd_root / str(pid_hd)
+                        if d_hd.is_dir():
+                            pr = 100
+                            pj = d_hd / "pack.json"
+                            if pj.is_file():
+                                try:
+                                    pr = int(json.loads(pj.read_text(encoding="utf-8")).get("priority", 100))
+                                except Exception:
+                                    pass
+                            valid_dirs.append((str(pid_hd), pr, d_hd.resolve()))
+                    rank = {str(x): i for i, x in enumerate(ord_ids)}
+                    valid_dirs.sort(key=lambda t: (rank.get(t[0], 9999), -t[1], t[0].lower()))
+                    hd_packs_arg = ";".join(str(t[2]) for t in valid_dirs)
+        except Exception:
+            hd_packs_arg = ""
+        extra_args_py = "".join(f", b'--mod-id', {a!r}.encode('utf-8')" for a in mod_id_args)
+        if hd_packs_arg:
+            extra_args_py += f", b'--hd-packs', {hd_packs_arg!r}.encode('utf-8')"
         helper_code = (
-            "import ctypes, sys; "
+            "import ctypes, os, sys; "
+            f"os.add_dll_directory(r'{HD_DLL.parent}') if hasattr(os, 'add_dll_directory') else None; "
             f"lib = ctypes.CDLL(r'{HD_DLL}'); "
             "lib.yyh_hd_run_cli.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]; "
             "lib.yyh_hd_run_cli.restype = ctypes.c_int; "
             f"args = [b'yyh_hd', b'--rom', r'{rom_info['path']}'.encode('utf-8'), "
-            f"b'--mod-patch', r'{patch_path}'.encode('utf-8')]; "
+            f"b'--mod-patch', r'{patch_path}'.encode('utf-8'){extra_args_py}]; "
             "arr = (ctypes.c_char_p * len(args))(*args); "
             "sys.exit(lib.yyh_hd_run_cli(len(args), arr))"
         )
@@ -502,6 +722,7 @@ def launch_playtest(
             "ok": True,
             "mode": "hd_client",
             "pid": proc.pid,
+            "opponent_mod_id": opponent_mod_id,
             "rom_crc32": rom_info["crc32"],
             "patch_bytes": rep["patch_bytes"],
         }
@@ -513,7 +734,14 @@ def launch_playtest(
     stage_state = stage_dir / "build_2p.state"
     shutil.copy2(BUILD_STATE, stage_state)
     cfg = _build_training_config(stage_dir, sound_on=True)
-    lua = _write_studio_training_lua(stage_dir, stage_state, patch_path, char_title or pid, smoke_frames=0)
+    proj_skills = proj_data.get("skills")
+    p1_slot = int(rep.get("target_slot", 3))
+    p1_rom_idx = ROM_FIGHTER_SLOTS[p1_slot]["rom_idx"]
+    lua = _write_studio_training_lua(
+        stage_dir, stage_state, patch_path, char_title or pid,
+        smoke_frames=0, skills=proj_skills, p1_rom_idx=p1_rom_idx,
+        p2_rom_idx=p2_rom_idx, p2_label=p2_label,
+    )
     proc = subprocess.Popen(
         [str(EMU_EXE), f"--config={cfg}", f"--lua={lua}", str(official_ascii_rom)],
         cwd=str(REPO_DIR),
@@ -523,6 +751,7 @@ def launch_playtest(
         "ok": True,
         "mode": "training",
         "pid": proc.pid,
+        "opponent_mod_id": opponent_mod_id,
         "rom_crc32": rom_info["crc32"],
         "patch_bytes": rep["patch_bytes"],
     }
@@ -536,12 +765,29 @@ def run_headless_smoke_test(pid: str, frames: int = 95, base_rom_path: str | Non
         shutil.rmtree(stage_dir, ignore_errors=True)
     stage_dir.mkdir(parents=True, exist_ok=True)
     patch_path = stage_dir / f"{pid}.yyhpatch"
-    build_runtime_mod_patch_from_project(pid, out_patch_path=patch_path, base_rom_path=rom_info["path"])
+    _, rep = build_runtime_mod_patch_from_project(pid, out_patch_path=patch_path, base_rom_path=rom_info["path"])
     official_ascii_rom = _stage_unmodified_official_rom_ascii(rom_info)
     stage_state = stage_dir / "build_2p.state"
     shutil.copy2(BUILD_STATE, stage_state)
     cfg = _build_training_config(stage_dir, sound_on=False)
-    lua = _write_studio_training_lua(stage_dir, stage_state, patch_path, pid, smoke_frames=frames)
+    proj_data = load_project_json(pid)
+    proj_skills = normalize_skills_commands(proj_data.get("skills"))
+    p1_slot = int(rep.get("target_slot", 3))
+    p1_rom_idx = ROM_FIGHTER_SLOTS[p1_slot]["rom_idx"]
+    # Choose smoke skill index: slot 2 if enabled, else first enabled custom skill, else 0 (native 236+B)
+    smoke_sk = 0
+    if proj_data.get("project_kind") != "vanilla_mod" or proj_data.get("vanilla_skill_mode") != "vanilla":
+        if proj_skills.get("ground_projectile", {}).get("enabled", True):
+            smoke_sk = 2
+        else:
+            for idx_s, k_s in enumerate(SKILL_ORDER, start=1):
+                if proj_skills.get(k_s, {}).get("enabled", True):
+                    smoke_sk = idx_s
+                    break
+    lua = _write_studio_training_lua(
+        stage_dir, stage_state, patch_path, pid,
+        smoke_frames=frames, skills=proj_skills, p1_rom_idx=p1_rom_idx, smoke_skill_idx=smoke_sk,
+    )
     subprocess.run(
         [str(EMU_EXE), f"--config={cfg}", f"--lua={lua}", "--chromeless", str(official_ascii_rom)],
         cwd=str(REPO_DIR),

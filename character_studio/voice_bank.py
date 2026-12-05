@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Mega Drive Z80 4-bit Logarithmic DPCM Voice & SFX Bank Engine (100% Standalone & Zero-Dependency).
 
 Hardware Codec (verified directly from Yu Yu Hakusho MD Z80 driver @ 0x0393FE):

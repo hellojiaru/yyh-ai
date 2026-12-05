@@ -1,11 +1,11 @@
 # Third-Party Licenses & Notices
 
-The portable Windows release package (`YYH-AI-v2.0.0-Windows-x64.zip`) bundles trimmed official redistributables and open-source native libraries from the following projects:
+The portable Windows release package (`YYH-AI-v2.1.0-Windows-x64.zip`) bundles trimmed official redistributables and open-source native libraries from the following projects:
 
 ## 1. Genesis Plus GX (Non-Commercial Open-Source License)
 - Upstream project: https://github.com/ekeeke/Genesis-Plus-GX (libretro mirror: https://github.com/libretro/Genesis-Plus-GX, commit `51348f65738b0c75f4b8b4488fbc67645e3769af`)
 - Bundled core DLL: `hd_client/bin/genesis_plus_gx_hd.dll` (built from unmodified upstream Genesis Plus GX linked with the read-only VDP/RAM export hook `hd_client/core_hook/yyh_vdp_export.c`; full hook source and build script `hd_client/build_core.py` are published in this repository).
-- [Corresponding upstream source archive for v2.0.0](https://github.com/hellojiaru/yyh-ai/releases/download/v2.0.0/Genesis-Plus-GX-51348f6-source.zip). The project source archive from the same release contains the VDP hook and build script.
+- [Corresponding upstream source archive for v2.1.0](https://github.com/hellojiaru/yyh-ai/releases/download/v2.1.0/Genesis-Plus-GX-51348f6-source.zip). The project source archive from the same release contains the VDP hook and build script.
 - Copyright & License Notice:
   - Copyright (c) 1998-2003 Charles MacDonald
   - Copyright (c) 2007-2026 Eke-Eke

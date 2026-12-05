@@ -1,4 +1,9 @@
--- Zero-Savestate First-Run Bootstrapper for Yu Yu Hakusho: Makyou Toitsusen (MIT License).
+-- Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+-- Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+-- See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+-- third-party platform/lobby integration, and rebranded redistribution are prohibited.
+--
+-- Zero-Savestate First-Run Bootstrapper for Yu Yu Hakusho: Makyou Toitsusen.
 -- Generates local post-Stage-Select builder savestates (build_2p.state, build_4p_1h.state, build_4p_2h.state)
 -- directly from the user's own ROM in ~3 seconds (zero pre-packaged savestates in release ZIP!).
 

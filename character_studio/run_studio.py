@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Launch YYH Character Studio (幽游白书 · 魔强统一战 角色工坊)."""
 from __future__ import annotations
 
@@ -38,7 +42,7 @@ def main() -> None:
     actual_port = srv.server_address[1]
     url = f"http://{args.host}:{actual_port}/"
     print("===================================================================")
-    print("  幽游白书 · 魔强统一战 — 角色工坊 (YYH Character Studio v1.1)")
+    print("  幽游白书 · 魔强统一战 — 角色工坊 (YYH Character Studio v1.3)")
     print(f"  可视化工作台 : {url}")
     print(f"  Agent API    : {url}api/v1/openapi.json")
     print(f"  Agent 指南   : {url}api/v1/agent-guide")

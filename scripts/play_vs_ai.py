@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Real-time 60fps Human vs AI / 2v2 Co-op / 1v3 Takeover Launcher & AI Server.
 
 Launches BizHawk (Genesis Plus GX, 6-button controller, full Sega MD audio, keyboard + gamepad)
@@ -79,8 +83,9 @@ from multiplayer_config import (
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 from launcher_help import open_advanced_settings_dialog, open_help_guide_dialog
 
-LAUNCHER_VERSION = "2.0.0"
-LAUNCHER_BUILD_DATE = "2026-12-03"
+LAUNCHER_VERSION = "2.1.0"
+LAUNCHER_BUILD_DATE = "2026-12-05"
+ENABLE_ONLINE_UPDATER = False
 
 # Ensure bundled portable Windows runtime finds local Tcl/Tk libraries cleanly on any PC
 _BUNDLED_TCL = ROOT / "runtime" / "tcl"
@@ -136,6 +141,7 @@ PASSIVE_FAR_ACTION_IDS: tuple[int, ...] = ()
 apply_human_rules_mask: Any = None
 sustain_action_for_hold: Any = None
 encode_mode_vec: Any = None
+InRoundAdaptTracker: Any = None
 Z_DASH_FWD_ACTION: int = 37
 FA_THROW_ACTION: int = 13
 HORIZ_MOVE_ACTIONS: frozenset[int] = frozenset()
@@ -155,6 +161,23 @@ DASH_BACK_MOTION: int = 0x0C
 WALK_MOTIONS: frozenset[int] = frozenset((0x03, 0x04))
 THROW_TUMBLE_MOTIONS: frozenset[int] = frozenset((0x26, 0x2F, 0x30))
 TIME_FREEZE_ROUTINE: int = 0x15094
+CHARGE_ACTION_ID: int = 40
+
+
+def _live_dizzy_mash_pad(frame_idx: int, decision_freq: int = 4) -> int:
+    """ROM-verified human-speed dizzy-shake input (0x01A28E: rising edge on $72 cuts 16-bit $84 by -3/frame).
+    Bit layout matches yyh.native.buttons: left=64|a=2 -> 66, right=128|b=1 -> 129.
+    """
+    if decision_freq <= 4:
+        return 66 if (frame_idx & 1) == 0 else 129
+    if decision_freq <= 8:
+        m = frame_idx % 3
+        return 66 if m == 0 else (129 if m == 1 else 0)
+    if decision_freq <= 12:
+        m = frame_idx % 5
+        return 66 if m == 0 else (129 if m == 2 else 0)
+    m = frame_idx % 8
+    return 66 if m == 0 else (129 if m == 4 else 0)
 
 _BACKEND_LOCK = threading.Lock()
 _BACKEND_LOADED = False
@@ -179,7 +202,7 @@ def ensure_ai_backend() -> None:
     global FighterNetV2, TOTAL_HIDDEN, CAT_COUNT, DIZZY_MOTION, FRAME_SCALAR_DIM
     global HIEI_BUFF_PTR_VAL, HIEI_ROLE_ID, HITSTUN_MOTIONS, OBJ_CAT_COUNT, OBS_SCALAR_DIM, STACK_FRAMES
     global encode_frame, GUARD_ACTION_IDS, PASSIVE_FAR_ACTION_IDS
-    global apply_human_rules_mask, sustain_action_for_hold, encode_mode_vec
+    global apply_human_rules_mask, sustain_action_for_hold, encode_mode_vec, InRoundAdaptTracker
     global Z_DASH_FWD_ACTION, FA_THROW_ACTION, HORIZ_MOVE_ACTIONS, FWD_DIR_ACTIONS, DOUBLE_TAP_DASH_WINDOW_FRAMES, CROUCH_B_ACTIONS, DASH_B_BLOCKED_SET
     global DASH_B_LOCKOUT_FRAMES, HUMAN_22_SETTLE_FRAMES, LANE_TRAP_THROW_BLOCKED_SET, LANE_TRAP_THROW_LOCKOUT_FRAMES
     global SKILL_IS_22_GROUND, ROLE_TO_IDX, TIME_FREEZE_ROUTINE
@@ -240,6 +263,7 @@ def ensure_ai_backend() -> None:
                 apply_human_rules_mask = getattr(yi, "apply_human_rules_mask", None)
                 sustain_action_for_hold = getattr(yi, "sustain_action_for_hold", None)
                 encode_mode_vec = getattr(yi, "encode_mode_vec", None)
+                InRoundAdaptTracker = getattr(yi, "InRoundAdaptTracker", None)
                 Z_DASH_FWD_ACTION = int(getattr(yi, "Z_DASH_FWD_ACTION", 37))
                 FA_THROW_ACTION = int(getattr(yi, "FA_THROW_ACTION_IDX", ACTION_NAMES.index("F+A")))
                 HORIZ_MOVE_ACTIONS = getattr(yi, "HORIZ_MOVE_ACTIONS", frozenset({37, 12, 28, 38}))
@@ -298,6 +322,7 @@ def ensure_ai_backend() -> None:
                 encode_own_status as _encode_own_status,
                 select_ordered_foes as _select_ordered_foes,
             )
+            from yyh.v2.adapt import InRoundAdaptTracker as _InRoundAdaptTracker
             from yyh.v2.model import (
                 FighterNetV2 as _FighterNetV2,
                 TOTAL_HIDDEN as _TOTAL_HIDDEN,
@@ -360,6 +385,7 @@ def ensure_ai_backend() -> None:
             apply_human_rules_mask = _apply_human_rules_mask
             sustain_action_for_hold = _sustain_action_for_hold
             encode_mode_vec = _encode_mode_vec
+            InRoundAdaptTracker = _InRoundAdaptTracker
             Z_DASH_FWD_ACTION = _Z_DASH_FWD_ACTION
             FA_THROW_ACTION = ACTION_NAMES.index("F+A")
             HORIZ_MOVE_ACTIONS = _HORIZ_MOVE_ACTIONS
@@ -417,6 +443,7 @@ def _inspect_hd_pack_dir(pack_dir: Path) -> dict[str, Any] | None:
     stages_dir = pack_dir / "stages"
     portraits_dir = pack_dir / "portraits"
     fighters_dir = pack_dir / "fighters"
+    custom_fighters_dir = pack_dir / "custom_fighters"
 
     stages_cnt = 0
     if stages_dir.is_dir():
@@ -438,7 +465,16 @@ def _inspect_hd_pack_dir(pack_dir: Path) -> dict[str, Any] | None:
             if mf.is_file():
                 l4_fighters_cnt += 1
 
-    if stages_cnt == 0 and portraits_cnt == 0 and l4_fighters_cnt == 0:
+    custom_fighter_ids: list[str] = []
+    if custom_fighters_dir.is_dir():
+        for sub in sorted(custom_fighters_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not sub.is_dir():
+                continue
+            if (sub / "l4_meta.bin").is_file() or (sub / "portrait.png").is_file() or any(sub.glob("*_l4_meta.bin")):
+                custom_fighter_ids.append(sub.name)
+    custom_fighters_cnt = len(custom_fighter_ids)
+
+    if stages_cnt == 0 and portraits_cnt == 0 and l4_fighters_cnt == 0 and custom_fighters_cnt == 0:
         return None
 
     total_bytes = 0
@@ -474,6 +510,8 @@ def _inspect_hd_pack_dir(pack_dir: Path) -> dict[str, Any] | None:
         "stages_cnt": stages_cnt,
         "portraits_cnt": portraits_cnt,
         "l4_fighters_cnt": l4_fighters_cnt,
+        "custom_fighters_cnt": custom_fighters_cnt,
+        "custom_fighter_ids": custom_fighter_ids,
         "size_mb": round(total_bytes / (1024.0 * 1024.0), 2),
     }
 
@@ -499,16 +537,24 @@ def resolve_enabled_hd_pack_dirs(
     *,
     settings: dict[str, Any] | None = None,
     packs_root: Path | None = None,
+    order_ids: list[str] | None = None,
 ) -> list[Path]:
-    """Return ordered absolute directories of enabled external HD Mod Packs."""
+    """Return ordered absolute directories of enabled external HD Mod Packs (respecting user priority order)."""
+    cfg = settings if settings is not None else load_user_settings()
     if enabled_ids is None:
-        cfg = settings if settings is not None else load_user_settings()
         raw = cfg.get("enabled_hd_packs")
         enabled_ids = [str(x) for x in raw] if isinstance(raw, list) else []
+    if order_ids is None:
+        raw_ord = cfg.get("hd_pack_order")
+        order_ids = [str(x) for x in raw_ord] if isinstance(raw_ord, list) else []
     enabled_set = {str(x) for x in enabled_ids if str(x).strip()}
     if not enabled_set:
         return []
-    return [p["path"] for p in scan_hd_packs(packs_root) if p["id"] in enabled_set]
+    packs = [p for p in scan_hd_packs(packs_root) if p["id"] in enabled_set]
+    if order_ids:
+        rank = {pid: i for i, pid in enumerate(order_ids)}
+        packs.sort(key=lambda p: (rank.get(p["id"], 9999), -int(p.get("priority", 100)), str(p.get("id", "")).lower()))
+    return [p["path"] for p in packs]
 
 
 def _get_mod_subs_mod() -> Any:
@@ -518,6 +564,20 @@ def _get_mod_subs_mod() -> Any:
         sys.path.insert(0, scripts_dir)
     import mod_subscriptions  # type: ignore[import-not-found]
     return mod_subscriptions
+
+
+def _get_updater_mod() -> Any:
+    """Lazy-load scripts/updater.py cleanly when online updater is enabled and bundled."""
+    if not ENABLE_ONLINE_UPDATER:
+        return None
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    try:
+        import updater  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    return updater
 
 
 def import_hd_pack_zip(zip_path: Path, *, packs_root: Path | None = None, lang: str = "zh") -> dict[str, Any]:
@@ -558,7 +618,7 @@ def import_hd_pack_zip(zip_path: Path, *, packs_root: Path | None = None, lang: 
                 norm_parts.append((m, parts))
 
         # Detect optional single top-level wrapper folder inside ZIP
-        known_roots = {"pack.json", "stages", "portraits", "fighters"}
+        known_roots = {"pack.json", "stages", "portraits", "fighters", "custom_fighters"}
         top_names = {parts[0] for _, parts in norm_parts}
         strip_prefix = ""
         if len(top_names) == 1:
@@ -682,6 +742,9 @@ def scan_char_mods_launcher(mods_root: Path | None = None) -> list[dict[str, Any
                     "title": prof.get("title", ""),
                     "author": prof.get("author", "Community"),
                     "version": prof.get("version", "1.0"),
+                    "project_kind": d.get("project_kind", "original") if isinstance(d, dict) else "original",
+                    "vanilla_slot": d.get("vanilla_slot") if isinstance(d, dict) else None,
+                    "vanilla_skill_mode": d.get("vanilla_skill_mode") if isinstance(d, dict) else None,
                     "n_frames": n_frames,
                     "n_voices": n_voices,
                 })
@@ -792,8 +855,33 @@ def resolve_char_mod_path(mod_spec: str | Path | None) -> Path | None:
     return None
 
 
-def prepare_runtime_char_mod_patch(mod_path: Path, rom_path: Path, rom_crc32: str) -> Path:
+def prepare_runtime_char_mod_patch(
+    mod_path: Path,
+    rom_path: Path,
+    rom_crc32: str,
+    *,
+    target_slot: int = 3,
+    used_vanilla_slots: set[int] | None = None,
+) -> Path:
     """Strictly verify the player's Official ROM and build an ephemeral `.yyhpatch` delta in `%TEMP%`.
+    ZERO modified `.md` ROM file is ever written to disk!
+    """
+    return prepare_runtime_multi_mod_patch(
+        [(target_slot, mod_path)],
+        used_vanilla_slots=used_vanilla_slots or set(),
+        rom_path=rom_path,
+        rom_crc32=rom_crc32,
+    )
+
+
+def prepare_runtime_multi_mod_patch(
+    mod_assignments: list[tuple[int, Path]],
+    used_vanilla_slots: set[int],
+    rom_path: Path,
+    rom_crc32: str,
+) -> Path:
+    """Strictly verify the player's Official ROM and build a unified 1..4 Mod `.yyhpatch` delta in `%TEMP%`.
+    For 1 Mod -> 3MB compatible; for 2..4 simultaneous Mods -> volatile 4MB in-RAM expansion (`yyh_hd.dll`).
     ZERO modified `.md` ROM file is ever written to disk!
     """
     crc_up = (rom_crc32 or "").upper()
@@ -803,19 +891,27 @@ def prepare_runtime_char_mod_patch(mod_path: Path, rom_path: Path, rom_crc32: st
             "角色 Mod 仅允许在玩家自备的已认证官方原版 ROM 上以内存软补丁方式运行。"
         )
     try:
-        from character_studio.mod_patcher import build_runtime_mod_patch_from_yyhchar
+        from character_studio.mod_patcher import build_multi_mod_runtime_patch
     except ImportError as exc:
         raise RuntimeError(
             f"角色 Mod 实时软补丁引擎缺少依赖组件 ({exc})。\n"
             "请确认安装包包含 `character_studio/` 模块与 `Pillow (PIL)` 运行库，"
-            "或先关闭角色 Mod 以标准原版角色开战。\n"
+            "或改选原版角色开战。\n"
             f"(Missing Character Mod runtime compiler dependency: {exc})"
         ) from exc
-    out_patch = Path(tempfile.gettempdir()) / f"yyh_runtime_mod_{mod_path.stem}_{crc_up}.yyhpatch"
-    _, rep = build_runtime_mod_patch_from_yyhchar(mod_path, out_patch_path=out_patch, base_rom_path=rom_path)
+    tag_parts = [f"s{sl}_{Path(mp).stem}" for sl, mp in mod_assignments]
+    tag_hash = hashlib.md5(("|".join(tag_parts)).encode("utf-8")).hexdigest()[:10]
+    out_patch = Path(tempfile.gettempdir()) / f"yyh_runtime_mod_{len(mod_assignments)}x_{tag_hash}_{crc_up}.yyhpatch"
+    _, rep = build_multi_mod_runtime_patch(
+        mod_assignments,
+        used_vanilla_slots=used_vanilla_slots,
+        out_patch_path=out_patch,
+        base_rom_path=rom_path,
+    )
+    mod_desc = ", ".join(f"{m['project_id']}@slot{m['target_slot']}" for m in rep.get("mods", []))
     _console(
-        f"[CharMod] Prepared in-RAM delta '{mod_path.name}' ({rep['patch_bytes']:,} B, "
-        f"CRC32={crc_up}, zero modified ROM on disk)."
+        f"[CharMod] Prepared in-RAM delta [{mod_desc}] ({rep['patch_bytes']:,} B, "
+        f"rom=0x{rep.get('target_rom_size', 0x300000):X}, CRC32={crc_up}, zero modified ROM on disk)."
     )
     return out_patch
 
@@ -1297,8 +1393,10 @@ def tk_event_to_bizhawk(event) -> str | None:
     # Block system hotkeys (Esc, F5/F9/F10/F11/F12)
     if keysym in ("Escape", "F5", "F9", "F10", "F11", "F12") or keycode in (0x1B, 0x74, 0x78, 0x79, 0x7A, 0x7B):
         return None
-    # Distinguish Left/Right modifiers via keysym first
-    if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R"):
+    # Distinguish Left/Right modifiers & Keypad keys (e.g. KP_Enter vs Return) via keysym first
+    if keysym in ("Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R") or (
+        keysym.startswith("KP_") and keysym in TK_KEYSYM_TO_BIZHAWK
+    ):
         return TK_KEYSYM_TO_BIZHAWK[keysym]
     # On Windows, physical VK keycode works even when Chinese IME sends keysym="??" for , . / ;
     if sys.platform == "win32" and keycode in WIN_VK_TO_BIZHAWK:
@@ -1469,9 +1567,12 @@ def load_user_settings() -> dict[str, Any]:
 
 def save_user_settings(data: dict[str, Any]) -> None:
     try:
-        SETTINGS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    except Exception:
-        pass
+        payload = json.dumps(data, ensure_ascii=False, indent=2)
+        tmp_path = SETTINGS_PATH.with_suffix(".json.tmp")
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, SETTINGS_PATH)
+    except Exception as exc:
+        _console(f"[Warn] Failed to save user_settings.json: {exc}")
 
 
 def check_windows_runtime_deps() -> list[str]:
@@ -1547,20 +1648,56 @@ def install_vc_redist_x64(lang: str = "zh") -> tuple[bool, str]:
         return False, str(exc)
 
 
-def _acquire_single_instance_mutex():
-    """Prevent accidental double-click launching two conflicting instances on Windows."""
+def _acquire_single_instance_mutex(
+    wait_old_pid: int = 0,
+    mutex_name: str = "Local\\YYH_AI_LiveLauncher_SingleInstance_v1",
+):
+    """Prevent accidental double-click launching two conflicting instances on Windows.
+
+    When restarting right after an online update (`wait_old_pid > 0`), retries briefly
+    so the exiting old process has time to release the mutex cleanly.
+    """
     if sys.platform != "win32":
         return None
     try:
         import ctypes
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.CreateMutexW(None, False, "Local\\YYH_AI_LiveLauncher_SingleInstance_v1")
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
         ERROR_ALREADY_EXISTS = 183
-        if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-            return False
-        return handle
+        attempts = 50 if wait_old_pid > 0 else 1
+        for idx in range(attempts):
+            ctypes.set_last_error(0)
+            handle = kernel32.CreateMutexW(None, False, mutex_name)
+            last_err = ctypes.get_last_error()
+            if handle and last_err != ERROR_ALREADY_EXISTS:
+                return handle
+            if handle:
+                try:
+                    kernel32.CloseHandle(handle)
+                except Exception:
+                    pass
+            if idx + 1 < attempts:
+                time.sleep(0.1)
+        return False
     except Exception:
         return None
+
+
+def _release_single_instance_mutex(handle: Any) -> None:
+    """Explicitly close the Windows single-instance mutex handle before spawning a restarted instance."""
+    if sys.platform != "win32" or not handle:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        kernel32.CloseHandle(ctypes.c_void_p(int(handle)))
+    except Exception:
+        pass
 
 
 CHAR_INFO: dict[int, tuple[str, str]] = {
@@ -1605,18 +1742,18 @@ VALID_STAGE_IDS = {sid for sid, _ in STAGE_INFO if sid >= 0}
 
 
 STYLE_INFO: tuple[tuple[int, str, str], ...] = (
-    (-1, "随机流派（每局自动切换不同风格）", "RAND"),
-    (0, "猛攻压制（贴身快攻、高节奏压迫）", "RUSH"),
-    (1, "立回控场（高频技能、换线牵制）", "ZONE"),
-    (2, "诡道突袭（高频变招、出其不意）", "TRCK"),
-    (3, "铁壁防反（稳健防守、高伤反击）", "CNTR"),
+    (-1, "随机分身（每局自动切换 4 种涌现生态位）", "RAND"),
+    (0, "全能纳什（V2.7生态位0 · 均衡压制巅峰）", "NASH"),
+    (1, "破Boss反压（V2.7生态位1 · 抗高压反打）", "ANTI"),
+    (2, "破防进攻（V2.7生态位2 · 撕裂防线）", "BRKR"),
+    (3, "乱战奇袭（V2.7生态位3 · 多变节奏）", "WILD"),
 )
 STYLE_INFO_EN: tuple[tuple[int, str, str], ...] = (
-    (-1, "Random Style (Auto-rotate every match)", "RAND"),
-    (0, "Rushdown (Relentless close-range pressure)", "RUSH"),
-    (1, "Zoning (Heavy specials & lane control)", "ZONE"),
-    (2, "Trickster (Unpredictable mix-ups)", "TRCK"),
-    (3, "Counter (Tight guard & heavy punishes)", "CNTR"),
+    (-1, "Random Persona (Auto-rotate 4 emergent niches)", "RAND"),
+    (0, "All-Rounder (V2.7 Niche 0 · Nash peak)", "NASH"),
+    (1, "Anti-Boss (V2.7 Niche 1 · Anti-pressure)", "ANTI"),
+    (2, "Guard-Breaker (V2.7 Niche 2 · Offense)", "BRKR"),
+    (3, "Wildcard (V2.7 Niche 3 · Unpredictable)", "WILD"),
 )
 STYLE_SHORT: dict[int, str] = {sid: short for sid, _, short in STYLE_INFO if sid >= 0}
 
@@ -1648,8 +1785,12 @@ I18N: dict[str, dict[str, str]] = {
         "hdr_sub": "经典 MD 四人格斗  ·  纯 CPU 60fps 原声对战",
         "btn_help": "📖 使用指南",
         "btn_help_card": "📖 完整新手手册 →",
+        "btn_update_check": "🔄 检查更新",
+        "btn_update_new": "⬆ 新版本 v{ver}",
+        "status_updated_ok": "✅ 客户端已成功在线更新至 v{ver}！",
         "btn_advanced": "⚙ 高级",
         "pill_manual_on": "⚠ 手动进局已开启",
+        "pill_hitbox_on": "🔍 判定框调试: 开",
         "btn_pick_rom": "选择 / 更换 ROM",
         "rom_missing": "未加载游戏 ROM — 请点击右侧【选择 / 更换 ROM】导入（支持 .md / .bin / .gen / .smd / .zip，只需导入一次）",
         "rom_loaded": "已加载 ROM：{label}  [{fname}]",
@@ -1672,16 +1813,16 @@ I18N: dict[str, dict[str, str]] = {
         "mode_ai_vs_ai_desc": "AI 自动同时接管 1P 与 2P 展开 60fps 实战内战，随时按 F11 可接管 1P 亲自上阵。",
         "chk_1v3_human": "1v3 开局直接由我操控 1P（按 F11 可随时呼叫 AI 救场）",
         "card2_title": "2. 选择 AI 强度",
-        "preset_v22_master_title": "V2.4 真纯净宗师 · 4f 巅峰",
-        "preset_v22_master_desc": "ROM 41键零漏洞规范（禁冲B/瞬发22/换线守投）+ 远距反发呆 + 确认超杀 + 4流派灵动打法，双线52.3%/单线54.5%反杀全开放V6.4。",
-        "preset_v22_pro_title": "V2.4 真纯净高手 · 8f（推荐试打）",
-        "preset_v22_pro_desc": "社区纯净规范 + 8帧拟人立回 + 4帧双速连段与防御，远距主动聚气牵制、超杀更精准，打V6.4纯净达70.5%。",
-        "preset_v22_veteran_title": "V2.4 真纯净进阶 · 12f",
-        "preset_v22_veteran_desc": "12帧常规人类反应节奏，远距不发呆、完整保留投后空连与多流派招式，适合中阶玩家日常练手。",
-        "preset_v22_casual_title": "V2.4 真纯净休闲 · 16f",
-        "preset_v22_casual_desc": "16帧宽松反应窗口，给你充足立回与破防机会，同时远距会主动聚气/发波推进，打法灵动不站桩。",
+        "preset_v22_master_title": "V2.7 抗远程宗师 · 4f 巅峰",
+        "preset_v22_master_desc": "抗飞道+抗三段凌空刃特训 + 原生黄星摇醒 + 补齐桑原近距凌空刃（打全开放V6.4 61.8% / +38.7 HP 创新高，正面 61.8% 击败 V2.6）。",
+        "preset_v22_pro_title": "V2.7 抗远程高手 · 8f（推荐试打）",
+        "preset_v22_pro_desc": "社区纯净规范 + 8帧拟人立回 + 18% 远程/凌空刃同步蒸馏（对三段凌空刃未防挨打砍半 -48%，格挡率飙升至 41.4%）。",
+        "preset_v22_veteran_title": "V2.7 抗远程进阶 · 12f",
+        "preset_v22_veteran_desc": "12帧常规人类反应节奏，支持摇醒眩晕、前冲穿刀破远程与涌现4分身，适合中阶玩家日常切磋。",
+        "preset_v22_casual_title": "V2.7 抗远程休闲 · 16f",
+        "preset_v22_casual_desc": "16帧宽松反应窗口，留有充足破防空间，且远距会主动穿波推进不站桩。",
         "preset_pragmatic_title": "旧版功利派 (V3.3)",
-        "preset_pragmatic_desc": "旧版全开放规则（含冲B压制），以极限胜率为唯一目标，可用于与 V2.4 纯净版对照体验。",
+        "preset_pragmatic_desc": "旧版全开放规则（含冲B压制），以极限胜率为唯一目标，可用于与 V2.7 纯净版对照体验。",
         "preset_agile_title": "旧版灵活派 (V6.4)",
         "preset_agile_desc": "旧版全开放规则 + 4流派风格模型，招式华丽但含高频冲B压制。",
         "preset_sparring_title": "旧版陪练 (V2.3)",
@@ -1724,6 +1865,16 @@ I18N: dict[str, dict[str, str]] = {
         "hdp_btn_refresh": "刷新列表",
         "hdp_btn_remove": "删除",
         "hdp_btn_close": "完成关闭",
+        "mod_status_on": "● 已启用",
+        "mod_status_off": "○ 已禁用",
+        "mod_btn_enable": "▶ 启用",
+        "mod_btn_disable": "⏸ 禁用",
+        "mod_btn_enable_all": "全部启用",
+        "mod_btn_disable_all": "全部禁用",
+        "mod_bar_hd": "已启用 {on} / {tot} 个高清扩展包（禁用后保留本地文件，随时可重新启用）",
+        "mod_bar_char": "已启用 {on} / {tot} 个角色 Mod（禁用后暂不出现在选人栏，文件保留随时可启用）",
+        "subs_inst_on": "✔ 已安装 · 已启用",
+        "subs_inst_off": "○ 已安装 · 已禁用",
         "hdp_dlg_title": "选择高清扩展包压缩包 (.zip / .yyhpack)",
         "hdp_dlg_ft1": "高清扩展包压缩包 (*.zip;*.yyhpack)",
         "hdp_import_ok_title": "扩展包导入成功",
@@ -1739,7 +1890,7 @@ I18N: dict[str, dict[str, str]] = {
         "cm_pill_active": "已挂载：{name}（纯内存热加载 · 不改原版 ROM）",
         "cm_title": "角色 Mod 管理（合规纯内存热挂载）",
         "cm_hdr": "社区角色 Mod 管理 · Character Mods (.yyhchar)",
-        "cm_sub": "🔒 零 ROM 修改合规模式：.yyhchar 仅含创作者原创素材（0 字节版权 ROM）；启用后仅在游戏启动瞬间于内存中动态挂载到你自备的已认证官方原版 ROM（挂载于 4 号位/浦饭槽，选「浦饭幽助」即可使用）。",
+        "cm_sub": "🔒 零 ROM 修改动态扩容模式：所有已导入的 .yyhchar 角色 Mod 均已直接加入主界面 1P/2P/3P/4P 选人下拉框！开战时仅在内存中自动借用本局未出战的空闲槽位并动态扩容至 4MB（最高支持 4 个不同角色 Mod 同屏乱斗，绝不挤掉浦饭等原版 11 角色）。",
         "cm_vanilla": "原版默认 11 角色（不加载任何角色 Mod）",
         "cm_empty_hint": "尚未导入角色 Mod。点击下方【+ 导入角色 Mod (.yyhchar)】或【🎨 打开角色工坊】制作/安装你的第一个原创角色 Mod！",
         "cm_btn_import": "+ 导入角色 Mod (.yyhchar)",
@@ -1751,19 +1902,19 @@ I18N: dict[str, dict[str, str]] = {
         "cm_dlg_title": "选择角色 Mod 分享包 (.yyhchar)",
         "cm_dlg_ft1": "角色工坊 Mod 包 (*.yyhchar;*.zip)",
         "cm_import_ok_title": "角色 Mod 导入成功",
-        "cm_import_ok_msg": "已成功导入并启用角色 Mod：\n\n{name}（{kb} KB，0 字节原版 ROM）\n\n已自动在「1P 角色」下拉菜单中选中「★ {name} [Mod]」，点击【▶ 启动实战】即可在内存中热加载游玩！",
+        "cm_import_ok_msg": "已成功导入角色 Mod：\n\n{name}（{kb} KB，0 字节原版 ROM）\n\n已加入全部 1P/2P/3P/4P 选人下拉框并自动为 1P 选中「★ {name} [Mod]」（原版浦饭幽助等 11 角色全部完整保留），点击【▶ 启动实战】即可游玩！",
         "cm_import_err_title": "角色 Mod 导入失败",
         "cm_import_err_msg": "无法导入所选 Mod 包：\n\n{exc}",
         "cm_rm_title": "移出角色 Mod",
         "cm_rm_msg": "确定将角色 Mod「{name}」从已加载列表移出吗？\n\n安全保护：不会永久删除你的 .yyhchar 文件，将自动移至 char_mods/archived/ 归档备份，随时可点【+ 导入角色 Mod】重新导入。",
         "cm_unverified_rom_title": "需要已认证官方原版 ROM",
-        "cm_unverified_rom_msg": "你当前启用了角色 Mod，但所选 ROM 未通过官方原版签名校验！\n\n为确保合规，角色 Mod 仅支持在玩家自备的已认证官方原版 ROM（日版 71CEAC6F / 巴西官方 FE3FB8EE / 认证中文 3AFFA6CC）上以内存软补丁方式加载。\n请先切换为已认证官方 ROM，或在「Mods 扩展中心」中关闭角色 Mod 后再启动。",
+        "cm_unverified_rom_msg": "你当前对局选择了角色 Mod，但所选 ROM 未通过官方原版签名校验！\n\n为确保合规，角色 Mod 仅支持在玩家自备的已认证官方原版 ROM（日版 71CEAC6F / 巴西官方 FE3FB8EE / 认证中文 3AFFA6CC）上以内存软补丁方式加载。\n请先切换为已认证官方 ROM，或在选人栏改选原版角色后再启动。",
         "lbl_mods_hub": "Mods 扩展:",
         "btn_mods_hub": "🧩 Mods 扩展中心（高清 / 角色 / 订阅）",
         "mods_sum_vanilla": "纯净默认（内置程序化 HD-2D · 原版 11 角色）",
         "mods_sum_hd": "高清 {n} 包（{layers}）",
         "mods_sum_hd_proc": "高清: 内置程序化",
-        "mods_sum_char": "角色: ★ {name}",
+        "mods_sum_char": "角色 Mod: {n} 个就绪（不占原版位）",
         "mods_sum_char_van": "角色: 原版 11 人",
         "mods_sum_subs": "订阅 {n} 源",
         "mods_hub_title": "Mods 扩展中心（高清材质 · 角色 Mod · 社区订阅）",
@@ -1976,8 +2127,12 @@ I18N: dict[str, dict[str, str]] = {
         "hdr_sub": "1994 SEGA MD 4P Fighter  ·  Pure CPU 60fps Stereo",
         "btn_help": "📖 User Guide",
         "btn_help_card": "📖 Full Guide →",
+        "btn_update_check": "🔄 Updates",
+        "btn_update_new": "⬆ Update v{ver}",
+        "status_updated_ok": "✅ Client updated cleanly to v{ver}!",
         "btn_advanced": "⚙ Advanced",
         "pill_manual_on": "⚠ Manual Entry ON",
+        "pill_hitbox_on": "🔍 Hitboxes: ON",
         "btn_pick_rom": "Select / Change ROM",
         "rom_missing": "No ROM loaded — click [Select / Change ROM] to pick your copy (.md / .bin / .gen / .smd / .zip, remembered once)",
         "rom_loaded": "ROM Loaded: {label}  [{fname}]",
@@ -2000,16 +2155,16 @@ I18N: dict[str, dict[str, str]] = {
         "mode_ai_vs_ai_desc": "Watch 60fps AI vs AI duels across fighting styles — press F11 anytime to jump in as 1P!",
         "chk_1v3_human": "Start 1v3 as Human 1P (press F11 anytime to summon AI rescue)",
         "card2_title": "2. AI Difficulty",
-        "preset_v22_master_title": "V2.4 True-Clean Grandmaster (4f Peak)",
-        "preset_v22_master_desc": "ROM-exhaustive clean rules + active long-range charge/zoning + pro Super confirms (52.3% Dual / 54.5% Single vs unrestricted V6.4).",
-        "preset_v22_pro_title": "V2.4 True-Clean Pro (8f · Recommended)",
-        "preset_v22_pro_desc": "Community clean rules + 8f human-like neutral cadence with snappy 4f dual-rate combos & defense (70.5% vs clean V6.4).",
-        "preset_v22_veteran_title": "V2.4 True-Clean Veteran (12f)",
-        "preset_v22_veteran_desc": "12f natural human neutral timing with active long-range play, S-rank air climbs, and expressive specials.",
-        "preset_v22_casual_title": "V2.4 True-Clean Casual (16f)",
-        "preset_v22_casual_desc": "Relaxed 16f reaction pace with generous openings while actively charging, zoning, and fighting fluidly.",
+        "preset_v22_master_title": "V2.7 Anti-Zoner Grandmaster (4f Peak)",
+        "preset_v22_master_desc": "Anti-zoner & 3-range Dimension Sword mastery + native dizzy mash + record 61.8% (+38.7 HP) vs unrestricted V6.4 and 61.8% vs V2.6.",
+        "preset_v22_pro_title": "V2.7 Anti-Zoner Pro (8f · Recommended)",
+        "preset_v22_pro_desc": "Community clean rules + 8f human-like cadence + anti-zoner/dimension-sword distillation (cuts unblocked 3-range sword hits by 48%).",
+        "preset_v22_veteran_title": "V2.7 Anti-Zoner Veteran (12f)",
+        "preset_v22_veteran_desc": "12f natural human neutral timing with native dizzy mash, dash-through anti-zoning, and emergent 4-niche variety.",
+        "preset_v22_casual_title": "V2.7 Anti-Zoner Casual (16f)",
+        "preset_v22_casual_desc": "Relaxed 16f reaction pace with generous openings while actively closing through projectiles.",
         "preset_pragmatic_title": "Legacy Pragmatic (V3.3)",
-        "preset_pragmatic_desc": "Legacy unrestricted bot (uses Dash-B pressure) for A/B comparison against V2.4.",
+        "preset_pragmatic_desc": "Legacy unrestricted bot (uses Dash-B pressure) for A/B comparison against V2.7.",
         "preset_agile_title": "Legacy Agile (V6.4)",
         "preset_agile_desc": "Legacy unrestricted 4-style bot (uses high-frequency Dash-B pressure).",
         "preset_sparring_title": "Legacy Sparring (V2.3)",
@@ -2052,6 +2207,16 @@ I18N: dict[str, dict[str, str]] = {
         "hdp_btn_refresh": "Refresh",
         "hdp_btn_remove": "Remove",
         "hdp_btn_close": "Done",
+        "mod_status_on": "● Enabled",
+        "mod_status_off": "○ Disabled",
+        "mod_btn_enable": "▶ Enable",
+        "mod_btn_disable": "⏸ Disable",
+        "mod_btn_enable_all": "Enable All",
+        "mod_btn_disable_all": "Disable All",
+        "mod_bar_hd": "{on} / {tot} HD Pack(s) enabled (disabled packs stay on disk for 1-click re-enable)",
+        "mod_bar_char": "{on} / {tot} Character Mod(s) enabled (disabled mods stay saved & hidden from roster)",
+        "subs_inst_on": "✔ Installed · Enabled",
+        "subs_inst_off": "○ Installed · Disabled",
         "hdp_dlg_title": "Select HD Mod Pack Archive (.zip / .yyhpack)",
         "hdp_dlg_ft1": "HD Mod Pack Archive (*.zip;*.yyhpack)",
         "hdp_import_ok_title": "HD Pack Imported",
@@ -2067,7 +2232,7 @@ I18N: dict[str, dict[str, str]] = {
         "cm_pill_active": "Active: {name} (In-RAM Soft-Patch · Zero ROM Edit)",
         "cm_title": "Character Mod Manager (Compliant In-RAM Loader)",
         "cm_hdr": "Community Character Mods (.yyhchar)",
-        "cm_sub": "Compliant Zero-ROM-Modification Mode: .yyhchar packages contain 100% original creator assets (0 bytes of Sega/Treasure ROM). Active mods are soft-patched strictly in volatile RAM on top of your own verified Official ROM (mounted on Slot 4 / Yusuke).",
+        "cm_sub": "Compliant Dynamic Expansion Mode: ALL installed .yyhchar Character Mods appear directly in every 1P/2P/3P/4P fighter dropdown! At match start, Mods dynamically borrow unused slots in volatile RAM (up to 4MB / 4 simultaneous Mods) without EVER displacing Yusuke or any of the 11 official fighters.",
         "cm_vanilla": "Official 11 Fighters (Disable Character Mod)",
         "cm_empty_hint": "No Character Mods installed yet. Click [+ Import Char Mod (.yyhchar)] or [Open Character Studio] below!",
         "cm_btn_import": "+ Import Char Mod (.yyhchar)",
@@ -2079,19 +2244,19 @@ I18N: dict[str, dict[str, str]] = {
         "cm_dlg_title": "Select Character Mod Package (.yyhchar)",
         "cm_dlg_ft1": "Character Mod Archive (*.yyhchar;*.zip)",
         "cm_import_ok_title": "Character Mod Imported",
-        "cm_import_ok_msg": "Imported and enabled Character Mod:\n\n{name} ({kb} KB, 0 ROM bytes)\n\nAutomatically selected '★ {name} [Mod]' in the 1P Fighter dropdown — click [Start Battle] to play via in-RAM soft-patching!",
+        "cm_import_ok_msg": "Imported Character Mod:\n\n{name} ({kb} KB, 0 ROM bytes)\n\nAdded to all 1P/2P/3P/4P fighter dropdowns and selected '★ {name} [Mod]' for 1P (all 11 official fighters including Yusuke remain intact!). Click [Start Battle] to play!",
         "cm_import_err_title": "Character Mod Import Failed",
         "cm_import_err_msg": "Could not import the selected Mod:\n\n{exc}",
         "cm_rm_title": "Unload Character Mod",
         "cm_rm_msg": "Remove '{name}' from the active Mod list?\n\nYour .yyhchar file will NOT be permanently deleted — it will be safely archived to char_mods/archived/ so you can re-import it anytime.",
         "cm_unverified_rom_title": "Verified Official ROM Required",
-        "cm_unverified_rom_msg": "A Character Mod is enabled, but the selected ROM is not a verified Official ROM.\n\nFor compliance, Character Mods only soft-patch verified Official ROMs (Japan 71CEAC6F / Brazil FE3FB8EE / Verified CN 3AFFA6CC) strictly in memory. Please switch to a verified Official ROM or disable the Character Mod in Mods Hub.",
+        "cm_unverified_rom_msg": "A Character Mod is selected in this match, but the chosen ROM is not a verified Official ROM.\n\nFor compliance, Character Mods only soft-patch verified Official ROMs (Japan 71CEAC6F / Brazil FE3FB8EE / Verified CN 3AFFA6CC) strictly in memory. Please switch to a verified Official ROM or pick official fighters.",
         "lbl_mods_hub": "Mods Hub:",
         "btn_mods_hub": "🧩 Mods Hub (HD Packs / Fighters / Feeds)",
         "mods_sum_vanilla": "Clean Default (Procedural HD-2D · Official 11 Fighters)",
         "mods_sum_hd": "HD {n} Pack(s) ({layers})",
         "mods_sum_hd_proc": "HD: Procedural",
-        "mods_sum_char": "Fighter: ★ {name}",
+        "mods_sum_char": "Char Mods: {n} Ready (No Displacement)",
         "mods_sum_char_van": "Fighters: Official 11",
         "mods_sum_subs": "{n} Feed(s)",
         "mods_hub_title": "Unified Mods Hub (HD Packs · Character Mods · Feeds)",
@@ -2446,68 +2611,68 @@ class DifficultyPreset:
 PRESETS: tuple[DifficultyPreset, ...] = (
     DifficultyPreset(
         key="v22_master",
-        title="V2.4 真纯净宗师 · 4f 巅峰",
-        desc="ROM 41键零漏洞规范 + 反发呆远距博弈 + 确认超杀 + 4帧巅峰立回。",
+        title="V2.7 抗远程宗师 · 4f 巅峰",
+        desc="抗远程飞道 + 抗三段凌空刃特训 + 原生黄星摇醒 + 补齐桑原近距凌空刃 + 4帧巅峰立回。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v24_overnight/v24_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v24_overnight/v24_alphastar_10h_final.pt",
+        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v24_duel.onnx",
+        duel_onnx_rel="models/v27_duel.onnx",
         temperature=0.35,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.4",
+        duel_hud_tag="V2.7",
         supports_styles=True,
         decision_freq=4,
         clean_rules=True,
     ),
     DifficultyPreset(
         key="v22_pro",
-        title="V2.4 真纯净高手 · 8f（推荐试打）",
-        desc="社区纯净规范 + 8帧拟人立回 + 4帧双速连段与防御 + 远距主动聚气牵制。",
+        title="V2.7 抗远程高手 · 8f（推荐试打）",
+        desc="社区纯净规范 + 8帧拟人立回 + 远程/凌空刃同步蒸馏 + 原生黄星摇醒 + 涌现4分身。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v24_overnight/v24_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v24_overnight/v24_alphastar_10h_final.pt",
+        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v24_duel.onnx",
+        duel_onnx_rel="models/v27_duel.onnx",
         temperature=0.35,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.4",
+        duel_hud_tag="V2.7",
         supports_styles=True,
         decision_freq=8,
         clean_rules=True,
     ),
     DifficultyPreset(
         key="v22_veteran",
-        title="V2.4 真纯净进阶 · 12f",
-        desc="12帧常规人类反应节奏，完整保留投后空连、主动远距运营与多流派招式。",
+        title="V2.7 抗远程进阶 · 12f",
+        desc="12帧常规人类反应节奏，完整保留原生黄星摇醒、前冲穿刀破远程与涌现4分身。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v24_overnight/v24_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v24_overnight/v24_alphastar_10h_final.pt",
+        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v24_duel.onnx",
+        duel_onnx_rel="models/v27_duel.onnx",
         temperature=0.38,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.4",
+        duel_hud_tag="V2.7",
         supports_styles=True,
         decision_freq=12,
         clean_rules=True,
     ),
     DifficultyPreset(
         key="v22_casual",
-        title="V2.4 真纯净休闲 · 16f",
-        desc="16帧宽松反应节奏，留有充足破防空间，且远距会主动聚气/牵制推进不发呆。",
+        title="V2.7 抗远程休闲 · 16f",
+        desc="16帧宽松反应节奏，留有充足破防空间，且远距会主动穿波推进不发呆。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v24_overnight/v24_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v24_overnight/v24_alphastar_10h_final.pt",
+        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v24_duel.onnx",
+        duel_onnx_rel="models/v27_duel.onnx",
         temperature=0.40,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.4",
+        duel_hud_tag="V2.7",
         supports_styles=True,
         decision_freq=16,
         clean_rules=True,
@@ -2555,6 +2720,18 @@ PRESETS: tuple[DifficultyPreset, ...] = (
 PRESET_MAP: dict[str, DifficultyPreset] = {p.key: p for p in PRESETS}
 # CLI backward-compatible aliases
 PRESET_ALIASES: dict[str, str] = {
+    "v27_master": "v22_master",
+    "v27_pro": "v22_pro",
+    "v27_veteran": "v22_veteran",
+    "v27_casual": "v22_casual",
+    "v26_master": "v22_master",
+    "v26_pro": "v22_pro",
+    "v26_veteran": "v22_veteran",
+    "v26_casual": "v22_casual",
+    "v25_master": "v22_master",
+    "v25_pro": "v22_pro",
+    "v25_veteran": "v22_veteran",
+    "v25_casual": "v22_casual",
     "v24_master": "v22_master",
     "v24_pro": "v22_pro",
     "v24_veteran": "v22_veteran",
@@ -2628,6 +2805,7 @@ def build_play_config(
     *,
     key_scheme: str = "wasd",
     custom_kb: dict[str, str] | None = None,
+    custom_kb2: dict[str, str] | None = None,
     custom_pad: dict[str, list[str]] | None = None,
     zoom: int = 3,
     sound_on: bool = True,
@@ -2710,24 +2888,40 @@ def build_play_config(
         tokens = ([kb_tok] if kb_tok else []) + pad_tokens
         gp[biz_key] = ", ".join(tokens)
 
-    # Also auto-clear any remaining BizHawk single-key hotkey that collides with player's custom P1 keys
-    for hk_name, hk_val in list(hk.items()):
-        if hk_val and hk_val.strip() in p1_kb_used:
-            hk[hk_name] = ""
+    p1_kb_used_low: set[str] = {t.lower() for t in p1_kb_used}
 
-    # Set non-overlapping P2 fallback bindings (only keep keyboard tokens that don't collide with P1)
-    p2_defaults = {
-        "P2 Up": ("I", "X2 DpadUp", "X2 LStickUp"),
-        "P2 Down": ("K", "X2 DpadDown", "X2 LStickDown"),
-        "P2 Left": ("J", "X2 DpadLeft", "X2 LStickLeft"),
-        "P2 Right": ("L", "X2 DpadRight", "X2 LStickRight"),
-        "P2 A": ("Space", "X2 X"),
-        "P2 B": ("Backspace", "X2 A"),
-        "P2 Start": ("RShift", "X2 Start"),
+    # Apply KB2 (or non-overlapping P2 defaults) + X2 gamepad bindings for all 12 actions
+    kb2_map = {**KB2_PRESET_NUMPAD, **(custom_kb2 or {})}
+    p2_pad_defaults: dict[str, tuple[str, ...]] = {
+        "Up": ("X2 DpadUp", "X2 LStickUp", "J2 POV1U"),
+        "Down": ("X2 DpadDown", "X2 LStickDown", "J2 POV1D"),
+        "Left": ("X2 DpadLeft", "X2 LStickLeft", "J2 POV1L"),
+        "Right": ("X2 DpadRight", "X2 LStickRight", "J2 POV1R"),
+        "A": ("X2 X", "J2 B1"),
+        "B": ("X2 A", "J2 B2"),
+        "C": ("X2 Y", "J2 B4"),
+        "X": ("X2 B", "J2 B3"),
+        "Y": ("X2 LeftShoulder", "J2 B5"),
+        "Z": ("X2 RightShoulder", "J2 B6"),
+        "Start": ("X2 Start", "J2 B10"),
+        "Mode": ("X2 Back", "J2 B9"),
     }
-    for biz_key, toks in p2_defaults.items():
-        clean = [t for t in toks if _is_gamepad_or_mouse_token(t) or (t not in p1_kb_used)]
-        gp[biz_key] = ", ".join(clean)
+    p2_kb_used_low: set[str] = set()
+    for short_key, _biz_p1, _label in KB_ACTIONS:
+        biz_p2 = f"P2 {short_key}"
+        kb2_tok = (kb2_map.get(short_key) or "").strip()
+        toks: list[str] = []
+        if kb2_tok and kb2_tok.lower() not in p1_kb_used_low:
+            toks.append(kb2_tok)
+            p2_kb_used_low.add(kb2_tok.lower())
+        toks.extend(p2_pad_defaults.get(short_key, ()))
+        gp[biz_p2] = ", ".join(toks)
+
+    # Auto-clear any remaining BizHawk single-key hotkey that collides with P1 or P2 keyboard keys
+    all_kb_used_low = p1_kb_used_low | p2_kb_used_low
+    for hk_name, hk_val in list(hk.items()):
+        if hk_val and hk_val.strip().lower() in all_kb_used_low:
+            hk[hk_name] = ""
 
     trollers["GPGX Genesis Controller"] = gp
     PLAY_CONFIG.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
@@ -2764,8 +2958,14 @@ def stage_spec_to_rom_val(spec: str | int | None) -> int:
 
 
 def infer_ai_badge(ckpt_path: Path, mode: str) -> str:
-    """Derive short crisp 3-4 char arcade HUD version tag (e.g. V2.4, V3.3, V6.4)."""
+    """Derive short crisp 3-4 char arcade HUD version tag (e.g. V2.7, V3.3, V6.4)."""
     name = ckpt_path.stem.lower()
+    if "v27" in name:
+        return "V2.7"
+    if "v26" in name:
+        return "V2.6"
+    if "v25" in name:
+        return "V2.5"
     if "v24" in name:
         return "V2.4"
     if "v23" in name:
@@ -2936,6 +3136,7 @@ def write_lua_cfg(
     ai_badge: str = "AI",
     build_state: str = "",
     compat_manual: bool = False,
+    debug_hitboxes: bool = False,
     record_replay: bool = False,
     replay_mode: bool = False,
     replay_file: str = "",
@@ -2968,6 +3169,7 @@ def write_lua_cfg(
         f'  ai_badge = "{ai_badge}",',
         f'  build_state = "{build_state}",',
         f"  compat_manual = {'true' if compat_manual else 'false'},",
+        f"  debug_hitboxes = {'true' if debug_hitboxes else 'false'},",
         f"  record_replay = {'true' if record_replay else 'false'},",
         f"  replay_mode = {'true' if replay_mode else 'false'},",
         f'  replay_file = "{replay_file}",',
@@ -3063,6 +3265,7 @@ class MatchReplayRecorder:
         self.slot_badges: list[str] = ["AI", "AI", "AI", "AI"]
         self.ai_ports: list[bool] = [False, False, False, False]
         self.char_mod: str = ""
+        self.char_mods: list[dict[str, Any]] = []
         self.started_ts = ""
         self.frames = array("H")  # interleaved uint16 pad masks (rec_ports values per frame)
         self.decisions: list[list[Any]] = []
@@ -3086,6 +3289,7 @@ class MatchReplayRecorder:
         slot_badges: list[str] | None = None,
         ai_ports: list[bool] | None = None,
         char_mod: str = "",
+        char_mods: list[dict[str, Any]] | None = None,
     ) -> None:
         self.active = True
         self.anchor = str(anchor or "direct_build")
@@ -3121,6 +3325,7 @@ class MatchReplayRecorder:
         else:
             self.ai_ports = [self.ai_p1_init, self.ai_p2_init, False, False]
         self.char_mod = str(char_mod or "").strip()
+        self.char_mods = [dict(x) for x in (char_mods or []) if isinstance(x, dict)]
         self.started_ts = time.strftime("%Y-%m-%d %H:%M:%S")
         self.frames = array("H")
         self.decisions = []
@@ -3271,6 +3476,8 @@ class MatchReplayRecorder:
         }
         if self.char_mod:
             payload["char_mod"] = self.char_mod
+        if self.char_mods:
+            payload["char_mods"] = self.char_mods
         if self.anchor in ("savestate", "gpgx_savestate") and self.start_state_b64:
             payload["start_state_b64"] = self.start_state_b64
 
@@ -3391,6 +3598,7 @@ def launch_replay_viewer(
     sound_on: bool = True,
     hd_renderer: bool = False,
     hd_pack_dirs: list[Path] | None = None,
+    debug_hitboxes: bool = False,
     verify_out: Path | None = None,
     chromeless: bool = False,
 ) -> subprocess.Popen[bytes]:
@@ -3449,11 +3657,46 @@ def launch_replay_viewer(
                 slot_ctrls[s_idx] = pp + 1
 
     runtime_mod_patch: Path | None = None
-    char_mod_spec = str(data.get("char_mod") or "").strip()
-    if char_mod_spec:
-        cm_path = resolve_char_mod_path(char_mod_spec)
-        if cm_path is not None and cm_path.exists():
-            runtime_mod_patch = prepare_runtime_char_mod_patch(cm_path, rom_path, rom_crc32 or "replay")
+    mod_hud_names: dict[int, str] = {}
+    mod_hud_ids: dict[int, str] = {}
+    def _hud_label_for_mod(mp: Path) -> str:
+        import zipfile as _zf
+        try:
+            with _zf.ZipFile(mp, "r") as zf:
+                prof = json.loads(zf.read("character.json").decode("utf-8")).get("profile", {})
+                lbl = str(prof.get("kanji") or "").strip()
+                if not lbl:
+                    raw_n = str(prof.get("name") or mp.stem).strip()
+                    lbl = raw_n.split("(")[0].split("·")[0].strip()[:4]
+                return lbl
+        except Exception:
+            return mp.stem[:4]
+
+    char_mods_list = data.get("char_mods")
+    if isinstance(char_mods_list, list) and char_mods_list:
+        assignments: list[tuple[int, Path]] = []
+        mod_slot_set: set[int] = set()
+        for item in char_mods_list:
+            if not isinstance(item, dict):
+                continue
+            sl = int(item.get("slot", -1))
+            cm_path = resolve_char_mod_path(item.get("mod_id") or item.get("filename"))
+            if 0 <= sl <= 10 and cm_path is not None and cm_path.exists() and sl not in mod_slot_set:
+                assignments.append((sl, cm_path))
+                mod_slot_set.add(sl)
+                mod_hud_names[sl + 1] = _hud_label_for_mod(cm_path)
+                mod_hud_ids[sl + 1] = str(item.get("mod_id") or cm_path.stem)
+        if assignments:
+            used_van = {(int(rid) - 1) for rid in (s0, s1, s2, s3) if 1 <= int(rid) <= 11 and (int(rid) - 1) not in mod_slot_set}
+            runtime_mod_patch = prepare_runtime_multi_mod_patch(assignments, used_van, rom_path, rom_crc32 or "replay")
+    else:
+        char_mod_spec = str(data.get("char_mod") or "").strip()
+        if char_mod_spec:
+            cm_path = resolve_char_mod_path(char_mod_spec)
+            if cm_path is not None and cm_path.exists():
+                runtime_mod_patch = prepare_runtime_char_mod_patch(cm_path, rom_path, rom_crc32 or "replay")
+                mod_hud_names[4] = _hud_label_for_mod(cm_path)
+                mod_hud_ids[4] = cm_path.stem
 
     # Stage binary frames
     tmp_dir = Path(tempfile.gettempdir())
@@ -3488,6 +3731,7 @@ def launch_replay_viewer(
             f"ai_p1={1 if bool(data.get('ai_p1_init', False)) else 0}",
             f"ai_p2={1 if bool(data.get('ai_p2_init', True)) else 0}",
             f"sound_on={1 if (sound_on and verify_out is None) else 0}",
+            f"debug_hitboxes={1 if debug_hitboxes else 0}",
             f"chromeless={1 if (chromeless or verify_out is not None) else 0}",
             f"zoom={int(zoom)}",
             f"s0={s0}",
@@ -3507,6 +3751,12 @@ def launch_replay_viewer(
                 cfg_lines.append(f"slot_badge_{si}={slot_badges[si]}")
         if runtime_mod_patch is not None:
             cfg_lines.append(f"mod_patch={runtime_mod_patch.resolve()}")
+        for mslot1, mlabel in sorted(mod_hud_names.items()):
+            if mlabel:
+                cfg_lines.append(f"mod_name_{mslot1}={mlabel}")
+        for mslot1, mid_val in sorted(mod_hud_ids.items()):
+            if mid_val:
+                cfg_lines.append(f"mod_id_{mslot1}={mid_val}")
         eff_packs = list(hd_pack_dirs) if hd_pack_dirs is not None else resolve_enabled_hd_pack_dirs()
         if eff_packs:
             cfg_lines.append("hd_packs=" + ";".join(str(Path(p).resolve()) for p in eff_packs))
@@ -3546,6 +3796,7 @@ def launch_replay_viewer(
         ai_badge=str(data.get("ai_badge", "AI")),
         build_state=build_state_s,
         compat_manual=False,
+        debug_hitboxes=bool(debug_hitboxes),
         record_replay=False,
         replay_mode=True,
         replay_file=str(bin_path).replace("\\", "/"),
@@ -3636,11 +3887,14 @@ class LiveAIAgent:
             self.is_crowd = False
             self.num_styles = int(model.num_styles)
             self.v2_mode_dim = int(getattr(model, "v2_mode_dim", 0)) if not self.is_v5_crowd else 0
+            self.adapt_dim = int(getattr(model, "adapt_dim", 0)) if not self.is_v5_crowd else 0
         else:
             self.is_v5_crowd = (StandaloneCrowdNetV5 is not None) and isinstance(model, StandaloneCrowdNetV5)
             self.is_crowd = (CrowdNetV4 is not None) and isinstance(model, CrowdNetV4)
             self.num_styles = int(getattr(model, "num_styles", 0)) if not (self.is_crowd or self.is_v5_crowd) else 0
             self.v2_mode_dim = int(getattr(model, "v2_mode_dim", 0)) if not (self.is_crowd or self.is_v5_crowd) else 0
+            self.adapt_dim = int(getattr(model, "adapt_dim", 0)) if not (self.is_crowd or self.is_v5_crowd) else 0
+        self.adapt_tracker = InRoundAdaptTracker() if (self.adapt_dim > 0 and InRoundAdaptTracker is not None) else None
         self.clean_rules = bool(clean_rules) if clean_rules is not None else (self.v2_mode_dim > 0)
         self.single_lane = bool(single_lane)
         self.decision_freq = max(4, int(decision_freq))
@@ -3758,6 +4012,8 @@ class LiveAIAgent:
             self.crowd_hidden.zero_()
             self.v5_hidden.zero_()
         self.pad_queue.clear()
+        if self.adapt_tracker is not None:
+            self.adapt_tracker.reset()
         self.initialized = False
         self.round_frame = 0
         self.last_offense_frame = 0
@@ -3958,6 +4214,15 @@ class LiveAIAgent:
             or own_tf
         )
 
+        # Layer-1 pure-mechanics queue cleanliness:
+        # 1. If in 0x2B dizzy, clear any stale pre-dizzy queue/hold so wakeup starts fresh.
+        # 2. If a 28f B_charge startup macro was interrupted by hitstun or spirit already reached MAX_HP (223), abort stale holds.
+        if own_mot == DIZZY_MOTION:
+            self.pad_queue.clear()
+            self.hold_ticks_left = 0
+        elif self.prev_action == CHARGE_ACTION_ID and self.pad_queue and (own_mot in HITSTUN_MOTIONS or own[4] >= MAX_HP):
+            self.pad_queue.clear()
+
         # Native V2.x Dual-Rate Neutral Cadence Hold: exact ArenaEnv parity (4f in combos/guardstun, freq-scaled in neutral!)
         if (
             (n_total_enemies == 1 or not self.is_v5_crowd)
@@ -4064,6 +4329,18 @@ class LiveAIAgent:
             )
             logits_np = logits_t.numpy()
         else:
+            av_np = None
+            av_t = None
+            if self.adapt_tracker is not None:
+                av_vec = self.adapt_tracker.update(
+                    own, foe, objects[primary_idx],
+                    frame=self.round_frame,
+                    own_action=self.prev_action,
+                    step_frames=0 if (not self.initialized) else STEP_FRAMES,
+                )
+                av_np = av_vec[None, :]
+                if not self.is_onnx:
+                    av_t = torch.from_numpy(av_np)
             if self.num_styles > 0 and self.active_style < 0:
                 self.pick_style()
             if self.is_onnx:
@@ -4077,7 +4354,7 @@ class LiveAIAgent:
                     self.pick_style()
                 logits_t, _, self.base_hidden = self.model.step(
                     torch.from_numpy(sc_np), torch.from_numpy(ca_np), torch.from_numpy(oc_np), torch.from_numpy(mk_np),
-                    self.base_hidden, act_only=True, style_id=self._style_tensor, mode_vec=self._mode_vec_tensor,
+                    self.base_hidden, act_only=True, style_id=self._style_tensor, mode_vec=self._mode_vec_tensor, adapt_vec=av_t,
                 )
                 logits_np = logits_t.numpy()
 
@@ -4210,6 +4487,14 @@ class LiveAIAgent:
             else:
                 self.last_action_text = ACTION_NAMES[act]
 
+        if own[11] == DIZZY_MOTION:
+            self.pad_queue.clear()
+            self.hold_ticks_left = 0
+            f0 = self.round_frame - STEP_FRAMES
+            out_pads = [_live_dizzy_mash_pad(f0 + k, self.decision_freq) for k in range(STEP_FRAMES)]
+            self.last_action_text = "SHAKE"
+            return out_pads, self.last_action_text
+
         out_pads = [self.pad_queue.popleft() if self.pad_queue else 0 for _ in range(STEP_FRAMES)]
         return out_pads, self.last_action_text
 
@@ -4304,6 +4589,7 @@ class LiveBattleSession:
         hd_pack_dirs: list[Path] | None = None,
         char_mod_path: Path | None = None,
         compat_manual: bool = False,
+        debug_hitboxes: bool = False,
         preset_key: str = "",
         record_replay: bool = True,
         min_replay_frames: int = 180,
@@ -4343,6 +4629,7 @@ class LiveBattleSession:
         self.hd_pack_dirs = list(hd_pack_dirs) if hd_pack_dirs is not None else resolve_enabled_hd_pack_dirs()
         self.char_mod_path = Path(char_mod_path) if char_mod_path is not None else None
         self.compat_manual = bool(compat_manual)
+        self.debug_hitboxes = bool(debug_hitboxes)
         self.preset_key = preset_key
         self.record_replay = bool(record_replay)
         self.min_replay_frames = max(1, int(min_replay_frames))
@@ -4363,9 +4650,51 @@ class LiveBattleSession:
         self._proc: subprocess.Popen[bytes] | None = None
         self._server: socket.socket | None = None
         self._conn: socket.socket | None = None
+        self._live_keys_path: Path | None = None
         self.saved_replays: list[str] = []
         self.summary: dict[str, Any] = {}
         self.error: str | None = None
+
+    def push_live_controls(
+        self,
+        *,
+        custom_kb: dict[str, str],
+        custom_kb2: dict[str, str],
+        custom_pad: dict[str, list[str]],
+        custom_pad_overrides: dict[int, dict[str, list[str]]],
+        slot_devs: list[str] | None = None,
+    ) -> bool:
+        """Atomically push updated KB1/KB2/Gamepad bindings to a running HD client window."""
+        path = self._live_keys_path
+        if path is None:
+            return False
+        lines: list[str] = []
+        active_kb1 = {**KB_PRESET_WASD, **(custom_kb or {})}
+        active_kb2 = {**KB2_PRESET_NUMPAD, **(custom_kb2 or {})}
+        active_pad = custom_pad if custom_pad else PAD_PRESET_DEFAULT
+        for act_k, key_tok in active_kb1.items():
+            lines.append(f"kb1_{act_k}={key_tok}")
+        for act_k, key_tok in active_kb2.items():
+            lines.append(f"kb2_{act_k}={key_tok}")
+        for act_k, toks in active_pad.items():
+            if toks:
+                lines.append(f"pad_{act_k}={'|'.join(toks)}")
+        for pi, ov_map in (custom_pad_overrides or {}).items():
+            if 0 <= int(pi) <= 3 and isinstance(ov_map, dict):
+                for act_k, toks in ov_map.items():
+                    if toks:
+                        lines.append(f"pad{int(pi)}_{act_k}={'|'.join(toks)}")
+        if slot_devs and len(slot_devs) == 4:
+            for si in range(4):
+                lines.append(f"slot_dev_{si}={slot_devs[si]}")
+        try:
+            tmp = path.with_suffix(".txt.tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+            return True
+        except Exception as exc:
+            _console(f"[Warn] push_live_controls failed: {exc}")
+            return False
 
     def _emit(self, info: dict[str, Any]) -> None:
         if self.on_status is not None:
@@ -4492,6 +4821,7 @@ class LiveBattleSession:
             ai_ports_init = [False, False, False, False]
             rom_diff = 6
 
+            raw_seat_specs: dict[int, str] = {}
             if use_flex:
                 assert self.roster_seats is not None and multi_rt is not None
                 active_slots = MODE_ACTIVE_SLOTS.get(self.mode, (0, 3))
@@ -4501,6 +4831,7 @@ class LiveBattleSession:
                 chars_by_slot = [0, 0, 0, 0]
                 for s in active_slots:
                     sc = self.roster_seats.get(s) or SeatConfig(s)
+                    raw_seat_specs[s] = str(sc.char_id or "random").strip()
                     chars_by_slot[s] = char_spec_to_rom_idx(sc.char_id)
                     slot_brains[s] = sc.brain_kind
                     slot_badges[s] = multi_rt.badge_by_slot.get(s, sc.short_badge)
@@ -4526,19 +4857,88 @@ class LiveBattleSession:
                 ai_ports_init = [ai_p1, ai_p2, False, False]
                 toggle_port = 1 if self.mode in ("1v3", "ai_vs_ai") else 2
 
+                raw_seat_specs[0] = str(self.p1_char or "random").strip()
                 s0 = char_spec_to_rom_idx(self.p1_char)
                 if self.mode in ("1v1", "ai_vs_ai"):
+                    raw_seat_specs[3] = str(self.ai_char or "random").strip()
                     s1, s2, s3 = 0, 0, char_spec_to_rom_idx(self.ai_char)
                 elif self.mode == "2v2":
+                    raw_seat_specs[1] = str(self.cp1_char or "random").strip()
+                    raw_seat_specs[2] = str(self.cp2_char or "random").strip()
+                    raw_seat_specs[3] = str(self.ai_char or "random").strip()
                     s1 = char_spec_to_rom_idx(self.cp1_char)
                     s2 = char_spec_to_rom_idx(self.cp2_char)
                     s3 = char_spec_to_rom_idx(self.ai_char)
                 else:  # 1v3
+                    raw_seat_specs[1] = str(self.cp1_char or "random").strip()
+                    raw_seat_specs[2] = str(self.cp2_char or "random").strip()
+                    raw_seat_specs[3] = str(self.cp3_char or "random").strip()
                     s1 = char_spec_to_rom_idx(self.cp1_char)
                     s2 = char_spec_to_rom_idx(self.cp2_char)
                     s3 = char_spec_to_rom_idx(self.cp3_char)
                 ai_badge = infer_ai_badge(self.ckpt_path, self.mode)
             stage_val = stage_spec_to_rom_val(self.stage)
+
+            # Dynamic Free-Slot Multi-Mod Allocation (0 vanilla fighter displacement! Up to 4 simultaneous Mods!)
+            runtime_mod_patch: Path | None = None
+            active_char_mods_meta: list[dict[str, Any]] = []
+            live_mod_hud_names: dict[int, str] = {}
+            live_mod_hud_ids: dict[int, str] = {}
+            def _live_hud_label(mp: Path) -> str:
+                import zipfile as _zf
+                try:
+                    with _zf.ZipFile(mp, "r") as zf:
+                        prof = json.loads(zf.read("character.json").decode("utf-8")).get("profile", {})
+                        lbl = str(prof.get("kanji") or "").strip()
+                        if not lbl:
+                            raw_n = str(prof.get("name") or mp.stem).strip()
+                            lbl = raw_n.split("(")[0].split("·")[0].strip()[:4]
+                        return lbl
+                except Exception:
+                    return mp.stem[:4]
+
+            has_explicit_seat_mod = any(sp.lower().startswith("mod:") for sp in raw_seat_specs.values())
+            if has_explicit_seat_mod:
+                from character_studio.mod_patcher import allocate_match_slots
+
+                alloc = allocate_match_slots(raw_seat_specs)
+                mod_assignments: list[tuple[int, Path]] = []
+                for mid, borrowed_slot in alloc["mod_to_slot"].items():
+                    mp = resolve_char_mod_path(mid)
+                    if mp is None or not mp.is_file():
+                        raise FileNotFoundError(f"找不到角色 Mod 文件: {mid}（请检查 char_mods/ 目录）")
+                    mod_assignments.append((borrowed_slot, mp))
+                    active_char_mods_meta.append({"slot": borrowed_slot, "mod_id": mid, "filename": mp.name})
+                    live_mod_hud_names[borrowed_slot + 1] = _live_hud_label(mp)
+                    live_mod_hud_ids[borrowed_slot + 1] = str(mid)
+                if len(mod_assignments) >= 2 and not use_hd_client:
+                    raise RuntimeError(
+                        "同时上场 2~4 个不同角色 Mod 需要开启 HD-2D 渲染引擎（用于 4MB 内存动态扩容）；"
+                        "经典 BizHawk 模式支持单场挂载 1 个角色 Mod（可双人对镜像）。"
+                    )
+                seat_map = alloc["seat_rom_idx"]
+                if 0 in seat_map:
+                    s0 = seat_map[0]
+                if 1 in seat_map:
+                    s1 = seat_map[1]
+                if 2 in seat_map:
+                    s2 = seat_map[2]
+                if 3 in seat_map:
+                    s3 = seat_map[3]
+                runtime_mod_patch = prepare_runtime_multi_mod_patch(
+                    mod_assignments, alloc["used_vanilla_slots"], self.rom_path, self.rom_crc32
+                )
+            elif self.char_mod_path is not None:
+                # Legacy explicit --char-mod CLI compatibility (auto-pins to vanilla_slot for Vanilla Skill Mods!)
+                from character_studio.mod_patcher import _peek_mod_vanilla_slot
+                cli_slot = _peek_mod_vanilla_slot(self.char_mod_path.stem, mods_root=self.char_mod_path.parent)
+                eff_slot = cli_slot if cli_slot is not None else 3
+                runtime_mod_patch = prepare_runtime_char_mod_patch(
+                    self.char_mod_path, self.rom_path, self.rom_crc32, target_slot=eff_slot
+                )
+                active_char_mods_meta.append({"slot": eff_slot, "mod_id": self.char_mod_path.stem, "filename": self.char_mod_path.name})
+                live_mod_hud_names[eff_slot + 1] = _live_hud_label(self.char_mod_path)
+                live_mod_hud_ids[eff_slot + 1] = self.char_mod_path.stem
 
             LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             log_fh = LOG_PATH.open("w", encoding="utf-8")
@@ -4553,7 +4953,7 @@ class LiveBattleSession:
             plog(
                 f"session start mode={self.mode} flex={use_flex} hd={use_hd_client} ckpt={self.ckpt_path.name} kind={model_kind} "
                 f"rom={self.rom_path.name} crc={self.rom_crc32} compat={self.compat_manual} "
-                f"slots=({s0},{s1},{s2},{s3}) brains={slot_brains} devs={slot_devs} teams={slot_teams} diff={rom_diff} stage={stage_val}"
+                f"slots=({s0},{s1},{s2},{s3}) mods={active_char_mods_meta} brains={slot_brains} devs={slot_devs} teams={slot_teams} diff={rom_diff} stage={stage_val}"
             )
 
             enable_replay = self.record_replay
@@ -4572,10 +4972,6 @@ class LiveBattleSession:
                 "text": tr(self.lang, "sess_launching", badge=ai_badge),
             })
 
-            runtime_mod_patch: Path | None = None
-            if self.char_mod_path is not None:
-                runtime_mod_patch = prepare_runtime_char_mod_patch(self.char_mod_path, self.rom_path, self.rom_crc32)
-
             if use_hd_client:
                 # Resolve active keyboard (KB1 + KB2) & gamepad bindings to pass directly into yyh_hd.dll
                 if self.key_scheme == "arrows":
@@ -4591,16 +4987,20 @@ class LiveBattleSession:
                 hd_state_dir = HD_STATES_DIR / crc_tag
                 hd_state_dir.mkdir(parents=True, exist_ok=True)
                 hd_cfg_path = Path(tempfile.gettempdir()) / "yyh_hd_ai_cfg.txt"
+                live_keys_path = Path(tempfile.gettempdir()) / f"yyh_hd_live_keys_{port}.txt"
+                self._live_keys_path = live_keys_path
                 cfg_lines = [
                     f"port={port}",
                     f"rom={self.rom_path.resolve()}",
                     f"state_dir={hd_state_dir.resolve()}",
+                    f"live_keys_file={live_keys_path.resolve()}",
                     f"mode={self.mode}",
                     f"ai_p1={1 if ai_p1 else 0}",
                     f"ai_p2={1 if ai_p2 else 0}",
                     f"toggle_port={toggle_port}",
                     f"sound_on={1 if self.sound_on else 0}",
                     f"compat_manual={1 if self.compat_manual else 0}",
+                    f"debug_hitboxes={1 if self.debug_hitboxes else 0}",
                     f"record_replay={1 if enable_replay else 0}",
                     "rec_ports=4",
                     f"chromeless={1 if self.chromeless else 0}",
@@ -4627,6 +5027,12 @@ class LiveBattleSession:
                     cfg_lines.append("hd_packs=" + ";".join(str(Path(p).resolve()) for p in self.hd_pack_dirs))
                 if runtime_mod_patch is not None:
                     cfg_lines.append(f"mod_patch={runtime_mod_patch.resolve()}")
+                for mslot1, mlabel in sorted(live_mod_hud_names.items()):
+                    if mlabel:
+                        cfg_lines.append(f"mod_name_{mslot1}={mlabel}")
+                for mslot1, mid_val in sorted(live_mod_hud_ids.items()):
+                    if mid_val:
+                        cfg_lines.append(f"mod_id_{mslot1}={mid_val}")
                 for act_k, key_tok in active_kb1.items():
                     cfg_lines.append(f"kb1_{act_k}={key_tok}")
                 for act_k, key_tok in active_kb2.items():
@@ -4652,6 +5058,7 @@ class LiveBattleSession:
                 cfg_path = build_play_config(
                     key_scheme=self.key_scheme,
                     custom_kb=self.custom_kb,
+                    custom_kb2=self.custom_kb2,
                     custom_pad=self.custom_pad,
                     zoom=self.zoom,
                     sound_on=self.sound_on,
@@ -4678,6 +5085,7 @@ class LiveBattleSession:
                     ai_badge=ai_badge,
                     build_state=build_state_s,
                     compat_manual=self.compat_manual,
+                    debug_hitboxes=self.debug_hitboxes,
                     record_replay=enable_replay,
                     mod_patch=(str(runtime_mod_patch.resolve()).replace("\\", "/") if runtime_mod_patch is not None else ""),
                     flexible_roster=use_flex,
@@ -4834,6 +5242,7 @@ class LiveBattleSession:
                             slot_badges=msg.get("slot_badges") or slot_badges,
                             ai_ports=msg.get("ai_ports") or ai_ports_init,
                             char_mod=(self.char_mod_path.name if self.char_mod_path is not None else ""),
+                            char_mods=active_char_mods_meta,
                         )
                         plog(
                             f"match_start anchor={anchor} mode={recorder.mode} flex={recorder.flexible_roster} "
@@ -5006,6 +5415,12 @@ class LiveBattleSession:
                 self._emit({"state": "error", "text": tr(self.lang, "sess_error", err=self.error)})
         finally:
             self.stop()
+            if self._live_keys_path is not None:
+                try:
+                    self._live_keys_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                self._live_keys_path = None
             _console("[Session] Emulator closed, returning to launcher.")
             if self.saved_replays:
                 self._emit({
@@ -5017,7 +5432,13 @@ class LiveBattleSession:
 
 
 # ---- Polished Native Dark Tkinter Launcher GUI -----------------------------
-def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, initial_char_mod: str | None = None) -> None:
+def run_gui(
+    *,
+    default_lang: str | None = None,
+    force_lang: str | None = None,
+    initial_char_mod: str | None = None,
+    post_update_wait: int = 0,
+) -> None:
     import ctypes
     import tkinter as tk
     from tkinter import filedialog, font as tkfont, messagebox, ttk
@@ -5043,7 +5464,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
     else:
         init_lang = detect_default_lang()
 
-    mutex_handle = _acquire_single_instance_mutex()
+    mutex_handle = _acquire_single_instance_mutex(wait_old_pid=post_update_wait)
     if mutex_handle is False:
         r_tmp = tk.Tk()
         r_tmp.withdraw()
@@ -5277,11 +5698,22 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
     live_pads_state: dict[int, dict[str, Any]] = main_pad_poller.poll_all(init_lang)
     raw_enabled_packs = settings.get("enabled_hd_packs")
     enabled_hd_packs_state: list[str] = [str(x) for x in raw_enabled_packs] if isinstance(raw_enabled_packs, list) else []
+    raw_hd_order = settings.get("hd_pack_order")
+    hd_pack_order_state: list[str] = [str(x) for x in raw_hd_order] if isinstance(raw_hd_order, list) else []
+    raw_disabled_cms = settings.get("disabled_char_mods")
+    disabled_char_mods_state: list[str] = [str(x) for x in raw_disabled_cms] if isinstance(raw_disabled_cms, list) else []
     active_char_mod_state: dict[str, str] = {"id": str(initial_char_mod or settings.get("active_char_mod") or "").strip()}
     mod_subscriptions_state: list[dict[str, str]] = _get_mod_subs_mod().normalize_saved_subscriptions(
         settings.get("mod_subscriptions")
     )
     subs_feed_cache: dict[str, dict[str, Any]] = {}
+    _upd_mod_init = _get_updater_mod()
+    update_settings_state: dict[str, Any] = (
+        _upd_mod_init.normalize_update_settings(settings.get("update"))
+        if _upd_mod_init is not None
+        else (dict(settings.get("update")) if isinstance(settings.get("update"), dict) else {})
+    )
+    update_plan_holder: dict[str, Any] = {"plan": None}
     idle_status: dict[str, Any] = {"key": "status_ready_no_rom", "kw": {}, "fg": ACCENT_HI}
 
     def set_idle_status(key: str, fg_color: str, **kw: Any) -> None:
@@ -5321,9 +5753,13 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             "sound_on": bool(sound_var.get()),
             "hd_renderer": bool(hd_var.get()),
             "enabled_hd_packs": list(enabled_hd_packs_state),
+            "hd_pack_order": list(hd_pack_order_state),
+            "disabled_char_mods": list(disabled_char_mods_state),
             "active_char_mod": active_char_mod_state["id"],
             "mod_subscriptions": [dict(s) for s in mod_subscriptions_state],
+            **({"update": dict(update_settings_state)} if update_settings_state else {}),
             "compat_manual": bool(compat_manual_var.get()),
+            "debug_hitboxes": bool(debug_hitboxes_var.get()),
             "record_replay": bool(record_replay_var.get()),
         }
         save_user_settings(data)
@@ -5346,6 +5782,24 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
         highlightthickness=1,
     )
     hdr_ver_lbl.pack(side="left", padx=(8, 0), pady=2)
+
+    btn_update: tk.Button | None = None
+    if _upd_mod_init is not None:
+        btn_update = tk.Button(
+            hdr,
+            text=L("btn_update_check"),
+            font=FONT_PILL,
+            bg="#1b2d4b",
+            fg=MUTED,
+            activebackground=ACCENT,
+            activeforeground="white",
+            relief="flat",
+            padx=8,
+            pady=2,
+            bd=0,
+            cursor="hand2",
+        )
+        btn_update.pack(side="left", padx=(6, 0), pady=2)
 
     lang_pill = tk.Frame(hdr, bg=CARD2, highlightbackground=BORDER, highlightthickness=1)
     lang_pill.pack(side="right", padx=(10, 0), pady=2)
@@ -5522,13 +5976,17 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
         return resolved.stem
 
     def _build_char_map(lang_code: str) -> dict[str, str]:
-        mod_name = _get_active_char_mod_display_name()
         out: dict[str, str] = {tr(lang_code, "random_char"): "random"}
-        if mod_name:
-            out[f"★ {mod_name} [Mod]"] = "20"
-        for cid in CHAR_IDS:
-            if mod_name and cid == 20:
+        dis = set(disabled_char_mods_state)
+        for m in scan_char_mods_launcher():
+            if m["id"] in dis:
                 continue
+            if m.get("project_kind") == "vanilla_mod":
+                tag = "技能Mod" if lang_code == "zh" else "Skill Mod"
+                out[f"⚡ {m['name']} [{tag}]"] = f"mod:{m['id']}"
+            else:
+                out[f"★ {m['name']} [Mod]"] = f"mod:{m['id']}"
+        for cid in CHAR_IDS:
             out[get_char_name(cid, lang_code)] = str(cid)
         return out
 
@@ -5555,9 +6013,9 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
 
     def _build_short_style_map(lang_code: str) -> tuple[dict[str, int], dict[int, str]]:
         if lang_code == "en":
-            items = [(-1, "🎲 Random Style"), (0, "⚡ Rushdown"), (1, "🛡 Fortress"), (2, "🎯 Footsies"), (3, "🌀 Trickster")]
+            items = [(-1, "🎲 Random Persona"), (0, "👑 All-Rounder"), (1, "🛡 Anti-Boss"), (2, "⚡ Guard-Breaker"), (3, "🌀 Wildcard")]
         else:
-            items = [(-1, "🎲 随机流派"), (0, "⚡ 猛攻压制"), (1, "🛡 铁壁防反"), (2, "🎯 灵巧立回"), (3, "🌀 奇袭变招")]
+            items = [(-1, "🎲 随机分身"), (0, "👑 全能纳什"), (1, "🛡 破Boss反压"), (2, "⚡ 破防进攻"), (3, "🌀 乱战奇袭")]
         return {lb: sid for sid, lb in items}, {sid: lb for sid, lb in items}
 
     char_label_to_id: dict[str, str] = _build_char_map(init_lang)
@@ -5654,7 +6112,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
 
     chk_single_lane = tk.Checkbutton(
         r_stage,
-        text=("Single Lane" if init_lang == "en" else "单线模式 (1v1 V2.4)"),
+        text=("Single Lane" if init_lang == "en" else "单线模式 (1v1 V2.7)"),
         variable=single_lane_var,
         font=FONT_SMALL,
         bg=CARD,
@@ -5703,6 +6161,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
     sound_var = tk.BooleanVar(value=bool(settings.get("sound_on", True)))
     hd_var = tk.BooleanVar(value=bool(settings.get("hd_renderer", _has_hd_client())))
     compat_manual_var = tk.BooleanVar(value=bool(settings.get("compat_manual", False)))
+    debug_hitboxes_var = tk.BooleanVar(value=bool(settings.get("debug_hitboxes", False)))
     record_replay_var = tk.BooleanVar(value=bool(settings.get("record_replay", True)))
 
     # --- Display / Graphics Options (strictly visual settings) ---
@@ -5838,11 +6297,29 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
         cursor="hand2",
     )
 
+    btn_hitbox_badge = tk.Button(
+        r5,
+        text=L("pill_hitbox_on"),
+        font=FONT_SMALL,
+        bg="#11382a",
+        fg=GREEN,
+        activebackground="#1a523e",
+        activeforeground=GREEN,
+        relief="flat",
+        padx=8,
+        pady=2,
+        cursor="hand2",
+    )
+
     def refresh_manual_badge(*_: Any) -> None:
         if compat_manual_var.get():
             btn_manual_warn.pack(side="right", padx=(0, 6))
         else:
             btn_manual_warn.pack_forget()
+        if debug_hitboxes_var.get():
+            btn_hitbox_badge.pack(side="right", padx=(0, 6))
+        else:
+            btn_hitbox_badge.pack_forget()
 
     # --- Right Card 1: Current Match Lineup, Beginner Quick-Tips & Full Guide Button ---
     card_takeover = tk.Frame(right, bg=CARD, padx=12, pady=9, highlightbackground=BORDER, highlightthickness=1)
@@ -6611,7 +7088,8 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                     zoom=int(zoom_var.get()),
                     sound_on=bool(sound_var.get()),
                     hd_renderer=bool(hd_var.get()),
-                    hd_pack_dirs=resolve_enabled_hd_pack_dirs(enabled_hd_packs_state),
+                    hd_pack_dirs=resolve_enabled_hd_pack_dirs(enabled_hd_packs_state, order_ids=hd_pack_order_state),
+                    debug_hitboxes=bool(debug_hitboxes_var.get()),
                 )
                 replay_proc_holder["cur"] = proc
                 set_idle_status("rep_playing_status", GOLD, matchup=item.get("matchup_disp", item["matchup_cn"]))
@@ -6698,13 +7176,24 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             parts.append(L("hdp_layer_l4", n=l4_cnt))
         return " · ".join(parts)
 
-    def refresh_char_roster_dropdowns(*, auto_select_mod_for_p1: bool = False) -> None:
+    def refresh_char_roster_dropdowns(
+        *,
+        auto_select_mod_for_p1: bool = False,
+        select_mod_id_for_p1: str | None = None,
+    ) -> None:
         cur = lang_var.get()
-        if auto_select_mod_for_p1 and _get_active_char_mod_display_name():
+        new_char_map = _build_char_map(cur)
+        valid_ids = set(new_char_map.values())
+        target_p1_mod = str(select_mod_id_for_p1 or (active_char_mod_state["id"] if auto_select_mod_for_p1 else "") or "").strip()
+        if target_p1_mod and f"mod:{target_p1_mod}" in valid_ids:
             for smap in roster_by_mode.values():
                 if 0 in smap:
-                    smap[0].char_id = "20"
-        new_char_map = _build_char_map(cur)
+                    smap[0].char_id = f"mod:{target_p1_mod}"
+        # Gracefully reset any seat pointing to an uninstalled/removed Mod
+        for smap in roster_by_mode.values():
+            for sc in smap.values():
+                if sc.char_id not in valid_ids:
+                    sc.char_id = "random"
         char_label_to_id.clear()
         char_label_to_id.update(new_char_map)
         id_to_char_lbl = {cid: lbl for lbl, cid in new_char_map.items()}
@@ -6718,6 +7207,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 cb_c.configure(values=new_char_vals)
                 var_c.set(id_to_char_lbl.get(cur_seats[sl].char_id, new_char_vals[0]))
         refresh_takeover_guide()
+        refresh_mods_summary()
 
     def refresh_mods_summary() -> None:
         all_packs = scan_hd_packs()
@@ -6726,17 +7216,15 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
         enabled_set = set(enabled_hd_packs_state)
         active_hd = [p for p in all_packs if p["id"] in enabled_set]
 
-        cur_cm = active_char_mod_state["id"]
-        cm_name = ""
-        if cur_cm:
-            resolved_cm = resolve_char_mod_path(cur_cm)
-            if resolved_cm is None:
-                active_char_mod_state["id"] = ""
-            else:
-                cm_name = _get_active_char_mod_display_name() or resolved_cm.stem
+        cm_all = scan_char_mods_launcher()
+        cm_ids = {m["id"] for m in cm_all}
+        disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x in cm_ids]
+        cm_cnt = sum(1 for m in cm_all if m["id"] not in disabled_char_mods_state)
+        if active_char_mod_state["id"] and resolve_char_mod_path(active_char_mod_state["id"]) is None:
+            active_char_mod_state["id"] = ""
 
         sub_cnt = len(mod_subscriptions_state)
-        if not active_hd and not cm_name and sub_cnt == 0:
+        if not active_hd and cm_cnt == 0 and sub_cnt == 0:
             mods_summary_var.set(L("mods_sum_vanilla"))
             lbl_mods_summary.configure(fg=MUTED)
             return
@@ -6751,8 +7239,8 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
         else:
             parts.append(L("mods_sum_hd_proc"))
 
-        if cm_name:
-            parts.append(L("mods_sum_char", name=cm_name))
+        if cm_cnt > 0:
+            parts.append(L("mods_sum_char", n=cm_cnt))
         else:
             parts.append(L("mods_sum_char_van"))
 
@@ -6760,7 +7248,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             parts.append(L("mods_sum_subs", n=sub_cnt))
 
         mods_summary_var.set(" · ".join(parts))
-        lbl_mods_summary.configure(fg=GREEN if (active_hd or cm_name) else ACCENT_HI)
+        lbl_mods_summary.configure(fg=GREEN if (active_hd or cm_cnt > 0) else ACCENT_HI)
 
     def open_mods_hub_dialog(initial_tab: str = "hd") -> None:
         cur_lang = lang_var.get()
@@ -6806,9 +7294,11 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             hd_ids = {p["id"] for p in hd_all}
             enabled_hd_packs_state[:] = [pid for pid in enabled_hd_packs_state if pid in hd_ids]
             cm_all = scan_char_mods_launcher()
+            cm_ids = {m["id"] for m in cm_all}
+            disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x in cm_ids]
             if active_char_mod_state["id"] and resolve_char_mod_path(active_char_mod_state["id"]) is None:
                 active_char_mod_state["id"] = ""
-            cm_on = 1 if active_char_mod_state["id"] else 0
+            cm_on = sum(1 for m in cm_all if m["id"] not in disabled_char_mods_state)
             sub_cnt = len(mod_subscriptions_state)
             badge_var.set(
                 L(
@@ -6852,6 +7342,79 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             cvs.bind("<Configure>", lambda ev, c=cvs, w=win_id: c.itemconfigure(w, width=ev.width))
             return cvs, inn
 
+        CARD_OFF = "#101827"
+        BORDER_ON = "#1f5e3b"
+        BORDER_OFF = "#222d42"
+
+        def _create_pill_switch(
+            parent: tk.Widget,
+            initial_on: bool,
+            card_bg: str,
+            on_click: Callable[[], None],
+        ) -> tuple[tk.Canvas, Callable[[bool, str], None]]:
+            sw_w = max(38, sx(42))
+            sw_h = max(20, sx(22))
+            pad = max(2, sx(2))
+            cvs = tk.Canvas(
+                parent,
+                width=sw_w,
+                height=sw_h,
+                bg=card_bg,
+                highlightthickness=0,
+                bd=0,
+                cursor="hand2",
+            )
+            st = {"on": bool(initial_on), "hover": False, "bg": card_bg}
+
+            def _redraw() -> None:
+                cvs.delete("all")
+                cvs.configure(bg=st["bg"])
+                is_on = st["on"]
+                track_col = ("#22c55e" if st["hover"] else "#16a34a") if is_on else ("#475569" if st["hover"] else "#334155")
+                r = sw_h // 2
+                # Rounded pill track
+                cvs.create_oval(1, 1, sw_h - 1, sw_h - 1, fill=track_col, outline=track_col)
+                cvs.create_oval(sw_w - sw_h + 1, 1, sw_w - 1, sw_h - 1, fill=track_col, outline=track_col)
+                cvs.create_rectangle(r, 1, sw_w - r, sw_h - 1, fill=track_col, outline=track_col)
+                # Sliding circular knob
+                knob_d = sw_h - pad * 2 - 2
+                kx0 = (sw_w - pad - 1 - knob_d) if is_on else (pad + 1)
+                ky0 = pad + 1
+                knob_col = "#ffffff" if is_on else "#cbd5e1"
+                cvs.create_oval(kx0, ky0, kx0 + knob_d, ky0 + knob_d, fill=knob_col, outline=knob_col)
+
+            def _set_state(new_on: bool, new_bg: str) -> None:
+                st["on"] = bool(new_on)
+                st["bg"] = new_bg
+                _redraw()
+
+            cvs.bind("<Button-1>", lambda _e: on_click())
+            cvs.bind("<Enter>", lambda _e: (st.__setitem__("hover", True), _redraw()))
+            cvs.bind("<Leave>", lambda _e: (st.__setitem__("hover", False), _redraw()))
+            _redraw()
+            return cvs, _set_state
+
+        def _set_hd_pack_enabled(pack_id: str, enable: bool) -> None:
+            if enable:
+                if pack_id not in enabled_hd_packs_state:
+                    enabled_hd_packs_state.append(pack_id)
+            else:
+                enabled_hd_packs_state[:] = [x for x in enabled_hd_packs_state if x != pack_id]
+            _update_header_and_tabs()
+            persist_current_settings()
+
+        def _set_char_mod_enabled(mod_id: str, enable: bool) -> None:
+            if enable:
+                disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x != mod_id]
+            else:
+                if mod_id not in disabled_char_mods_state:
+                    disabled_char_mods_state.append(mod_id)
+                if active_char_mod_state["id"] == mod_id:
+                    active_char_mod_state["id"] = ""
+            _update_header_and_tabs()
+            refresh_char_roster_dropdowns(auto_select_mod_for_p1=False)
+            persist_current_settings()
+
         # =====================================================================
         # TAB 1: HD PACKS (L3 Stages/Portraits + L4 Fighters)
         # =====================================================================
@@ -6879,16 +7442,108 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 padx=10,
                 pady=4,
             ).pack(fill="x", side="top", padx=16, pady=(0, 4))
+
+        hd_batch_bar = tk.Frame(tab_hd, bg=CARD2, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=5)
+        hd_batch_var = tk.StringVar(value="")
+        tk.Label(hd_batch_bar, textvariable=hd_batch_var, font=FONT_SMALL, bg=CARD2, fg=ACCENT_HI, anchor="w").pack(side="left", fill="x", expand=True)
+        btn_hd_dis_all = tk.Button(
+            hd_batch_bar,
+            text=L("mod_btn_disable_all"),
+            font=FONT_SMALL,
+            bg="#2a3449",
+            fg="#fde68a",
+            activebackground="#475569",
+            activeforeground="white",
+            relief="flat",
+            padx=9,
+            pady=1,
+            cursor="hand2",
+        )
+        btn_hd_dis_all.pack(side="right", padx=(6, 0))
+        btn_hd_en_all = tk.Button(
+            hd_batch_bar,
+            text=L("mod_btn_enable_all"),
+            font=FONT_SMALL,
+            bg="#155e37",
+            fg="#bbf7d0",
+            activebackground="#16a34a",
+            activeforeground="white",
+            relief="flat",
+            padx=9,
+            pady=1,
+            cursor="hand2",
+        )
+        btn_hd_en_all.pack(side="right")
+
+        def _launch_hd_studio() -> None:
+            studio_script = ROOT / "hd_studio" / "run_hd_studio.py"
+            if not studio_script.is_file():
+                messagebox.showinfo(
+                    "HD Studio",
+                    "未找到高清工坊脚本 (hd_studio/run_hd_studio.py)。" if cur_lang != "en" else "HD Studio script not found.",
+                    parent=dlg,
+                )
+                return
+            subprocess.Popen(
+                [sys.executable, str(studio_script)],
+                cwd=str(ROOT),
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+
+        btn_open_hd_studio = tk.Button(
+            hd_batch_bar,
+            text="🎨 高清工坊" if cur_lang != "en" else "🎨 HD Studio",
+            font=FONT_SMALL,
+            bg="#312e81",
+            fg="#c7d2fe",
+            activebackground="#4f46e5",
+            activeforeground="white",
+            relief="flat",
+            padx=10,
+            pady=1,
+            cursor="hand2",
+            command=_launch_hd_studio,
+        )
+        btn_open_hd_studio.pack(side="right", padx=(0, 8))
+
         hd_canvas, hd_inner = _make_scroll_area(tab_hd)
 
+        def _refresh_hd_batch_bar(packs: list[dict[str, Any]]) -> None:
+            if not packs:
+                if hd_batch_bar.winfo_ismapped():
+                    hd_batch_bar.pack_forget()
+                return
+            on_cnt = sum(1 for p in packs if p["id"] in enabled_hd_packs_state)
+            hd_batch_var.set(L("mod_bar_hd", on=on_cnt, tot=len(packs)))
+            if not hd_batch_bar.winfo_ismapped():
+                hd_batch_bar.pack(fill="x", side="top", padx=16, pady=(2, 4), before=hd_canvas.master)
+
         def rebuild_hd_tab() -> None:
+            prev_y = hd_canvas.yview()[0] if hd_inner.winfo_children() else 0.0
             for ch in hd_inner.winfo_children():
                 ch.destroy()
             packs = scan_hd_packs()
+            if hd_pack_order_state:
+                rank_map = {pid_o: idx_o for idx_o, pid_o in enumerate(hd_pack_order_state)}
+                packs.sort(key=lambda item: (rank_map.get(item["id"], 9999), -int(item.get("priority", 100)), str(item.get("id", "")).lower()))
+            hd_pack_order_state[:] = [p["id"] for p in packs]
             installed_ids = {p["id"] for p in packs}
             enabled_hd_packs_state[:] = [pid for pid in enabled_hd_packs_state if pid in installed_ids]
             enabled_set = set(enabled_hd_packs_state)
             _update_header_and_tabs()
+            _refresh_hd_batch_bar(packs)
+
+            def _set_all_hd(enable: bool) -> None:
+                if enable:
+                    enabled_hd_packs_state[:] = [p["id"] for p in packs]
+                else:
+                    enabled_hd_packs_state.clear()
+                persist_current_settings()
+                rebuild_hd_tab()
+                rebuild_subs_list_only()
+
+            btn_hd_en_all.configure(command=lambda: _set_all_hd(True))
+            btn_hd_dis_all.configure(command=lambda: _set_all_hd(False))
 
             if not packs:
                 empty_card = tk.Frame(hd_inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=20, pady=28)
@@ -6904,48 +7559,99 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 ).pack(fill="x")
                 return
 
-            for pk in packs:
+            def _add_hd_card(pk: dict[str, Any]) -> None:
                 pid = pk["id"]
                 pname = pk["name_en"] if cur_lang == "en" else pk["name"]
                 pdesc = pk["description_en"] if cur_lang == "en" else pk["description"]
-                var = tk.BooleanVar(value=(pid in enabled_set))
+                is_on_box = {"v": pid in enabled_set}
+                c_bg = CARD if is_on_box["v"] else CARD_OFF
+                c_bd = BORDER_ON if is_on_box["v"] else BORDER_OFF
 
-                card = tk.Frame(hd_inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+                card = tk.Frame(hd_inner, bg=c_bg, highlightbackground=c_bd, highlightthickness=1, padx=12, pady=8)
                 card.pack(fill="x", pady=(0, 8))
-                top_row = tk.Frame(card, bg=CARD)
+                top_row = tk.Frame(card, bg=c_bg)
                 top_row.pack(fill="x")
 
-                def _on_toggle(pack_id: str = pid, v: tk.BooleanVar = var) -> None:
-                    if v.get():
-                        if pack_id not in enabled_hd_packs_state:
-                            enabled_hd_packs_state.append(pack_id)
-                    else:
-                        enabled_hd_packs_state[:] = [x for x in enabled_hd_packs_state if x != pack_id]
-                    _update_header_and_tabs()
-                    persist_current_settings()
+                badge_row = tk.Frame(card, bg=c_bg)
+                desc_lbl_holder: list[tk.Label] = []
+                meta_lbl_holder: list[tk.Label] = []
 
-                tk.Checkbutton(
+                def _apply_hd_visual() -> None:
+                    on = is_on_box["v"]
+                    bg_now = CARD if on else CARD_OFF
+                    bd_now = BORDER_ON if on else BORDER_OFF
+                    card.configure(bg=bg_now, highlightbackground=bd_now)
+                    top_row.configure(bg=bg_now)
+                    badge_row.configure(bg=bg_now)
+                    sw_set(on, bg_now)
+                    status_lbl.configure(
+                        text=L("mod_status_on") if on else L("mod_status_off"),
+                        bg="#133322" if on else "#1e293b",
+                        fg=GREEN if on else MUTED,
+                    )
+                    title_lbl.configure(bg=bg_now, fg=FG if on else MUTED)
+                    for ml in meta_lbl_holder:
+                        ml.configure(bg=bg_now)
+                    for dl in desc_lbl_holder:
+                        dl.configure(bg=bg_now)
+
+                def _do_toggle_hd() -> None:
+                    is_on_box["v"] = not is_on_box["v"]
+                    _set_hd_pack_enabled(pid, is_on_box["v"])
+                    _apply_hd_visual()
+                    _refresh_hd_batch_bar(packs)
+                    if active_tab["key"] == "subs":
+                        rebuild_subs_list_only()
+
+                sw_cvs, sw_set = _create_pill_switch(top_row, is_on_box["v"], c_bg, _do_toggle_hd)
+                sw_cvs.pack(side="left", padx=(0, 8))
+
+                status_lbl = tk.Label(
+                    top_row,
+                    text=L("mod_status_on") if is_on_box["v"] else L("mod_status_off"),
+                    font=FONT_SMALL,
+                    bg="#133322" if is_on_box["v"] else "#1e293b",
+                    fg=GREEN if is_on_box["v"] else MUTED,
+                    padx=7,
+                    pady=1,
+                    cursor="hand2",
+                )
+                status_lbl.pack(side="left", padx=(0, 8))
+                status_lbl.bind("<Button-1>", lambda _e: _do_toggle_hd())
+
+                title_lbl = tk.Label(
                     top_row,
                     text=f"{pname}  v{pk['version']}",
-                    variable=var,
-                    command=_on_toggle,
                     font=FONT_BOLD,
-                    bg=CARD,
-                    fg=FG,
-                    selectcolor=CARD2,
-                    activebackground=CARD,
-                    activeforeground=GREEN,
+                    bg=c_bg,
+                    fg=FG if is_on_box["v"] else MUTED,
+                    anchor="w",
                     cursor="hand2",
-                ).pack(side="left")
+                )
+                title_lbl.pack(side="left", fill="x", expand=True)
+                title_lbl.bind("<Button-1>", lambda _e: _do_toggle_hd())
 
-                def _on_remove(pack_id: str = pid, disp: str = pname) -> None:
-                    if not messagebox.askyesno(L("hdp_rm_title"), L("hdp_rm_msg", name=disp), parent=dlg):
+                def _on_remove() -> None:
+                    if not messagebox.askyesno(L("hdp_rm_title"), L("hdp_rm_msg", name=pname), parent=dlg):
                         return
-                    if remove_hd_pack(pack_id):
-                        enabled_hd_packs_state[:] = [x for x in enabled_hd_packs_state if x != pack_id]
+                    if remove_hd_pack(pid):
+                        enabled_hd_packs_state[:] = [x for x in enabled_hd_packs_state if x != pid]
                         persist_current_settings()
                         rebuild_hd_tab()
                         rebuild_subs_list_only()
+
+                def _on_move_order(delta: int) -> None:
+                    if pid not in hd_pack_order_state:
+                        return
+                    idx_cur = hd_pack_order_state.index(pid)
+                    idx_new = idx_cur + delta
+                    if 0 <= idx_new < len(hd_pack_order_state):
+                        hd_pack_order_state[idx_cur], hd_pack_order_state[idx_new] = (
+                            hd_pack_order_state[idx_new],
+                            hd_pack_order_state[idx_cur],
+                        )
+                        persist_current_settings()
+                        rebuild_hd_tab()
 
                 tk.Button(
                     top_row,
@@ -6956,36 +7662,80 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                     activebackground=RED,
                     activeforeground="white",
                     relief="flat",
-                    padx=8,
-                    pady=1,
+                    padx=9,
+                    pady=2,
                     cursor="hand2",
                     command=_on_remove,
-                ).pack(side="right")
+                ).pack(side="right", padx=(6, 0))
+                tk.Button(
+                    top_row,
+                    text="↓",
+                    font=FONT_SMALL,
+                    bg="#1e293b",
+                    fg="#cbd5e1",
+                    activebackground="#334155",
+                    activeforeground="white",
+                    relief="flat",
+                    padx=6,
+                    pady=2,
+                    cursor="hand2",
+                    command=lambda: _on_move_order(1),
+                ).pack(side="right", padx=(3, 0))
+                tk.Button(
+                    top_row,
+                    text="↑",
+                    font=FONT_SMALL,
+                    bg="#1e293b",
+                    fg="#cbd5e1",
+                    activebackground="#334155",
+                    activeforeground="white",
+                    relief="flat",
+                    padx=6,
+                    pady=2,
+                    cursor="hand2",
+                    command=lambda: _on_move_order(-1),
+                ).pack(side="right", padx=(6, 0))
 
-                badge_row = tk.Frame(card, bg=CARD)
-                badge_row.pack(fill="x", pady=(3, 0), padx=(22, 0))
+                badge_row.pack(fill="x", pady=(4, 0), padx=(sx(50), 0))
                 if pk["stages_cnt"] > 0:
                     tk.Label(badge_row, text=L("hdp_layer_stages", n=pk["stages_cnt"]), font=FONT_SMALL, bg="#172b4d", fg=ACCENT_HI, padx=6, pady=1).pack(side="left", padx=(0, 6))
                 if pk["portraits_cnt"] > 0:
                     tk.Label(badge_row, text=L("hdp_layer_portraits", n=pk["portraits_cnt"]), font=FONT_SMALL, bg="#332712", fg=GOLD, padx=6, pady=1).pack(side="left", padx=(0, 6))
                 if pk["l4_fighters_cnt"] > 0:
                     tk.Label(badge_row, text=L("hdp_layer_l4", n=pk["l4_fighters_cnt"]), font=FONT_SMALL, bg="#133322", fg=GREEN, padx=6, pady=1).pack(side="left", padx=(0, 6))
+                if pk.get("custom_fighters_cnt", 0) > 0:
+                    cf_lbl = (
+                        f"🆕 自定义角色 ×{pk['custom_fighters_cnt']}"
+                        if cur_lang != "en"
+                        else f"🆕 Custom Fighters ×{pk['custom_fighters_cnt']}"
+                    )
+                    tk.Label(badge_row, text=cf_lbl, font=FONT_SMALL, bg="#2e1065", fg="#d8b4fe", padx=6, pady=1).pack(side="left", padx=(0, 6))
                 meta_txt = f"{pk['size_mb']:.1f} MB · {L('hdp_priority', p=pk['priority'])}"
                 if pk["author"]:
                     meta_txt += f" · {pk['author']}"
-                tk.Label(badge_row, text=meta_txt, font=FONT_SMALL, bg=CARD, fg=MUTED).pack(side="left", padx=(4, 0))
+                ml = tk.Label(badge_row, text=meta_txt, font=FONT_SMALL, bg=c_bg, fg=MUTED)
+                ml.pack(side="left", padx=(4, 0))
+                meta_lbl_holder.append(ml)
 
                 if pdesc:
-                    tk.Label(
+                    dl = tk.Label(
                         card,
                         text=pdesc,
                         font=FONT_SMALL,
-                        bg=CARD,
+                        bg=c_bg,
                         fg=MUTED,
                         anchor="w",
                         justify="left",
-                        wraplength=sx(760),
-                    ).pack(fill="x", pady=(4, 0), padx=(22, 0))
+                        wraplength=sx(740),
+                    )
+                    dl.pack(fill="x", pady=(4, 0), padx=(sx(50), 0))
+                    desc_lbl_holder.append(dl)
+
+            for pk in packs:
+                _add_hd_card(pk)
+
+            if prev_y > 0.0:
+                hd_canvas.after_idle(lambda y=prev_y: hd_canvas.yview_moveto(y))
 
         # =====================================================================
         # TAB 2: CHARACTER MODS (.yyhchar -> 100% In-RAM Soft-Patch)
@@ -7003,40 +7753,78 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
         )
         cm_sub_lbl.pack(fill="x", side="top", padx=16, pady=(8, 4))
         _bind_auto_wrap(dlg, cm_sub_lbl, pad=36)
-        cm_canvas, cm_inner = _make_scroll_area(tab_char)
-        char_sel_var = tk.StringVar(value=active_char_mod_state["id"])
 
-        def _on_char_select() -> None:
-            active_char_mod_state["id"] = char_sel_var.get()
-            _update_header_and_tabs()
-            refresh_char_roster_dropdowns(auto_select_mod_for_p1=bool(active_char_mod_state["id"]))
-            persist_current_settings()
+        cm_batch_bar = tk.Frame(tab_char, bg=CARD2, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=5)
+        cm_batch_var = tk.StringVar(value="")
+        tk.Label(cm_batch_bar, textvariable=cm_batch_var, font=FONT_SMALL, bg=CARD2, fg=ACCENT_HI, anchor="w").pack(side="left", fill="x", expand=True)
+        btn_cm_dis_all = tk.Button(
+            cm_batch_bar,
+            text=L("mod_btn_disable_all"),
+            font=FONT_SMALL,
+            bg="#2a3449",
+            fg="#fde68a",
+            activebackground="#475569",
+            activeforeground="white",
+            relief="flat",
+            padx=9,
+            pady=1,
+            cursor="hand2",
+        )
+        btn_cm_dis_all.pack(side="right", padx=(6, 0))
+        btn_cm_en_all = tk.Button(
+            cm_batch_bar,
+            text=L("mod_btn_enable_all"),
+            font=FONT_SMALL,
+            bg="#155e37",
+            fg="#bbf7d0",
+            activebackground="#16a34a",
+            activeforeground="white",
+            relief="flat",
+            padx=9,
+            pady=1,
+            cursor="hand2",
+        )
+        btn_cm_en_all.pack(side="right")
+
+        cm_canvas, cm_inner = _make_scroll_area(tab_char)
+
+        def _refresh_cm_batch_bar(mods: list[dict[str, Any]]) -> None:
+            if not mods:
+                if cm_batch_bar.winfo_ismapped():
+                    cm_batch_bar.pack_forget()
+                return
+            dis = set(disabled_char_mods_state)
+            on_cnt = sum(1 for m in mods if m["id"] not in dis)
+            cm_batch_var.set(L("mod_bar_char", on=on_cnt, tot=len(mods)))
+            if not cm_batch_bar.winfo_ismapped():
+                cm_batch_bar.pack(fill="x", side="top", padx=16, pady=(2, 4), before=cm_canvas.master)
 
         def rebuild_char_tab() -> None:
+            prev_y = cm_canvas.yview()[0] if cm_inner.winfo_children() else 0.0
             for ch in cm_inner.winfo_children():
                 ch.destroy()
             mods = scan_char_mods_launcher()
+            cm_ids = {m["id"] for m in mods}
+            disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x in cm_ids]
+            disabled_set = set(disabled_char_mods_state)
             if active_char_mod_state["id"] and resolve_char_mod_path(active_char_mod_state["id"]) is None:
                 active_char_mod_state["id"] = ""
-            char_sel_var.set(active_char_mod_state["id"])
             _update_header_and_tabs()
+            _refresh_cm_batch_bar(mods)
 
-            v_card = tk.Frame(cm_inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
-            v_card.pack(fill="x", pady=(0, 8))
-            tk.Radiobutton(
-                v_card,
-                text=L("cm_vanilla"),
-                variable=char_sel_var,
-                value="",
-                command=_on_char_select,
-                font=FONT_BOLD,
-                bg=CARD,
-                fg=FG,
-                selectcolor=CARD2,
-                activebackground=CARD,
-                activeforeground=ACCENT_HI,
-                cursor="hand2",
-            ).pack(anchor="w")
+            def _set_all_cm(enable: bool) -> None:
+                if enable:
+                    disabled_char_mods_state.clear()
+                else:
+                    disabled_char_mods_state[:] = [m["id"] for m in mods]
+                    active_char_mod_state["id"] = ""
+                refresh_char_roster_dropdowns(auto_select_mod_for_p1=False)
+                persist_current_settings()
+                rebuild_char_tab()
+                rebuild_subs_list_only()
+
+            btn_cm_en_all.configure(command=lambda: _set_all_cm(True))
+            btn_cm_dis_all.configure(command=lambda: _set_all_cm(False))
 
             if not mods:
                 tk.Label(
@@ -7050,32 +7838,92 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 ).pack(fill="x", pady=10, padx=4)
                 return
 
-            for m in mods:
+            def _add_char_card(m: dict[str, Any]) -> None:
                 mid = m["id"]
-                card = tk.Frame(cm_inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=8)
+                is_on_box = {"v": mid not in disabled_set}
+                c_bg = CARD if is_on_box["v"] else CARD_OFF
+                c_bd = BORDER_ON if is_on_box["v"] else BORDER_OFF
+
+                card = tk.Frame(cm_inner, bg=c_bg, highlightbackground=c_bd, highlightthickness=1, padx=12, pady=8)
                 card.pack(fill="x", pady=(0, 8))
-                top_row = tk.Frame(card, bg=CARD)
+                top_row = tk.Frame(card, bg=c_bg)
                 top_row.pack(fill="x")
-                tk.Radiobutton(
+
+                is_skill_mod = (m.get("project_kind") == "vanilla_mod")
+                kind_txt = ("⚡ 技能Mod" if cur_lang != "en" else "⚡ Skill Mod") if is_skill_mod else ("★ 原创角色" if cur_lang != "en" else "★ Fighter")
+                kind_bg = "#31234a" if is_skill_mod else "#1a2c47"
+                kind_fg = "#d8b4fe" if is_skill_mod else ACCENT_HI
+
+                meta_lbl_holder: list[tk.Label] = []
+
+                def _apply_cm_visual() -> None:
+                    on = is_on_box["v"]
+                    bg_now = CARD if on else CARD_OFF
+                    bd_now = BORDER_ON if on else BORDER_OFF
+                    card.configure(bg=bg_now, highlightbackground=bd_now)
+                    top_row.configure(bg=bg_now)
+                    sw_set(on, bg_now)
+                    status_lbl.configure(
+                        text=L("mod_status_on") if on else L("mod_status_off"),
+                        bg="#133322" if on else "#1e293b",
+                        fg=GREEN if on else MUTED,
+                    )
+                    title_lbl.configure(bg=bg_now, fg=FG if on else MUTED)
+                    for ml in meta_lbl_holder:
+                        ml.configure(bg=bg_now)
+
+                def _do_toggle_cm() -> None:
+                    is_on_box["v"] = not is_on_box["v"]
+                    _set_char_mod_enabled(mid, is_on_box["v"])
+                    _apply_cm_visual()
+                    _refresh_cm_batch_bar(mods)
+                    if active_tab["key"] == "subs":
+                        rebuild_subs_list_only()
+
+                sw_cvs, sw_set = _create_pill_switch(top_row, is_on_box["v"], c_bg, _do_toggle_cm)
+                sw_cvs.pack(side="left", padx=(0, 8))
+
+                status_lbl = tk.Label(
+                    top_row,
+                    text=L("mod_status_on") if is_on_box["v"] else L("mod_status_off"),
+                    font=FONT_SMALL,
+                    bg="#133322" if is_on_box["v"] else "#1e293b",
+                    fg=GREEN if is_on_box["v"] else MUTED,
+                    padx=7,
+                    pady=1,
+                    cursor="hand2",
+                )
+                status_lbl.pack(side="left", padx=(0, 6))
+                status_lbl.bind("<Button-1>", lambda _e: _do_toggle_cm())
+
+                tk.Label(
+                    top_row,
+                    text=kind_txt,
+                    font=FONT_SMALL,
+                    bg=kind_bg,
+                    fg=kind_fg,
+                    padx=6,
+                    pady=1,
+                ).pack(side="left", padx=(0, 8))
+
+                title_lbl = tk.Label(
                     top_row,
                     text=f"{m['name']}  v{m['version']}  [{m['kanji'] or mid}]",
-                    variable=char_sel_var,
-                    value=mid,
-                    command=_on_char_select,
                     font=FONT_BOLD,
-                    bg=CARD,
-                    fg=FG,
-                    selectcolor=CARD2,
-                    activebackground=CARD,
-                    activeforeground=GREEN,
+                    bg=c_bg,
+                    fg=FG if is_on_box["v"] else MUTED,
+                    anchor="w",
                     cursor="hand2",
-                ).pack(side="left")
+                )
+                title_lbl.pack(side="left", fill="x", expand=True)
+                title_lbl.bind("<Button-1>", lambda _e: _do_toggle_cm())
 
-                def _on_rm_cm(mod_id: str = mid, disp: str = m["name"]) -> None:
-                    if not messagebox.askyesno(L("cm_rm_title"), L("cm_rm_msg", name=disp), parent=dlg):
+                def _on_rm_cm() -> None:
+                    if not messagebox.askyesno(L("cm_rm_title"), L("cm_rm_msg", name=m["name"]), parent=dlg):
                         return
-                    if remove_char_mod_launcher(mod_id):
-                        if active_char_mod_state["id"] == mod_id:
+                    if remove_char_mod_launcher(mid):
+                        disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x != mid]
+                        if active_char_mod_state["id"] == mid:
                             active_char_mod_state["id"] = ""
                         persist_current_settings()
                         rebuild_char_tab()
@@ -7091,18 +7939,26 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                     activebackground=RED,
                     activeforeground="white",
                     relief="flat",
-                    padx=8,
+                    padx=9,
                     pady=2,
                     cursor="hand2",
                     command=_on_rm_cm,
-                ).pack(side="right")
+                ).pack(side="right", padx=(6, 0))
 
                 meta_txt = (
                     f"{m['title']} · Author: {m['author']} · {m['n_frames']} frames · {m['n_voices']} voices · {m['size_kb']} KB (0 ROM bytes)"
                     if cur_lang == "en"
                     else f"{m['title']} · 作者: {m['author']} · {m['n_frames']} 帧 · {m['n_voices']} 轨配音 · {m['size_kb']} KB (0 字节原版 ROM)"
                 )
-                tk.Label(card, text=meta_txt, font=FONT_SMALL, bg=CARD, fg=MUTED, anchor="w").pack(fill="x", pady=(3, 0), padx=(22, 0))
+                ml = tk.Label(card, text=meta_txt, font=FONT_SMALL, bg=c_bg, fg=MUTED, anchor="w")
+                ml.pack(fill="x", pady=(4, 0), padx=(sx(50), 0))
+                meta_lbl_holder.append(ml)
+
+            for m in mods:
+                _add_char_card(m)
+
+            if prev_y > 0.0:
+                cm_canvas.after_idle(lambda y=prev_y: cm_canvas.yview_moveto(y))
 
         # =====================================================================
         # TAB 3: SUBSCRIPTIONS & ONLINE MOD LIST (Zero Hardcoded URLs!)
@@ -7240,7 +8096,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
 
         subs_canvas, subs_inner = _make_scroll_area(tab_subs)
 
-        def _is_remote_item_installed(item: dict[str, Any]) -> bool:
+        def _find_installed_remote_item(item: dict[str, Any]) -> tuple[str, str] | None:
             installed_hd = scan_hd_packs()
             installed_cm = scan_char_mods_launcher()
             hint = _sanitize_pack_id(item.get("pack_id_hint") or "").lower()
@@ -7249,20 +8105,20 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             for p in installed_hd:
                 pid_l = p["id"].lower()
                 if hint and pid_l == hint:
-                    return True
+                    return ("hd_pack", p["id"])
                 if fname_stem and (pid_l == fname_stem or fname_stem.replace("-", "_") == pid_l.replace("-", "_")):
-                    return True
+                    return ("hd_pack", p["id"])
                 if item_name and (p["name"].lower() in item_name or p["name_en"].lower() in item_name):
-                    return True
+                    return ("hd_pack", p["id"])
             for m in installed_cm:
                 mid_l = m["id"].lower()
                 if hint and mid_l == hint:
-                    return True
+                    return ("char_mod", m["id"])
                 if fname_stem and mid_l == fname_stem:
-                    return True
+                    return ("char_mod", m["id"])
                 if item_name and m["name"].lower() == item_name:
-                    return True
-            return False
+                    return ("char_mod", m["id"])
+            return None
 
         def _start_download_item(item: dict[str, Any], file_override: dict[str, Any] | None = None) -> None:
             if dl_state["active"]:
@@ -7315,6 +8171,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
 
                         def _done_char() -> None:
                             dl_state["active"] = False
+                            disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x != res["id"]]
                             active_char_mod_state["id"] = res["id"]
                             persist_current_settings()
                             rebuild_char_tab()
@@ -7507,7 +8364,12 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 title_txt = f"{it['name']}  v{it.get('version') or '1.0'}"
                 tk.Label(top_r, text=title_txt, font=FONT_BOLD, bg=CARD, fg=FG, anchor="w").pack(side="left", fill="x", expand=True)
 
-                is_inst = _is_remote_item_installed(it)
+                inst_ref = _find_installed_remote_item(it)
+                is_inst = inst_ref is not None
+                inst_enabled = False
+                if inst_ref is not None:
+                    inst_kind, inst_id = inst_ref
+                    inst_enabled = (inst_id in enabled_hd_packs_state) if inst_kind == "hd_pack" else (inst_id not in disabled_char_mods_state)
                 file_choices = it.get("files") if isinstance(it.get("files"), list) and len(it.get("files")) > 1 else []
                 file_sel_var = tk.StringVar(value="")
                 file_map: dict[str, dict[str, Any]] = {}
@@ -7556,6 +8418,32 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                     command=_do_dl,
                 ).pack(side="right")
 
+                if inst_ref is not None:
+                    def _toggle_from_subs(ref: tuple[str, str] = inst_ref, cur_on: bool = inst_enabled) -> None:
+                        rk, rid = ref
+                        if rk == "hd_pack":
+                            _set_hd_pack_enabled(rid, not cur_on)
+                            rebuild_hd_tab()
+                        else:
+                            _set_char_mod_enabled(rid, not cur_on)
+                            rebuild_char_tab()
+                        rebuild_subs_list_only()
+
+                    tk.Button(
+                        top_r,
+                        text=L("mod_btn_disable") if inst_enabled else L("mod_btn_enable"),
+                        font=FONT_SMALL,
+                        bg="#2a3449" if inst_enabled else "#15803d",
+                        fg="#fde68a" if inst_enabled else "white",
+                        activebackground="#475569" if inst_enabled else "#16a34a",
+                        activeforeground="white",
+                        relief="flat",
+                        padx=10,
+                        pady=2,
+                        cursor="hand2",
+                        command=_toggle_from_subs,
+                    ).pack(side="right", padx=(0, 6))
+
                 meta_parts = []
                 if it.get("category"):
                     meta_parts.append(str(it["category"]))
@@ -7571,7 +8459,15 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 meta_row = tk.Frame(card, bg=CARD)
                 meta_row.pack(fill="x", pady=(3, 0))
                 if is_inst:
-                    tk.Label(meta_row, text="✔ " + ("已安装" if cur_lang == "zh" else "Installed"), font=FONT_SMALL, bg="#133322", fg=GREEN, padx=6, pady=1).pack(side="left", padx=(0, 6))
+                    tk.Label(
+                        meta_row,
+                        text=L("subs_inst_on") if inst_enabled else L("subs_inst_off"),
+                        font=FONT_SMALL,
+                        bg="#133322" if inst_enabled else "#262d3d",
+                        fg=GREEN if inst_enabled else "#fde68a",
+                        padx=6,
+                        pady=1,
+                    ).pack(side="left", padx=(0, 6))
                 tk.Label(meta_row, text=" · ".join(meta_parts), font=FONT_SMALL, bg=CARD, fg=MUTED, anchor="w").pack(side="left", fill="x", expand=True)
 
                 if file_choices:
@@ -7687,6 +8583,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             try:
                 kind, info = import_any_mod_archive(Path(sel), lang=cur_lang)
                 if kind == "char_mod":
+                    disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x != info["id"]]
                     active_char_mod_state["id"] = info["id"]
                     persist_current_settings()
                     rebuild_char_tab()
@@ -7865,7 +8762,26 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 if sl in cur_seats:
                     cur_seats[sl].device = dk
             rebuild_roster_ui(persist=True)
+            persist_current_settings()
             refresh_keymap()
+            active_sess = session_holder.get("cur")
+            if active_sess is not None:
+                live_slot_devs: list[str] | None = None
+                if active_sess.mode == cur_m:
+                    res_devs, _ = resolve_seat_devices(cur_m, cur_seats, live_pads_state)
+                    live_slot_devs = [
+                        res_devs.get(si, "kb1")
+                        if (si in cur_seats and cur_seats[si].brain_kind == "human")
+                        else "none"
+                        for si in range(4)
+                    ]
+                active_sess.push_live_controls(
+                    custom_kb=custom_kb_state,
+                    custom_kb2=custom_kb2_state,
+                    custom_pad=custom_pad_state,
+                    custom_pad_overrides=custom_pad_overrides_state,
+                    slot_devs=live_slot_devs,
+                )
 
         open_controller_hub_dialog(
             root,
@@ -7912,6 +8828,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             lang=lang_var.get(),
             version=LAUNCHER_VERSION,
             compat_manual_var=compat_manual_var,
+            debug_hitboxes_var=debug_hitboxes_var,
             theme=_build_dialog_theme(),
             on_changed=lambda: (refresh_manual_badge(), refresh_takeover_guide(), _maybe_persist()),
             apply_icon=_apply_win32_icon,
@@ -7929,13 +8846,92 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             apply_icon=_apply_win32_icon,
         )
 
+    def _refresh_update_btn() -> None:
+        if btn_update is None:
+            return
+        plan = update_plan_holder.get("plan")
+        skipped = str(update_settings_state.get("skipped_version") or "").strip()
+        if plan is not None and getattr(plan, "is_newer", False) and str(plan.target_version) != skipped:
+            btn_update.configure(
+                text=L("btn_update_new", ver=plan.target_version),
+                bg="#123828",
+                fg=GREEN,
+                activebackground="#166534",
+                activeforeground="white",
+            )
+        else:
+            btn_update.configure(
+                text=L("btn_update_check"),
+                bg="#1b2d4b",
+                fg=MUTED,
+                activebackground=ACCENT,
+                activeforeground="white",
+            )
+
+    def _save_update_cfg(new_cfg: dict[str, Any]) -> None:
+        upd = _get_updater_mod()
+        if upd is None:
+            return
+        update_settings_state.clear()
+        update_settings_state.update(upd.normalize_update_settings(new_cfg))
+        persist_current_settings()
+        _refresh_update_btn()
+
+    def _is_launcher_busy() -> bool:
+        if session_holder.get("cur") is not None:
+            return True
+        rp = replay_proc_holder.get("cur")
+        if rp is not None and rp.poll() is None:
+            return True
+        return False
+
+    def _restart_after_update(_new_ver: str) -> None:
+        upd = _get_updater_mod()
+        if upd is None:
+            return
+        persist_current_settings()
+        stop_replay_viewer()
+        stop_battle()
+        _release_single_instance_mutex(mutex_handle)
+        try:
+            upd.spawn_restarted_launcher(ROOT, lang_var.get(), os.getpid())
+        except Exception as exc:
+            _console(f"[Updater] Failed to auto-restart launcher: {exc}")
+        root.destroy()
+
+    def _open_update_dialog() -> None:
+        upd = _get_updater_mod()
+        if upd is None:
+            return
+
+        def _on_plan(p: Any) -> None:
+            update_plan_holder["plan"] = p
+            _refresh_update_btn()
+
+        upd.open_update_dialog(
+            root,
+            root_dir=ROOT,
+            current_version=LAUNCHER_VERSION,
+            lang=lang_var.get(),
+            update_settings=dict(update_settings_state),
+            on_save_update_settings=_save_update_cfg,
+            is_busy_cb=_is_launcher_busy,
+            on_restart_after_update=_restart_after_update,
+            cached_plan=update_plan_holder.get("plan"),
+            on_plan_updated=_on_plan,
+            apply_icon_cb=_apply_win32_icon,
+        )
+
     btn_ctrl_hub.configure(command=lambda: _open_controller_hub("pair"))
     btn_replays.configure(command=open_replay_library_dialog)
     btn_mods_hub.configure(command=open_mods_hub_dialog)
     btn_help.configure(command=lambda: _open_help_dialog("quickstart"))
+    if btn_update is not None:
+        btn_update.configure(command=_open_update_dialog)
     btn_open_guide.configure(command=lambda: _open_help_dialog("quickstart"))
     btn_advanced.configure(command=_open_advanced_dialog)
     btn_manual_warn.configure(command=_open_advanced_dialog)
+    btn_hitbox_badge.configure(command=_open_advanced_dialog)
 
     def _apply_quick_scenario(brains: tuple[str, ...], devs: tuple[str, ...]) -> None:
         m = mode_var.get()
@@ -8098,11 +9094,11 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
 
             seat_row_widgets[sl] = {"cb_char": cb_c, "var_char": var_c, "cb_brain": cb_b, "ctx": ctx_w}
 
-        # Show 1v1 Single-Lane option only when 1v1 has at least one V2.4 AI seat
-        has_v24_1v1 = (m == "1v1") and any(
+        # Show 1v1 Single-Lane option only when 1v1 has at least one V2.5 AI seat
+        has_v25_1v1 = (m == "1v1") and any(
             cur_seats[s].brain.startswith("v22_") for s in active_slots if s in cur_seats
         )
-        if has_v24_1v1:
+        if has_v25_1v1:
             chk_single_lane.pack(side="left", padx=(10, 0))
         else:
             chk_single_lane.pack_forget()
@@ -8140,8 +9136,10 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             hdr_sub_lbl.configure(text=L("hdr_sub"))
             btn_help.configure(text=L("btn_help"))
             btn_open_guide.configure(text=L("btn_help_card"))
+            _refresh_update_btn()
             btn_advanced.configure(text=L("btn_advanced"))
             btn_manual_warn.configure(text=L("pill_manual_on"))
+            btn_hitbox_badge.configure(text=L("pill_hitbox_on"))
             btn_pick_rom.configure(text=L("btn_pick_rom"))
             btn_start.configure(text=L("btn_start"))
             btn_stop.configure(text=L("btn_stop"))
@@ -8158,7 +9156,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             lbl_col_char.configure(text=("Fighter" if is_en else "参战角色"))
             lbl_col_brain.configure(text=("Player / AI Engine" if is_en else "控制方 / AI 版本"))
             lbl_col_ctx.configure(text=("Controller / Info" if is_en else "控制器 / 说明"))
-            chk_single_lane.configure(text=("Single Lane" if is_en else "单线模式 (1v1 V2.4)"))
+            chk_single_lane.configure(text=("Single Lane" if is_en else "单线模式 (1v1 V2.7)"))
 
             lbl_card3.configure(
                 text=("2. Controllers, Graphics & Mods" if is_en else "二、多人控制器、画面渲染与 Mods")
@@ -8223,6 +9221,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
     sound_var.trace_add("write", lambda *_: _maybe_persist())
     hd_var.trace_add("write", lambda *_: _maybe_persist())
     compat_manual_var.trace_add("write", lambda *_: (refresh_manual_badge(), refresh_takeover_guide(), _maybe_persist()))
+    debug_hitboxes_var.trace_add("write", lambda *_: (refresh_manual_badge(), _maybe_persist()))
     record_replay_var.trace_add("write", lambda *_: _maybe_persist())
 
     # Periodic lightweight 1.5s hot-plug gamepad detector for main launcher status!
@@ -8269,17 +9268,20 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             messagebox.showwarning(L("warn_no_rom_title"), L("warn_no_rom_msg"))
             return
 
-        active_mod_path = resolve_char_mod_path(active_char_mod_state["id"])
-        if active_mod_path is not None and str(info.get("crc32") or "").upper() not in VERIFIED_ROMS:
-            messagebox.showwarning(L("cm_unverified_rom_title"), L("cm_unverified_rom_msg"))
-            return
-
         cur_mode = mode_var.get()
         cur_seats = {
             sl: SeatConfig(sc.slot, sc.char_id, sc.brain, sc.device, sc.style_id)
             for sl, sc in roster_by_mode.get(cur_mode, default_seats_for_mode(cur_mode)).items()
         }
         active_slots = MODE_ACTIVE_SLOTS.get(cur_mode, (0, 3))
+        uses_any_char_mod = any(
+            str(cur_seats[sl].char_id or "").lower().startswith("mod:")
+            for sl in active_slots
+            if sl in cur_seats
+        )
+        if uses_any_char_mod and str(info.get("crc32") or "").upper() not in VERIFIED_ROMS:
+            messagebox.showwarning(L("cm_unverified_rom_title"), L("cm_unverified_rom_msg"))
+            return
         fresh_pads = main_pad_poller.poll_all(lang_var.get())
         live_pads_state.clear()
         live_pads_state.update(fresh_pads)
@@ -8336,8 +9338,9 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
             sound_on=bool(sound_var.get()),
             hd_renderer=bool(hd_var.get()),
             hd_pack_dirs=resolve_enabled_hd_pack_dirs(enabled_hd_packs_state),
-            char_mod_path=active_mod_path,
+            char_mod_path=None,
             compat_manual=bool(compat_manual_var.get()),
+            debug_hitboxes=bool(debug_hitboxes_var.get()),
             preset_key=first_preset_key,
             record_replay=bool(record_replay_var.get()),
             lang=lang_var.get(),
@@ -8406,7 +9409,7 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
     compat_manual_var.set(init_compat_saved)
     refresh_manual_badge()
     rebuild_roster_ui(persist=False)
-    refresh_char_roster_dropdowns(auto_select_mod_for_p1=bool(active_char_mod_state["id"]))
+    refresh_char_roster_dropdowns(select_mod_id_for_p1=(str(initial_char_mod).strip() if initial_char_mod else None))
     refresh_keymap()
     refresh_rom_banner()
     suppress_persist["on"] = False
@@ -8438,13 +9441,55 @@ def run_gui(*, default_lang: str | None = None, force_lang: str | None = None, i
                 root.after(0, lambda: set_idle_status("status_engine_fail", RED, exc=err_s))
         threading.Thread(target=_bg, daemon=True).start()
 
-    if rom_state.get("info"):
+    def start_silent_update_check() -> None:
+        upd = _get_updater_mod()
+        if upd is None or not bool(update_settings_state.get("auto_check", True)):
+            return
+        if not str(upd.DEFAULT_PUBLIC_KEY_HEX or "").strip():
+            return
+        last_ts = float(update_settings_state.get("last_check_ts") or 0.0)
+        if last_ts > 0.0 and (time.time() - last_ts) < float(upd.AUTO_CHECK_INTERVAL_SEC):
+            return
+        srcs = upd.build_source_chain(update_settings_state)
+        if not srcs:
+            return
+
+        def _bg_upd() -> None:
+            try:
+                manifest, src_used, sig_info = upd.fetch_verified_manifest(srcs, timeout=5)
+                plan = upd.plan_update(ROOT, LAUNCHER_VERSION, manifest, src_used, sig_info)
+                signed_mirrors = manifest.get("mirrors") if isinstance(manifest.get("mirrors"), list) else []
+
+                def _apply_bg_res() -> None:
+                    if not root.winfo_exists():
+                        return
+                    update_settings_state["last_check_ts"] = time.time()
+                    if signed_mirrors:
+                        update_settings_state["learned_mirrors"] = upd.normalize_update_settings(
+                            {"learned_mirrors": signed_mirrors}
+                        )["learned_mirrors"]
+                    persist_current_settings()
+                    update_plan_holder["plan"] = plan
+                    _refresh_update_btn()
+
+                root.after(0, _apply_bg_res)
+            except Exception:
+                # Silent by design when offline or unreachable — never disturb the user!
+                pass
+
+        threading.Thread(target=_bg_upd, daemon=True).start()
+
+    if post_update_wait > 0:
+        set_idle_status("status_updated_ok", GREEN, ver=LAUNCHER_VERSION)
+    elif rom_state.get("info"):
         set_idle_status("status_warming", ACCENT_HI)
     else:
         set_idle_status("status_ready_no_rom", ACCENT_HI)
 
     root.after(80, start_backend_preload)
     root.after(250, run_dep_check)
+    if _upd_mod_init is not None:
+        root.after(1800, start_silent_update_check)
 
     root.mainloop()
 
@@ -8464,13 +9509,13 @@ def main() -> None:
     ap.add_argument("--decision-freq", type=int, default=None, choices=(4, 8, 12, 16), help="V2.2 Dual-Rate neutral cadence (4/8/12/16f)")
     ap.add_argument("--single-lane", action="store_true", help="V2.2 native Single-Lane mode (disables lane swaps)")
     ap.add_argument("--clean-rules", action="store_true", default=None, help="Force V2.2 community-clean rules (0 DashB / 0 Mv22 / 0 LnTrap)")
-    ap.add_argument("--p1-char", type=str, default="random", help="random or role id (14..34)")
-    ap.add_argument("--ai-char", "--p2-char", dest="ai_char", type=str, default="random", help="2P char: random or 14..34")
-    ap.add_argument("--cp1-char", type=str, default="random", help="4P CP1 char: random or 14..34")
-    ap.add_argument("--cp2-char", type=str, default="random", help="4P CP2 char: random or 14..34")
-    ap.add_argument("--cp3-char", type=str, default="random", help="1v3 CP3 char: random or 14..34")
+    ap.add_argument("--p1-char", type=str, default="random", help="random, role id (14..34), or mod:<id>")
+    ap.add_argument("--ai-char", "--p2-char", dest="ai_char", type=str, default="random", help="2P char: random, 14..34, or mod:<id>")
+    ap.add_argument("--cp1-char", type=str, default="random", help="4P CP1 char: random, 14..34, or mod:<id>")
+    ap.add_argument("--cp2-char", type=str, default="random", help="4P CP2 char: random, 14..34, or mod:<id>")
+    ap.add_argument("--cp3-char", type=str, default="random", help="1v3 CP3 char: random, 14..34, or mod:<id>")
     ap.add_argument("--stage", type=str, default="random", help="random or even stage id (0..14)")
-    ap.add_argument("--keys", choices=("wasd", "arrows"), default="wasd")
+    ap.add_argument("--keys", choices=("wasd", "arrows", "custom"), default=None)
     ap.add_argument("--zoom", type=int, default=3)
     ap.add_argument("--nosound", action="store_true")
     ap.add_argument("--hd", dest="hd_renderer", action="store_true", default=_has_hd_client(), help="Use Procedural/Modular HD-2D OpenGL client")
@@ -8478,15 +9523,22 @@ def main() -> None:
     ap.add_argument("--hd-packs", type=str, default=None, help="Semicolon-separated external HD Mod Pack directories (default: saved settings)")
     ap.add_argument("--char-mod", type=str, default=None, help="Character Mod ID in char_mods/ or path to .yyhchar (in-RAM soft-patch on verified official ROM)")
     ap.add_argument("--compat-manual", action="store_true")
+    ap.add_argument("--debug-hitboxes", action="store_true", help="Enable real-time 68000 hardware hitbox debug overlay")
     ap.add_argument("--no-replay", action="store_true", help="Disable automatic local replay recording")
     ap.add_argument("--chromeless", action="store_true")
     ap.add_argument("--test-frames", type=int, default=0, help="Auto-exit after N battle frames (for E2E test)")
+    ap.add_argument("--post-update-wait", type=int, default=0, help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     if not args.nogui:
         try:
             _console("[Launcher] Opening Yu Yu Hakusho: Makyou Toitsusen Live AI Launcher...")
-            run_gui(default_lang=args.default_lang, force_lang=args.lang, initial_char_mod=args.char_mod)
+            run_gui(
+                default_lang=args.default_lang,
+                force_lang=args.lang,
+                initial_char_mod=args.char_mod,
+                post_update_wait=int(args.post_update_wait or 0),
+            )
             _console("[Launcher] Closed cleanly.")
         except Exception as exc:
             import traceback
@@ -8534,6 +9586,11 @@ def main() -> None:
 
     eff_freq = preset.decision_freq if args.decision_freq is None else int(args.decision_freq)
     eff_clean = (preset.clean_rules if args.ckpt is None else None) if args.clean_rules is None else bool(args.clean_rules)
+    saved_kb1 = settings.get("custom_kb") if isinstance(settings.get("custom_kb"), dict) else None
+    saved_kb2 = settings.get("custom_kb2") if isinstance(settings.get("custom_kb2"), dict) else None
+    saved_pad = settings.get("custom_pad") if isinstance(settings.get("custom_pad"), dict) else None
+    saved_pad_ov = settings.get("custom_pad_overrides") if isinstance(settings.get("custom_pad_overrides"), dict) else None
+    cli_key_scheme = args.keys if args.keys is not None else ("custom" if saved_kb1 else "wasd")
     sess = LiveBattleSession(
         mode=args.mode,
         ckpt_path=ckpt_path,
@@ -8552,7 +9609,14 @@ def main() -> None:
         cp2_char=args.cp2_char,
         cp3_char=args.cp3_char,
         stage=args.stage,
-        key_scheme=args.keys,
+        key_scheme=cli_key_scheme,
+        custom_kb=(saved_kb1 if cli_key_scheme == "custom" else None),
+        custom_kb2=saved_kb2,
+        custom_pad=saved_pad,
+        custom_pad_overrides=(
+            {int(k): v for k, v in saved_pad_ov.items() if str(k).isdigit() and isinstance(v, dict)}
+            if saved_pad_ov else None
+        ),
         zoom=args.zoom,
         sound_on=not args.nosound,
         hd_renderer=bool(args.hd_renderer),
@@ -8561,8 +9625,9 @@ def main() -> None:
             if args.hd_packs is not None
             else resolve_enabled_hd_pack_dirs(settings=settings)
         ),
-        char_mod_path=resolve_char_mod_path(args.char_mod if args.char_mod is not None else settings.get("active_char_mod")),
+        char_mod_path=(resolve_char_mod_path(args.char_mod) if args.char_mod is not None else None),
         compat_manual=args.compat_manual,
+        debug_hitboxes=(bool(args.debug_hitboxes) or bool(settings.get("debug_hitboxes", False))),
         preset_key=canon_preset,
         record_replay=(not args.no_replay),
         min_replay_frames=(30 if args.test_frames > 0 else 180),

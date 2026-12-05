@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """YYH Character Studio Project Workspace, Original Demo Seeder, Validation, Visual Render & .yyhchar I/O.
 
 100% IP-clean and standalone (ZERO dependency on third-party anime assets!).
@@ -41,7 +45,20 @@ from .demo_generator import (
     CANGFENG_P1_PALETTE,
     generate_cangfeng_assets,
 )
-from .m68k_parametric import default_skills_config
+from .fx_builder import (
+    FX_SPEC_BY_KEY,
+    FX_SPRITE_SPECS,
+    FX_STYLE_IDS,
+    default_fx_config,
+    generate_fx_sprite,
+    import_png_to_fx_canvas,
+    normalize_fx_config,
+)
+from .m68k_parametric import (
+    default_skills_config,
+    detect_skill_command_conflicts,
+    normalize_skills_commands,
+)
 from .md_vdp import (
     CANVAS_CENTER_X,
     CANVAS_GROUND_Y,
@@ -57,6 +74,14 @@ from .md_vdp import (
     render_kanji_nameplate_32x16,
     rgba_to_indexed_exact_or_nearest,
     snap_palette,
+)
+from .quality_tools import (
+    VANILLA_PHYSIQUE_RULERS,
+    audit_project_quality,
+    autofit_project_hitboxes_data,
+    normalize_project_frames_dict,
+    scale_all_frames_data,
+    transform_indexed_frame,
 )
 from .treasure_tables import (
     ANIM_CATALOG,
@@ -124,15 +149,46 @@ def save_frame_npy(pid: str, frame_name: str, arr: np.ndarray) -> None:
 
 def load_frame_npy(pid: str, frame_name: str) -> np.ndarray:
     fp = project_dir(pid) / "frames" / f"{frame_name}.npy"
-    if not fp.exists():
-        return np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
-    arr = np.load(fp)
-    if arr.shape != (CANVAS_H, CANVAS_W):
-        out = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
-        h, w = min(CANVAS_H, arr.shape[0]), min(CANVAS_W, arr.shape[1])
-        out[:h, :w] = arr[:h, :w]
-        return out
-    return arr.astype(np.uint8)
+    if fp.exists():
+        arr = np.load(fp)
+        if arr.shape != (CANVAS_H, CANVAS_W):
+            out = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+            h, w = min(CANVAS_H, arr.shape[0]), min(CANVAS_W, arr.shape[1])
+            out[:h, :w] = arr[:h, :w]
+            return out
+        return arr.astype(np.uint8)
+    # Zero-disk-storage Vanilla Mod virtual frames: decode live in RAM from player's official ROM!
+    from .vanilla_decoder import get_vanilla_fighter_bundle, is_vanilla_frame_name
+    if is_vanilla_frame_name(frame_name):
+        try:
+            data = load_project_json(pid)
+            if data.get("project_kind") == "vanilla_mod" and data.get("vanilla_slot") is not None:
+                vb = get_vanilla_fighter_bundle(int(data["vanilla_slot"]))
+                v_arr = vb["frames"].get(frame_name)
+                if v_arr is not None:
+                    return v_arr.copy()
+        except Exception:
+            pass
+    return np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+
+
+def load_project_portrait_and_kanji(pid: str, data: dict[str, Any] | None = None) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Load 32x32 portrait & 32x16 kanji arrays (disk `.npy` for original chars; in-RAM ROM decode for vanilla_mod)."""
+    pdir = project_dir(pid)
+    proj = data if data is not None else load_project_json(pid)
+    port = np.load(pdir / "portrait.npy").astype(np.uint8) if (pdir / "portrait.npy").exists() else None
+    kanji = np.load(pdir / "kanji.npy").astype(np.uint8) if (pdir / "kanji.npy").exists() else None
+    if proj.get("project_kind") == "vanilla_mod" and proj.get("vanilla_slot") is not None:
+        from .vanilla_decoder import get_vanilla_fighter_bundle
+        try:
+            vb = get_vanilla_fighter_bundle(int(proj["vanilla_slot"]))
+            if port is None:
+                port = vb["portrait"]
+            if kanji is None:
+                kanji = vb["kanji"]
+        except Exception:
+            pass
+    return port, kanji
 
 
 def delete_frame_npy(pid: str, frame_name: str) -> bool:
@@ -161,7 +217,99 @@ def load_project_json(pid: str) -> dict[str, Any]:
     jp = project_dir(pid) / "character.json"
     if not jp.exists():
         raise FileNotFoundError(f"角色工程不存在: {pid}")
-    return json.loads(jp.read_text(encoding="utf-8"))
+    data = json.loads(jp.read_text(encoding="utf-8"))
+    data["skills"] = normalize_skills_commands(data.get("skills"))
+    data["fx_config"] = normalize_fx_config(data.get("fx_config"))
+    return data
+
+
+def fx_frames_dir(pid: str) -> Path:
+    return project_dir(pid) / "fx_frames"
+
+
+def has_custom_fx_frame(pid: str, fx_key: str) -> bool:
+    if fx_key not in FX_SPEC_BY_KEY:
+        return False
+    return (fx_frames_dir(pid) / f"{fx_key}.npy").exists()
+
+
+def load_fx_frame_npy(pid: str, fx_key: str, *, data: dict[str, Any] | None = None) -> tuple[np.ndarray, bool]:
+    """Load custom FX frame if saved, else generate procedural FX sprite using project's fx_config style."""
+    if fx_key not in FX_SPEC_BY_KEY:
+        raise ValueError(f"未知特效槽位: {fx_key}")
+    spec = FX_SPEC_BY_KEY[fx_key]
+    fp = fx_frames_dir(pid) / f"{fx_key}.npy"
+    if fp.exists():
+        arr = np.load(fp).astype(np.uint8)
+        if arr.shape == (spec["h"], spec["w"]):
+            return arr, True
+    proj = data if data is not None else load_project_json(pid)
+    fxc = normalize_fx_config(proj.get("fx_config"))
+    st = fxc["slot_styles"].get(fx_key, fxc["global_style"])
+    idx = next((i for i, s in enumerate(FX_SPRITE_SPECS) if s["key"] == fx_key), 0)
+    return generate_fx_sprite(fx_key, st, seed=(idx + 1) * 100), False
+
+
+def save_fx_frame_npy(pid: str, fx_key: str, arr: np.ndarray) -> None:
+    if fx_key not in FX_SPEC_BY_KEY:
+        raise ValueError(f"未知特效槽位: {fx_key}")
+    spec = FX_SPEC_BY_KEY[fx_key]
+    a = np.asarray(arr, dtype=np.uint8)
+    if a.shape != (spec["h"], spec["w"]):
+        raise ValueError(f"特效 {fx_key} 尺寸须为 {spec['w']}x{spec['h']}，收到 {a.shape[1]}x{a.shape[0]}")
+    d = fx_frames_dir(pid)
+    d.mkdir(parents=True, exist_ok=True)
+    np.save(d / f"{fx_key}.npy", a & 0x0F)
+
+
+def delete_fx_frame_npy(pid: str, fx_key: str) -> bool:
+    fp = fx_frames_dir(pid) / f"{fx_key}.npy"
+    if fp.exists():
+        fp.unlink()
+        return True
+    return False
+
+
+def load_all_custom_fx_frames(pid: str) -> dict[str, np.ndarray]:
+    out: dict[str, np.ndarray] = {}
+    d = fx_frames_dir(pid)
+    if not d.exists():
+        return out
+    for spec in FX_SPRITE_SPECS:
+        k = spec["key"]
+        fp = d / f"{k}.npy"
+        if fp.exists():
+            arr = np.load(fp).astype(np.uint8)
+            if arr.shape == (spec["h"], spec["w"]):
+                out[k] = arr
+    return out
+
+
+def get_project_fx_report(pid: str, pal_key: str = "p1") -> dict[str, Any]:
+    """Return fx_config + live PNG previews & metadata for all 8 customizable FX slots."""
+    data = load_project_json(pid)
+    fxc = normalize_fx_config(data.get("fx_config"))
+    pal = data.get("palettes", {}).get(pal_key, data["palettes"]["p1"])
+    slots = []
+    for spec in FX_SPRITE_SPECS:
+        k = spec["key"]
+        arr, is_custom = load_fx_frame_npy(pid, k, data=data)
+        slots.append({
+            "key": k,
+            "name": spec["name"],
+            "w": spec["w"],
+            "h": spec["h"],
+            "style": fxc["slot_styles"].get(k, fxc["global_style"]),
+            "symmetry": fxc.get("slot_symmetry", {}).get(k, "none"),
+            "is_custom": is_custom,
+            "preview_b64": frame_to_png_b64(arr, pal),
+        })
+    return {
+        "ok": True,
+        "project_id": pid,
+        "fx_config": fxc,
+        "slots": slots,
+    }
 
 
 def delete_project(pid: str) -> bool:
@@ -181,6 +329,8 @@ def list_projects() -> list[dict[str, Any]]:
             continue
         try:
             d = json.loads(jp.read_text(encoding="utf-8"))
+            pkind = d.get("project_kind", "original")
+            vslot = d.get("vanilla_slot")
             fdir = sub / "frames"
             n_frames = len(list(fdir.glob("*.npy"))) if fdir.exists() else 0
             pal = d.get("palettes", {}).get("p1", DEFAULT_P1_PALETTE)
@@ -188,8 +338,19 @@ def list_projects() -> list[dict[str, Any]]:
             pp = sub / "portrait.npy"
             if pp.exists():
                 portrait_b64 = frame_to_png_b64(np.load(pp), pal)
+            elif pkind == "vanilla_mod" and vslot is not None:
+                try:
+                    from .vanilla_decoder import get_vanilla_fighter_bundle
+                    vb = get_vanilla_fighter_bundle(int(vslot))
+                    n_frames = vb["n_meta"]
+                    portrait_b64 = frame_to_png_b64(vb["portrait"], pal)
+                except Exception:
+                    n_frames = len(d.get("slot_to_frame", {}))
             out.append({
                 "id": sub.name,
+                "project_kind": pkind,
+                "vanilla_slot": vslot,
+                "vanilla_skill_mode": d.get("vanilla_skill_mode"),
                 "name": d.get("profile", {}).get("name", sub.name),
                 "kanji": d.get("profile", {}).get("kanji", ""),
                 "title": d.get("profile", {}).get("title", ""),
@@ -229,6 +390,10 @@ def create_original_demo_project(force: bool = False) -> dict[str, Any]:
         np.save(fdir / f"{fname}.npy", arr.astype(np.uint8))
     np.save(pdir / "portrait.npy", bundle["portrait"].astype(np.uint8))
     np.save(pdir / "kanji.npy", bundle["kanji"].astype(np.uint8))
+
+    # Auto-fit official demo hitboxes directly to Cangfeng's real sprite pixels (S-grade baseline!)
+    fitted_hbs, _ = autofit_project_hitboxes_data(bundle["data"], bundle["frames"])
+    bundle["data"]["hitboxes"] = fitted_hbs
 
     vdir = pdir / "voices"
     if vdir.exists() and force:
@@ -294,6 +459,7 @@ def create_new_project(
 
     data = {
         "schema": "yyh-char-studio-v1",
+        "project_kind": "original",
         "id": pid,
         "profile": {
             "name": name,
@@ -312,6 +478,148 @@ def create_new_project(
         "animations": parsed_anim["anims"],
         "hitboxes": hitboxes,
         "skills": default_skills_config(),
+        "voices": default_voices_config(),
+    }
+    save_project_json(pid, data)
+    return data
+
+
+def _build_vanilla_default_skills(
+    bundle: dict[str, Any],
+    skill_mode: str = "hybrid",
+) -> dict[str, Any]:
+    """Initialize modular 7-skill slots for a Vanilla Fighter Skill Mod using valid per-fighter animations
+    and zero-conflict default commands (in `hybrid` mode, keeps 100% native moves untouched + 1 ready bonus skill!)."""
+    sk = default_skills_config()
+    choices = [int(c["id"]) for c in bundle.get("skill_anim_choices") or []]
+    anims_map = bundle.get("animations") or {}
+    # In Hybrid mode, avoid auto-binding to native hold-to-charge anims (dur==255, e.g. Yusuke Rei-Gun #164)
+    # so native chargeable moves keep 100% authentic hold-charge behavior!
+    if skill_mode == "hybrid":
+        non_hold = [
+            a for a in choices
+            if not any(int(fr.get("dur", 1)) == 255 for fr in (anims_map.get(str(a)) or []))
+        ]
+        if non_hold:
+            choices = non_hold
+    valid_set = set(choices)
+    gnd_pool = [a for a in choices if a >= 160] + [a for a in choices if 128 <= a < 144]
+    air_pool = [a for a in choices if a in (172, 173, 174, 175, 148, 149, 144)] + gnd_pool
+    fallback_gnd = gnd_pool[0] if gnd_pool else 130
+    fallback_air = air_pool[0] if air_pool else fallback_gnd
+
+    # Pick valid animation IDs actually present in this official fighter's ROM animation table
+    def _pick_anim(pref: int, idx: int, *, is_air: bool = False) -> int:
+        if pref in valid_set:
+            return pref
+        pool = air_pool if is_air else gnd_pool
+        return pool[idx % len(pool)] if pool else (fallback_air if is_air else fallback_gnd)
+
+    slot_anim_prefs = {
+        "rush_combo": (160, 0, False),
+        "ground_projectile": (164, 1, False),
+        "air_barrage": (172, 0, True),
+        "sky_strike": (166, 2, False),
+        "blink_clones": (165, 3, False),
+        "fusion_heal": (167, 4, False),
+        "super_storm": (170, 5, False),
+    }
+    for k, (pref, idx, is_air) in slot_anim_prefs.items():
+        sk[k]["anim_id"] = _pick_anim(pref, idx, is_air=is_air)
+
+    if skill_mode == "vanilla":
+        for v in sk.values():
+            v["enabled"] = False
+    elif skill_mode == "hybrid":
+        # Zero-conflict command motions (NONE of the 11 official fighters use 632 / 33 / 236236 / charge_28 / air 214!)
+        hybrid_cmds = {
+            "rush_combo":        ("charge_28", "B", False, "rising_upper",    "新增·升龙破空斩"),
+            "ground_projectile": ("632",       "B", True,  "projectile_beam", "新增·三向灵能散射"),
+            "air_barrage":       ("214",       "B", False, "air_volley",      "新增·空中斜向弹幕"),
+            "sky_strike":        ("33",        "B", False, "sky_pillar",      "新增·定点落柱天雷"),
+            "blink_clones":      ("632",       "A", False, "blink_assault",   "新增·瞬身绕背夹击"),
+            "fusion_heal":       ("33",        "A", False, "nova_burst",      "新增·周身气浪爆破"),
+            "super_storm":       ("236236",    "A", False, "super_barrage",   "★ 新增·浮空齐射超杀"),
+        }
+        for k, (mot, btn, en, beh, nm) in hybrid_cmds.items():
+            sk[k]["cmd_motion"] = mot
+            sk[k]["cmd_button"] = btn
+            sk[k]["enabled"] = en
+            sk[k]["behavior"] = beh
+            sk[k]["name"] = nm
+            if k == "ground_projectile":
+                sk[k]["shot_count"] = 3
+                sk[k]["sp_cost"] = 14
+                sk[k]["damage"] = 12
+    return normalize_skills_commands(sk)
+
+
+def create_vanilla_mod_project(
+    pid_raw: str,
+    vanilla_slot: int,
+    *,
+    name: str | None = None,
+    title: str | None = None,
+    author: str = "Community",
+    skill_mode: str = "hybrid",
+    base_rom_path: str | None = None,
+) -> dict[str, Any]:
+    """Create a 100% IP-clean, zero-vanilla-asset Vanilla Fighter Skill/Balance Mod project.
+
+    Reads the official fighter's animations, hitboxes, palettes, and physics live from the player's
+    CRC32-verified Official ROM. Writes ONLY pure JSON (`character.json`) to disk — ZERO vanilla
+    sprite PNGs, ZERO vanilla portraits, ZERO vanilla voices, ZERO ROM bytes!
+    """
+    from .vanilla_decoder import get_vanilla_fighter_bundle
+
+    sl = int(vanilla_slot)
+    mode = str(skill_mode or "hybrid").strip().lower()
+    if mode not in ("vanilla", "hybrid", "replace"):
+        mode = "hybrid"
+
+    bundle = get_vanilla_fighter_bundle(sl, base_rom_path=base_rom_path)
+    default_pid = f"mod_{bundle['name_en'].lower().replace(' ', '_')}"
+    pid = sanitize_project_id(pid_raw or default_pid)
+    pdir = project_dir(pid)
+    if pdir.exists() and (pdir / "character.json").exists():
+        raise FileExistsError(f"工程 ID '{pid}' 已存在，请换一个 ID")
+
+    pdir.mkdir(parents=True, exist_ok=True)
+    mode_lbl = {"vanilla": "平衡改版", "hybrid": "技能扩展", "replace": "招式重制"}[mode]
+    eff_name = (name or "").strip() or f"{bundle['name_zh']}·{mode_lbl}"
+    eff_title = (title or "").strip() or f"原版「{bundle['name_zh']}」技能与平衡 Mod（零原版素材）"
+
+    data = {
+        "schema": "yyh-char-studio-v1",
+        "project_kind": "vanilla_mod",
+        "vanilla_slot": sl,
+        "vanilla_name_zh": bundle["name_zh"],
+        "vanilla_name_en": bundle["name_en"],
+        "vanilla_skill_mode": mode,
+        "id": pid,
+        "profile": {
+            "name": eff_name,
+            "kanji": bundle["name_zh"][:4],
+            "title": eff_title,
+            "author": author,
+            "version": "0.1",
+            "base_template": f"vanilla_slot_{sl}",
+            "dizzy_threshold": bundle["physics"]["dizzy_threshold"],
+            "has_voice_bank": False,
+            "notes": (
+                f"基于玩家本机官方 ROM 实时还原的原版「{bundle['name_zh']}」(Slot {sl}) 技能与平衡工程。"
+                "本地工程与导出 .yyhchar 均不包含任何原版贴图、语音或 ROM 字节，仅保存纯技能/帧数/判定/物理配方。"
+            ),
+        },
+        "physics": dict(bundle["physics"]),
+        "palettes": bundle["palettes"],
+        "slot_to_frame": dict(bundle["slot_to_frame"]),
+        "frames_meta": {},
+        "animations": bundle["animations"],
+        "hitboxes": bundle["hitboxes"],
+        "native_move_overrides": {"moves": {}, "fx_hitboxes": {}},
+        "skills": _build_vanilla_default_skills(bundle, skill_mode=mode),
+        "fx_config": default_fx_config(),
         "voices": default_voices_config(),
     }
     save_project_json(pid, data)
@@ -445,10 +753,276 @@ def get_voice_slot_preview_wav(pid: str, slot: int, mode: str = "dpcm") -> bytes
     return preview_slot_wav_bytes(project_dir(pid) / "voices", vcfg[meta["slot"]], meta["slot"], mode=mode)
 
 
-def validate_project(pid: str) -> dict[str, Any]:
-    """Run comprehensive Mega Drive hardware + fighting-game sanity validation (ideal for AI Agent self-healing!)."""
+def _load_all_project_frames(pid: str) -> dict[str, np.ndarray]:
+    data = load_project_json(pid)
+    if data.get("project_kind") == "vanilla_mod" and data.get("vanilla_slot") is not None:
+        from .vanilla_decoder import get_vanilla_fighter_bundle
+        vb = get_vanilla_fighter_bundle(int(data["vanilla_slot"]))
+        return {k: v.copy() for k, v in vb["frames"].items()}
+    fdir = project_dir(pid) / "frames"
+    if not fdir.exists():
+        return {}
+    return {p.stem: np.load(p).astype(np.uint8) for p in sorted(fdir.glob("*.npy"))}
+
+
+def transform_project_frame(
+    pid: str,
+    fname: str,
+    *,
+    scale: float = 1.0,
+    dx: int = 0,
+    dy: int = 0,
+    align_mode: str = "none",
+    flip_x: bool = False,
+    anchor: str = "foot",
+    target_height: int | None = None,
+    max_tiles: int | None = None,
+) -> dict[str, Any]:
+    """Scale, shift, flip, and/or align a single sprite frame in `pid` and persist it immediately."""
+    arr = load_frame_npy(pid, fname)
+    new_arr, diag = transform_indexed_frame(
+        arr,
+        scale=scale,
+        dx=dx,
+        dy=dy,
+        align_mode=align_mode,
+        flip_x=flip_x,
+        anchor=anchor,
+        target_height=target_height,
+        max_tiles=max_tiles,
+    )
+    save_frame_npy(pid, fname, new_arr)
+    cur = load_project_json(pid)
+    cur.setdefault("frames_meta", {}).setdefault(fname, {})
+    cur["frames_meta"][fname].update({
+        "tiles": diag["tiles"],
+        "pieces": diag["pieces"],
+        "edge_clipped": diag["edge_clipped"],
+    })
+    save_project_json(pid, cur)
+    return {
+        "ok": True,
+        "name": fname,
+        "pixels_b64": base64.b64encode(new_arr.tobytes()).decode("ascii"),
+        "diag": diag,
+    }
+
+
+def normalize_project_frames(
+    pid: str,
+    *,
+    target_stand_height: int | None = None,
+    fix_scale_outliers: bool = True,
+    max_tiles_per_frame: int = MAX_TILES_SAFE,
+    also_autofit_hitboxes: bool = False,
+) -> dict[str, Any]:
+    """Batch-normalize alignment (X=56, Y=78) & scale consistency across all frames in `pid`."""
+    cur = load_project_json(pid)
+    frames_dict = _load_all_project_frames(pid)
+    updated, rep = normalize_project_frames_dict(
+        cur,
+        frames_dict,
+        target_stand_height=target_stand_height,
+        fix_scale_outliers=fix_scale_outliers,
+        max_tiles_per_frame=max_tiles_per_frame,
+    )
+    for fn, arr in updated.items():
+        save_frame_npy(pid, fn, arr)
+        d = analyze_frame_vdp(arr)
+        cur.setdefault("frames_meta", {}).setdefault(fn, {})
+        cur["frames_meta"][fn].update({
+            "tiles": d["tiles"],
+            "pieces": d["pieces"],
+            "edge_clipped": d["edge_clipped"],
+        })
+    if also_autofit_hitboxes:
+        fitted_hbs, hrep = autofit_project_hitboxes_data(cur, updated)
+        cur["hitboxes"] = fitted_hbs
+        rep["hitboxes_autofit"] = hrep
+    save_project_json(pid, cur)
+    rep["project_id"] = pid
+    return rep
+
+
+def scale_all_project_frames(
+    pid: str,
+    *,
+    scale_factor: float | None = None,
+    target_stand_height: int | None = None,
+    max_tiles_per_frame: int = MAX_TILES_SAFE,
+    also_autofit_hitboxes: bool = True,
+) -> dict[str, Any]:
+    """Proportionally rescale EVERY sprite frame in an Original Fighter project and resync all 181 hitboxes."""
+    cur = load_project_json(pid)
+    if cur.get("project_kind") == "vanilla_mod":
+        raise ValueError("原版角色技能 Mod 直读官方 ROM 精灵，不支持全帧缩放")
+    frames_dict = _load_all_project_frames(pid)
+    updated, rep = scale_all_frames_data(
+        cur,
+        frames_dict,
+        scale_factor=scale_factor,
+        target_stand_height=target_stand_height,
+        max_tiles_per_frame=max_tiles_per_frame,
+    )
+    for fn, arr in updated.items():
+        save_frame_npy(pid, fn, arr)
+        d = analyze_frame_vdp(arr)
+        cur.setdefault("frames_meta", {}).setdefault(fn, {})
+        cur["frames_meta"][fn].update({
+            "tiles": d["tiles"],
+            "pieces": d["pieces"],
+            "edge_clipped": d["edge_clipped"],
+        })
+    if also_autofit_hitboxes:
+        fitted_hbs, hrep = autofit_project_hitboxes_data(cur, updated)
+        cur["hitboxes"] = fitted_hbs
+        rep["hitboxes_autofit"] = hrep
+    save_project_json(pid, cur)
+    rep["project_id"] = pid
+    return rep
+
+
+def autofit_project_hitboxes(
+    pid: str,
+    *,
+    hb_ids: list[int] | None = None,
+    layers: list[str] | set[str] | None = None,
+) -> dict[str, Any]:
+    """Pixel-driven auto-fit for one, selected, or all 181 hitbox entries in `pid`."""
+    cur = load_project_json(pid)
+    frames_dict = _load_all_project_frames(pid)
+    layer_set = {str(x).lower() for x in layers} if layers is not None else None
+    fitted_hbs, rep = autofit_project_hitboxes_data(cur, frames_dict, hb_ids=hb_ids, layers=layer_set)
+    cur["hitboxes"] = fitted_hbs
+    save_project_json(pid, cur)
+    rep["project_id"] = pid
+    if hb_ids is not None and len(hb_ids) == 1 and 0 <= int(hb_ids[0]) < len(fitted_hbs):
+        rep["hitbox"] = fitted_hbs[int(hb_ids[0])]
+    else:
+        rep["hitboxes"] = fitted_hbs
+    return rep
+
+
+def get_project_quality_audit(pid: str) -> dict[str, Any]:
+    """Run quantitative 0..100 quality audit (alignment, scale consistency, hitbox-to-sprite fit, VDP, audio)."""
     pdir = project_dir(pid)
     data = load_project_json(pid)
+    if data.get("project_kind") == "vanilla_mod":
+        from .mod_patcher import ROM_FIGHTER_SLOTS
+        vslot = int(data.get("vanilla_slot", 3))
+        smode = str(data.get("vanilla_skill_mode") or "hybrid")
+        skills = normalize_skills_commands(data.get("skills"))
+        cfls = [c for c in detect_skill_command_conflicts(skills) if c.get("severity") == "warning"] if smode != "vanilla" else []
+        hard_errors: list[str] = []
+        advisory: list[str] = [c["message"] for c in cfls]
+        from .skill_forge import lint_project_skills
+        sf_lints = lint_project_skills(data)
+        for li in sf_lints:
+            if li.get("severity") == "error":
+                hard_errors.append(li["message"])
+            else:
+                advisory.append(li["message"])
+        if vslot not in ROM_FIGHTER_SLOTS:
+            hard_errors.append(f"无效的原版槽位 vanilla_slot={vslot}")
+        if not data.get("hitboxes"):
+            hard_errors.append("缺少判定框表 (hitboxes)")
+        score = 100 - len(hard_errors) * 35 - min(15, len(advisory) * 5)
+        grade = "S" if score >= 95 and not hard_errors else ("A" if score >= 85 and not hard_errors else "B")
+        return {
+            "ok": len(hard_errors) == 0,
+            "project_id": pid,
+            "project_kind": "vanilla_mod",
+            "score": max(0, score),
+            "grade": grade,
+            "scores": {
+                "vdp_budget": 100,
+                "alignment": 100,
+                "scale_consistency": 100,
+                "hitbox_fit": 100 if data.get("hitboxes") else 0,
+                "skills_audio": max(60, 100 - len(advisory) * 10),
+            },
+            "metrics": {
+                "vanilla_slot": vslot,
+                "vanilla_name": ROM_FIGHTER_SLOTS.get(vslot, {}).get("name_zh", str(vslot)),
+                "vanilla_skill_mode": smode,
+                "zero_vanilla_assets_on_disk": not (pdir / "frames").exists(),
+                "avg_hurtbox_coverage_pct": 100.0,
+                "avg_pushbox_dx_px": 0.0,
+            },
+            "hard_errors": hard_errors,
+            "advisory_warnings": advisory,
+            "skill_lint_issues": sf_lints,
+        }
+    frames_dict = _load_all_project_frames(pid)
+    vdir = pdir / "voices"
+    v_filled = sum(1 for m in VOICE_SLOTS if (vdir / f"{m['slot']:02d}_{m['key']}.wav").exists())
+    vb_path = pdir / "voice_bank.bin"
+    vb_bytes = vb_path.stat().st_size if vb_path.exists() else 0
+    qa = audit_project_quality(
+        pid,
+        data,
+        frames_dict,
+        voice_slots_filled=v_filled,
+        voice_bank_bytes=vb_bytes,
+        has_portrait=(pdir / "portrait.npy").exists(),
+        has_kanji=(pdir / "kanji.npy").exists(),
+    )
+    from .skill_forge import lint_project_skills
+    sf_lints = lint_project_skills(data)
+    for li in sf_lints:
+        if li.get("severity") == "error":
+            qa["hard_errors"].append(li["message"])
+            qa["ok"] = False
+        else:
+            qa["advisory_warnings"].append(li["message"])
+    qa["skill_lint_issues"] = sf_lints
+    return qa
+
+
+def validate_project(pid: str) -> dict[str, Any]:
+    """Run comprehensive Mega Drive hardware + fighting-game quality validation (strict Agent self-healing gate!)."""
+    pdir = project_dir(pid)
+    data = load_project_json(pid)
+    if data.get("project_kind") == "vanilla_mod":
+        from .mod_patcher import ROM_FIGHTER_SLOTS
+        errors: list[str] = []
+        warnings: list[str] = []
+        vslot = int(data.get("vanilla_slot", -1))
+        smode = str(data.get("vanilla_skill_mode") or "hybrid")
+        if vslot not in ROM_FIGHTER_SLOTS:
+            errors.append(f"无效的原版角色槽位 vanilla_slot={vslot}")
+        if (pdir / "frames").exists() and any((pdir / "frames").glob("*.npy")):
+            warnings.append("原版技能 Mod 工程目录下存在本地 frames/*.npy，导出 .yyhchar 时将自动忽略以保证零原版素材合规。")
+        if smode != "vanilla":
+            for cfl in detect_skill_command_conflicts(data.get("skills")):
+                if cfl.get("severity") == "warning":
+                    warnings.append(cfl["message"])
+        qa = get_project_quality_audit(pid)
+        errors.extend(qa["hard_errors"])
+        return {
+            "ok": len(errors) == 0,
+            "project_id": pid,
+            "project_kind": "vanilla_mod",
+            "quality_score": qa["score"],
+            "quality_grade": qa["grade"],
+            "quality_scores": qa["scores"],
+            "quality_metrics": qa["metrics"],
+            "errors": errors,
+            "warnings": warnings,
+            "stats": {
+                "disk_frames": 0,
+                "used_frames": len(data.get("slot_to_frame", {})),
+                "total_tiles": 0,
+                "max_bank_tiles": MAX_BANK_TILES,
+                "bank_kb": 0.0,
+                "max_frame_tiles": 0,
+                "animations_count": len(data.get("animations", {})),
+                "hitboxes_count": len(data.get("hitboxes", [])),
+                "voice_slots_filled": 0,
+                "voice_bank_bytes": 0,
+                "voice_max_bytes": VOICE_MAX_BANK_BYTES,
+            },
+        }
     errors: list[str] = []
     warnings: list[str] = []
 
@@ -466,10 +1040,12 @@ def validate_project(pid: str) -> dict[str, Any]:
     over_safe: list[str] = []
     over_hard: list[str] = []
     clipped: list[str] = []
+    loaded_frames: dict[str, np.ndarray] = {}
     for fn in used_frames:
         if fn not in disk_frames:
             continue
         arr = load_frame_npy(pid, fn)
+        loaded_frames[fn] = arr
         d = analyze_frame_vdp(arr)
         total_tiles += d["tiles"]
         max_frame_tiles = max(max_frame_tiles, d["tiles"])
@@ -495,6 +1071,12 @@ def validate_project(pid: str) -> dict[str, Any]:
         if p1[2] != [238, 238, 238]:
             warnings.append("1P 调色板 Index #2 不是纯白 (238,238,238)，可能影响原版 HUD 边框文字色彩")
 
+    # Check custom special-move command conflicts
+    cmd_conflicts = detect_skill_command_conflicts(data.get("skills"))
+    for cfl in cmd_conflicts:
+        if cfl.get("severity") == "warning":
+            warnings.append(cfl["message"])
+
     # Check Z80 Voice Bank stats
     vdir = pdir / "voices"
     voice_slots_filled = sum(
@@ -505,9 +1087,26 @@ def validate_project(pid: str) -> dict[str, Any]:
     if voice_bank_bytes > VOICE_MAX_BANK_BYTES:
         errors.append(f"Z80 语音库 {voice_bank_bytes} B 超出 32KB 上限 ({VOICE_MAX_BANK_BYTES})")
 
+    # Run quantitative alignment, scale-consistency & hitbox-to-sprite quality gate!
+    qa = audit_project_quality(
+        pid,
+        data,
+        loaded_frames,
+        voice_slots_filled=voice_slots_filled,
+        voice_bank_bytes=voice_bank_bytes,
+        has_portrait=(pdir / "portrait.npy").exists(),
+        has_kanji=(pdir / "kanji.npy").exists(),
+    )
+    errors.extend(qa["hard_errors"])
+    warnings.extend(qa["advisory_warnings"])
+
     return {
         "ok": len(errors) == 0,
         "project_id": pid,
+        "quality_score": qa["score"],
+        "quality_grade": qa["grade"],
+        "quality_scores": qa["scores"],
+        "quality_metrics": qa["metrics"],
         "errors": errors,
         "warnings": warnings,
         "stats": {
@@ -559,8 +1158,13 @@ def render_contact_sheet_png(pid: str, pal_key: str = "p1", cols: int = 8) -> by
     """Render a crisp labeled contact sheet PNG of all frames in a project (great for Vision Agents!)."""
     data = load_project_json(pid)
     pal = data.get("palettes", {}).get(pal_key, data["palettes"]["p1"])
-    fdir = project_dir(pid) / "frames"
-    names = sorted(p.stem for p in fdir.glob("*.npy")) if fdir.exists() else []
+    if data.get("project_kind") == "vanilla_mod" and data.get("vanilla_slot") is not None:
+        from .vanilla_decoder import get_vanilla_fighter_bundle
+        vb = get_vanilla_fighter_bundle(int(data["vanilla_slot"]))
+        names = [fn for fn in sorted(vb["frames"].keys()) if np.any(vb["frames"][fn] > 0)][:64]
+    else:
+        fdir = project_dir(pid) / "frames"
+        names = sorted(p.stem for p in fdir.glob("*.npy")) if fdir.exists() else []
     if not names:
         im = Image.new("RGB", (256, 64), (16, 20, 36))
         bio = io.BytesIO(); im.save(bio, format="PNG")
@@ -607,6 +1211,14 @@ def render_anim_sheet_png(pid: str, anim_id: str, pal_key: str = "p1", draw_boxe
     f_lbl = _load_ui_font(11)
     cat = ANIM_META_BY_ID.get(int(anim_id), {})
     title = cat.get("name", f"Anim #{anim_id}")
+    # Prefer live project skill name/input if this animation ID is bound to a modular special move
+    for sk in (data.get("skills") or {}).values():
+        if isinstance(sk, dict) and int(sk.get("anim_id", -1)) == int(anim_id):
+            sk_name = str(sk.get("name") or "").strip()
+            sk_in = str(sk.get("input") or "").strip()
+            if sk_name:
+                title = f"{sk_name} ({sk_in})" if sk_in else sk_name
+            break
     fd = compute_anim_frame_data(frames, hbs)
     dr.text(
         (10, 6),
@@ -625,13 +1237,19 @@ def render_anim_sheet_png(pid: str, anim_id: str, pal_key: str = "p1", draw_boxe
         arr = load_frame_npy(pid, fn)
         rgba = indexed_to_rgba(arr, pal).resize((CANVAS_W * scale, CANVAS_H * scale), Image.NEAREST)
         sx0, sy0 = ox + 6, oy + 6
-        sheet.paste(rgba, (sx0, sy0), rgba)
+        sdx = int(fr.get("dx", 0)) * scale
+        sdy = (int(fr.get("dy", -16)) + 16) * scale
+        # Clip shifted sprite cleanly into the tile viewport
+        tile_layer = Image.new("RGBA", (CANVAS_W * scale, CANVAS_H * scale), (0, 0, 0, 0))
+        tile_layer.paste(rgba, (sdx, sdy), rgba)
+        sheet.paste(tile_layer, (sx0, sy0), tile_layer)
+        dr.line([(sx0 + CANVAS_CENTER_X * scale, sy0), (sx0 + CANVAS_CENTER_X * scale, sy0 + CANVAS_H * scale)], fill=(148, 163, 184, 70))
         dr.line([(sx0, sy0 + CANVAS_GROUND_Y * scale), (sx0 + CANVAS_W * scale, sy0 + CANVAS_GROUND_Y * scale)], fill=(52, 211, 153, 150))
 
         if draw_boxes and hb:
             def draw_bx(bx: dict[str, int], outline: tuple[int, int, int, int], fill: tuple[int, int, int, int]) -> None:
-                cx = CANVAS_CENTER_X + int(bx["cx"])
-                cy = CANVAS_GROUND_Y + int(bx["cy"])
+                cx = CANVAS_CENTER_X + int(fr.get("dx", 0)) + int(bx["cx"])
+                cy = CANVAS_GROUND_Y + (int(fr.get("dy", -16)) + 16) + int(bx["cy"])
                 hw, hh = int(bx["hw"]), int(bx["hh"])
                 dr.rectangle(
                     [sx0 + (cx - hw) * scale, sy0 + (cy - hh) * scale, sx0 + (cx + hw) * scale, sy0 + (cy + hh) * scale],
@@ -664,6 +1282,7 @@ def slice_sprite_sheet_and_import(
     target_height: int = 68,
     strip_greenscreen: bool = False,
     auto_fit: bool = True,
+    preset: str = "standard",
 ) -> list[dict[str, Any]]:
     """Slice a grid sprite sheet (e.g. from AI image generation or Aseprite export) into individual MD frames."""
     cur = load_project_json(pid)
@@ -698,6 +1317,7 @@ def slice_sprite_sheet_and_import(
                 target_height=target_height,
                 strip_greenscreen=strip_greenscreen,
                 auto_fit=auto_fit,
+                preset=preset,
             )
             save_frame_npy(pid, fname, arr)
             cur.setdefault("frames_meta", {})[fname] = {
@@ -713,28 +1333,43 @@ def slice_sprite_sheet_and_import(
 
 
 def export_yyhchar_bytes(pid: str) -> bytes:
-    """Package a Studio project into a clean, copyright-free `.yyhchar` community ZIP archive."""
+    """Package a Studio project into a clean, copyright-free `.yyhchar` community ZIP archive.
+
+    STRICT COMPLIANCE GATE FOR VANILLA SKILL MODS (`project_kind == 'vanilla_mod'`):
+      - Packs ONLY pure JSON configuration (animations, hitboxes, physics, palettes, modular skills)
+        + optional 100% user-created custom FX PNGs (`fx_frames/`) and optional user-uploaded original voices!
+      - NEVER exports any vanilla ROM sprite PNGs, vanilla portraits, vanilla kanji, or ROM bytes!
+    """
     pdir = project_dir(pid)
     data = load_project_json(pid)
     pal = data["palettes"]["p1"]
+    is_vanilla = data.get("project_kind") == "vanilla_mod"
 
     bio = io.BytesIO()
     with zipfile.ZipFile(bio, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         zf.writestr("character.json", json.dumps(data, ensure_ascii=False, indent=2))
-        fdir = pdir / "frames"
-        if fdir.exists():
-            for npy in sorted(fdir.glob("*.npy")):
+        if not is_vanilla:
+            fdir = pdir / "frames"
+            if fdir.exists():
+                for npy in sorted(fdir.glob("*.npy")):
+                    pb = io.BytesIO()
+                    indexed_to_rgba(np.load(npy), pal).save(pb, format="PNG")
+                    zf.writestr(f"frames/{npy.stem}.png", pb.getvalue())
+            if (pdir / "portrait.npy").exists():
                 pb = io.BytesIO()
-                indexed_to_rgba(np.load(npy), pal).save(pb, format="PNG")
-                zf.writestr(f"frames/{npy.stem}.png", pb.getvalue())
-        if (pdir / "portrait.npy").exists():
-            pb = io.BytesIO()
-            indexed_to_rgba(np.load(pdir / "portrait.npy"), pal).save(pb, format="PNG")
-            zf.writestr("portrait.png", pb.getvalue())
-        if (pdir / "kanji.npy").exists():
-            pb = io.BytesIO()
-            indexed_to_rgba(np.load(pdir / "kanji.npy"), pal).save(pb, format="PNG")
-            zf.writestr("kanji.png", pb.getvalue())
+                indexed_to_rgba(np.load(pdir / "portrait.npy"), pal).save(pb, format="PNG")
+                zf.writestr("portrait.png", pb.getvalue())
+            if (pdir / "kanji.npy").exists():
+                pb = io.BytesIO()
+                indexed_to_rgba(np.load(pdir / "kanji.npy"), pal).save(pb, format="PNG")
+                zf.writestr("kanji.png", pb.getvalue())
+        fxdir = pdir / "fx_frames"
+        if fxdir.exists():
+            for npy in sorted(fxdir.glob("*.npy")):
+                if npy.stem in FX_SPEC_BY_KEY:
+                    pb = io.BytesIO()
+                    indexed_to_rgba(np.load(npy), pal).save(pb, format="PNG")
+                    zf.writestr(f"fx_frames/{npy.stem}.png", pb.getvalue())
         vdir = pdir / "voices"
         if vdir.exists():
             for wav in sorted(vdir.glob("*.wav")):
@@ -745,48 +1380,61 @@ def export_yyhchar_bytes(pid: str) -> bytes:
 
 
 def import_yyhchar_bytes(zip_bytes: bytes, override_id: str | None = None) -> dict[str, Any]:
-    """Import a community `.yyhchar` ZIP package into `character_studio/projects/`."""
+    """Import a community `.yyhchar` ZIP package (Original Character OR Zero-Asset Vanilla Skill Mod)."""
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         if "character.json" not in zf.namelist():
             raise ValueError("无效的 .yyhchar 文件：缺少 character.json")
         data = json.loads(zf.read("character.json").decode("utf-8"))
+        is_vanilla = data.get("project_kind") == "vanilla_mod"
         pid = sanitize_project_id(override_id or data.get("id") or data.get("profile", {}).get("name", "imported"))
         pdir = project_dir(pid)
-        fdir = pdir / "frames"
-        fdir.mkdir(parents=True, exist_ok=True)
+        pdir.mkdir(parents=True, exist_ok=True)
         pal = snap_palette(data.get("palettes", {}).get("p1", DEFAULT_P1_PALETTE))
 
         frames_meta = data.get("frames_meta", {})
+        if not is_vanilla:
+            fdir = pdir / "frames"
+            fdir.mkdir(parents=True, exist_ok=True)
+            for member in zf.namelist():
+                if member.startswith("frames/") and member.endswith(".png"):
+                    fname = Path(member).stem
+                    im = Image.open(io.BytesIO(zf.read(member))).convert("RGBA")
+                    arr = rgba_to_indexed_exact_or_nearest(im, pal)
+                    if arr.shape != (CANVAS_H, CANVAS_W):
+                        canvas = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+                        h, w = min(CANVAS_H, arr.shape[0]), min(CANVAS_W, arr.shape[1])
+                        canvas[:h, :w] = arr[:h, :w]
+                        arr = canvas
+                    np.save(fdir / f"{fname}.npy", arr)
+                    diag = analyze_frame_vdp(arr)
+                    frames_meta.setdefault(fname, {})
+                    frames_meta[fname].update({
+                        "tiles": diag["tiles"],
+                        "pieces": diag["pieces"],
+                        "edge_clipped": diag["edge_clipped"],
+                    })
+
+            if "portrait.png" in zf.namelist():
+                im = Image.open(io.BytesIO(zf.read("portrait.png"))).convert("RGBA").resize((32, 32), Image.NEAREST)
+                np.save(pdir / "portrait.npy", rgba_to_indexed_exact_or_nearest(im, pal))
+            else:
+                np.save(pdir / "portrait.npy", np.ones((32, 32), dtype=np.uint8))
+
+            if "kanji.png" in zf.namelist():
+                im = Image.open(io.BytesIO(zf.read("kanji.png"))).convert("RGBA").resize((32, 16), Image.NEAREST)
+                np.save(pdir / "kanji.npy", rgba_to_indexed_exact_or_nearest(im, pal))
+            else:
+                np.save(pdir / "kanji.npy", render_kanji_nameplate_32x16(data.get("profile", {}).get("kanji", pid)))
+
+        fxdir = pdir / "fx_frames"
         for member in zf.namelist():
-            if member.startswith("frames/") and member.endswith(".png"):
-                fname = Path(member).stem
-                im = Image.open(io.BytesIO(zf.read(member))).convert("RGBA")
-                arr = rgba_to_indexed_exact_or_nearest(im, pal)
-                if arr.shape != (CANVAS_H, CANVAS_W):
-                    canvas = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
-                    h, w = min(CANVAS_H, arr.shape[0]), min(CANVAS_W, arr.shape[1])
-                    canvas[:h, :w] = arr[:h, :w]
-                    arr = canvas
-                np.save(fdir / f"{fname}.npy", arr)
-                diag = analyze_frame_vdp(arr)
-                frames_meta.setdefault(fname, {})
-                frames_meta[fname].update({
-                    "tiles": diag["tiles"],
-                    "pieces": diag["pieces"],
-                    "edge_clipped": diag["edge_clipped"],
-                })
-
-        if "portrait.png" in zf.namelist():
-            im = Image.open(io.BytesIO(zf.read("portrait.png"))).convert("RGBA").resize((32, 32), Image.NEAREST)
-            np.save(pdir / "portrait.npy", rgba_to_indexed_exact_or_nearest(im, pal))
-        else:
-            np.save(pdir / "portrait.npy", np.ones((32, 32), dtype=np.uint8))
-
-        if "kanji.png" in zf.namelist():
-            im = Image.open(io.BytesIO(zf.read("kanji.png"))).convert("RGBA").resize((32, 16), Image.NEAREST)
-            np.save(pdir / "kanji.npy", rgba_to_indexed_exact_or_nearest(im, pal))
-        else:
-            np.save(pdir / "kanji.npy", render_kanji_nameplate_32x16(data.get("profile", {}).get("kanji", pid)))
+            if member.startswith("fx_frames/") and member.endswith(".png"):
+                fkey = Path(member).stem
+                if fkey in FX_SPEC_BY_KEY:
+                    spec = FX_SPEC_BY_KEY[fkey]
+                    im = Image.open(io.BytesIO(zf.read(member))).convert("RGBA").resize((spec["w"], spec["h"]), Image.NEAREST)
+                    fxdir.mkdir(parents=True, exist_ok=True)
+                    np.save(fxdir / f"{fkey}.npy", rgba_to_indexed_exact_or_nearest(im, pal))
 
         vdir = pdir / "voices"
         extracted_wavs = False

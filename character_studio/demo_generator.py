@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """100% Original, Copyright-Clean Demo Fighter Generator: 苍锋 (Cangfeng / Azure Fang).
 
 Generates a complete, expressive, hardware-compliant 16-bit Mega Drive martial artist demo project

@@ -1,45 +1,165 @@
-MIT License
+YYH-AI Non-Commercial Source-Available License (v1.0)
 
 Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+Official Repository: https://github.com/hellojiaru/yyh-ai
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+===============================================================================
+PLAIN-LANGUAGE SUMMARY (非正式中文导读，具体法律解释以英文正文为准)
+===============================================================================
+1. 永久免费 & 源码透明可审计：欢迎所有个人玩家、开发者、Mod 创作者、主播与
+   非营利社区免费游玩、查看并审计全部公开源码、本地运行、创作 Mod、录制视频、
+   直播、举办免费社区赛或向官方仓库提交改进 PR。
+2. 创作者产出归创作者所有：您使用本项目制作的 100% 原创角色数据、Mod 包与
+   对局回放（如 .yyhchar / .yyhpatch / .yyhpack / .yyhrep.gz）完全归您本人
+   所有，不受本软件代码许可限制。
+3. 严禁商业化与第三方平台搬运：未经作者书面许可，严禁任何形式的商用变现，
+   严禁将本项目（启动器、HD-2D 客户端、Lua 桥、角色工坊、推理核、AI 权重或
+   API 的全部或实质部分）集成、嵌入、换皮或重新打包至任何第三方对战平台、
+   游戏大厅、模拟器盒子、云托管服务或独立竞品生态中面向公众分发。
+4. 第三方组件与历史版本边界：
+   - 链接上游 Genesis Plus GX 的 `hd_client/core_hook/` 随上游遵循 Genesis Plus GX
+     非商业源码公开许可（详见 `THIRD_PARTY_LICENSES.md`）；
+   - 历史已发布的 `v1.0.0`–`v2.0.0`（截至 commit `76e73f0`）代码快照仍按其当时
+     附带的许可生效（其中 AI 权重与推理核自始即为非商业许可，从未采用 MIT）；
+   - 自 commit `76e73f0` 之后的全部新增代码、修改与发行版本（含 `v2.1.0+`）统一
+     适用本非商业源码开放协议。
+===============================================================================
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. DEFINITIONS
+
+"Software" means all original source code, frontend assets, scripts, compilers,
+binary patchers, OpenGL shaders, desktop launcher components, Lua bridges,
+YYH Character Studio (`character_studio/`), Agent/REST API specifications,
+documentation, standalone inference runtime (`core/yyh_infer.py`), and
+pre-trained neural network weights (`models/*.onnx`) distributed as part of the
+`yyh-ai` project after commit `76e73f0` (including release `v2.1.0` and all
+subsequent commits, updates, and releases), EXCLUDING Third-Party Components
+governed by Section 3.
+
+"Licensor" means hellojiaru (暴走的回车 | Runaway Enter Key).
+
+"Commercial Purpose" means any use directly or indirectly intended for or
+directed toward commercial advantage, monetary compensation, or business value,
+including but not limited to: selling or reselling the Software; bundling the
+Software in paid packages, VIP memberships, paid cloud-drive links, or
+sponsorship-gated tiers; monetizing via advertisements, traffic diversion, or
+paid coaching/commissioning platforms; or operating a commercial gaming portal.
+
+"Third-Party Platform" means any third-party game launcher, netplay lobby,
+multi-emulator frontend/box, mod marketplace client, hosted web service (SaaS),
+cloud gaming platform, or competing fighter-creation / AI gaming platform
+distributed or made accessible to the public outside the Official Repository.
+
+2. HISTORICAL BOUNDARY (PRE-v2.1.0 SNAPSHOTS)
+
+Exact source-code snapshots previously published in release tags `v1.0.0`
+through `v2.0.0` (up to and including commit `76e73f0`) remain governed by the
+license originally shipped with those historical snapshots; nothing in this
+License revokes rights already granted for those exact historical source
+snapshots. Pre-trained neural network weights (`models/*.onnx`) and the
+standalone inference runtime (`core/yyh_infer.py`) have always been distributed
+for non-commercial use only and were never licensed under MIT. All commits,
+new files, modifications, refactors, and releases created after commit `76e73f0`
+(including `v2.1.0` and later) are governed exclusively by this License.
+
+3. THIRD-PARTY COMPONENTS & GENESIS PLUS GX CARVE-OUT
+
+This License does NOT restrict or override the licenses of third-party
+components listed in `THIRD_PARTY_LICENSES.md`:
+
+  (a) `hd_client/core_hook/yyh_vdp_export.c` and the compiled core library
+      `hd_client/bin/genesis_plus_gx_hd.dll` (built with unmodified upstream
+      Genesis Plus GX commit `51348f6`) are licensed under the Genesis Plus GX
+      Non-Commercial Open-Source License (including its embedded LGPL-2.1
+      Nuked OPN2 and BSD Tremor components). Complete source code for the hook
+      and corresponding upstream archive are published alongside each release.
+  (b) Bundled permissive third-party components (SDL2, stb, BizHawk, ONNX
+      Runtime, Python 3.12 Embeddable Distribution, NumPy, Pillow) remain
+      governed by their respective MIT / zlib / BSD / PSF / HPND licenses.
+
+4. PERMITTED USES (GRANT OF RIGHTS)
+
+Subject to full compliance with this License, Licensor grants you a personal,
+non-exclusive, non-transferable, revocable, royalty-free right to:
+
+  (a) Download, view, study, audit, compile, and run the Software locally for
+      personal, non-commercial play, AI research, and original Mod creation;
+  (b) Modify the Software locally for your own personal, non-commercial use;
+  (c) Fork the Official Repository on GitHub solely for personal study or for
+      preparing and submitting public Pull Requests back to the Official
+      Repository;
+  (d) Use the Software in non-commercial livestreams, videos, tutorials, and
+      free community tournaments, provided visible attribution is given to
+      `https://github.com/hellojiaru/yyh-ai`.
+
+5. PROHIBITED USES (STRICT RESTRICTIONS)
+
+Without prior express written permission from Licensor, you may NOT:
+
+  (a) Use, copy, modify, or distribute the Software (in whole or in part) for
+      any Commercial Purpose;
+  (b) Integrate, embed, wrap, rebrand, white-label, or bundle the Software
+      (or any substantial component, launcher, HD-2D renderer, Lua bridge,
+      Character Studio UI/compiler/decoder/patcher, inference runtime, AI
+      weights, or API thereof) into any Third-Party Platform, game lobby,
+      emulator pack/box, or competing studio/ecosystem, whether free or paid;
+  (c) Host or expose the Software (or its AI inference / Studio backend APIs)
+      as a public network, web, or cloud service (SaaS) for third parties;
+  (d) Redistribute modified or unmodified copies of the Software to the public
+      as a standalone release, fork distribution, or repackaged bundle (please
+      direct users to the Official Repository or official Releases instead);
+  (e) Remove, alter, or obscure any copyright notice, attribution, compliance
+      warning, or license text in the Software;
+  (f) Bundle, distribute, or pair the Software with any copyrighted commercial
+      game ROMs, savestate dumps, or infringing third-party IP asset packs.
+
+6. CREATOR OUTPUT & USER DATA OWNERSHIP
+
+Nothing in this License claims ownership over original user-created content or
+gameplay data produced with the Software. Purely original fighter projects,
+sprites, frame data, hitboxes, synthesized audio, exported `.yyhchar` /
+`.yyhpatch` / `.yyhpack` data packages, and `.yyhrep.gz` match replays created
+by you are NOT considered derivative works of the Software and remain solely
+owned by you, subject to your independent responsibility to respect all
+third-party intellectual property rights.
+
+7. TRADEMARKS & BRANDING
+
+This License does NOT grant any right to use Licensor's names, handles, logos,
+or project branding ("hellojiaru", "暴走的回车", "Runaway Enter Key", "yyh-ai",
+or "YYH Character Studio") to endorse, promote, or misrepresent any third-party
+platform, product, or distribution.
+
+8. CONTRIBUTIONS
+
+By submitting a Pull Request, patch, or other contribution to the Official
+Repository for the Software, you grant Licensor a perpetual, worldwide,
+non-exclusive, royalty-free, irrevocable license to use, modify, sublicense,
+and distribute your contribution under this License or any future license
+chosen by Licensor for the project, while keeping the project free for the
+community.
+
+9. ZERO-ROM & THIRD-PARTY IP NOTICE
+
+This project does NOT include, host, or link to any copyrighted commercial game
+ROM files, savestate dumps, or third-party IP derivative art packs. *Yu Yu
+Hakusho: Makyou Toitsusen* (1994) and all associated characters, artwork, and
+audio are the intellectual property of Treasure Co., Ltd., SEGA Corporation,
+Yoshihiro Togashi, Shueisha, Fuji TV, and Studio Pierrot. Users must supply
+their own legally obtained ROM image.
+
+10. TERMINATION
+
+Your rights under this License terminate automatically and immediately without
+notice if you breach any term of Section 5. Upon termination, you must promptly
+cease all use, hosting, integration, and distribution of the Software and
+delete copies distributed in violation of this License.
+
+11. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
--------------------------------------------------------------------------------
-SCOPE & HYBRID DISTRIBUTION NOTICE (Pluto Model)
--------------------------------------------------------------------------------
-1. The MIT License above applies to all original source files in this repository,
-   including the desktop launcher (`scripts/play_vs_ai.py`, `scripts/mod_subscriptions.py`,
-   `scripts/multiplayer_config.py`, `scripts/multi_ai_runtime.py`, `scripts/launcher_help.py`,
-   `Launch_YYH_AI.bat`, `运行启动器.bat`, `启动_角色工坊.bat`), the Procedural HD-2D
-   OpenGL 3.3 client source (`hd_client/src/`), YYH Character Studio (`character_studio/`),
-   the anti-cheat & replay Lua bridge (`lua/play_vs_ai.lua`), the first-run
-   zero-savestate bootstrapper (`lua/bootstrap_states.lua`), and documentation.
-
-2. Pre-trained neural network weights (`models/*.onnx`) and the standalone
-   inference runtime (`core/yyh_infer.py`) distributed via GitHub Releases are
-   provided free of charge for personal play, non-commercial research, streaming,
-   video creation, and community tournaments (with attribution to
-   `github.com/hellojiaru/yyh-ai`). Commercial resale, paid redistribution,
-   or bundling with copyrighted commercial game ROMs is strictly prohibited.
-
-3. This project does NOT include, host, or link to any copyrighted ROM files,
-   savestate dumps, or third-party IP derivative art packs. *Yu Yu Hakusho:
-   Makyou Toitsusen* (1994) is the property of Treasure, SEGA, Yoshihiro Togashi,
-   Shueisha, Fuji TV, and Studio Pierrot. Users must supply their own legally
-   obtained ROM image.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

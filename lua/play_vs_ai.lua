@@ -1,3 +1,7 @@
+-- Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+-- Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+-- See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+-- third-party platform/lobby integration, and rebranded redistribution are prohibited.
 -- Real-time 60fps BizHawk Lua bridge for live Human vs AI / 2v2 Co-op / 1v3 Takeover / AI vs AI.
 -- 100% DIRECT M68K RAM MATCH CONSTRUCTION (ZERO simulated menu/cursor button presses!).
 -- Loads a post-Stage-Select builder savestate, writes exact fighters/teams/stage directly to M68K RAM
@@ -238,6 +242,33 @@ end
 local build_state_path = cfg.build_state or ""
 local mode = cfg.mode or "1v1"
 
+-- Highest-contrast official Treasure shared 4P palette (4..11 @ 0x283CC0) per character 1..11
+local BEST_P4_PAL = { 11, 6, 9, 7, 4, 8, 5, 11, 9, 7, 5 }
+
+-- Assign distinct palette indices to duplicate characters across all 4 fighter slots.
+-- Visits hardware CRAM slots (1=Slot0/Pal1, 2=Slot1/Pal2, 4=Slot3/Pal3) before 3=Slot2
+-- so every duplicate fighter gets its own distinct authentic palette!
+local function assign_distinct_palettes(chars)
+  local pals = { 0, 0, 0, 0 }
+  local counts = {}
+  local has_mod = (cfg.mod_patch and cfg.mod_patch ~= "")
+  for _, idx in ipairs({ 1, 2, 4, 3 }) do
+    local c = chars[idx] or 0
+    if c >= 1 and c <= 11 then
+      local occ = counts[c] or 0
+      counts[c] = occ + 1
+      if occ < 3 then
+        pals[idx] = occ
+      elseif has_mod and c == 4 then
+        pals[idx] = 3
+      else
+        pals[idx] = BEST_P4_PAL[c] or 4
+      end
+    end
+  end
+  return pals
+end
+
 -- Direct M68K RAM match constructor: ZERO simulated menu clicks, ZERO cursor inputs!
 local function direct_build_match(force_random_foes)
   if not file_exists(build_state_path) then
@@ -305,26 +336,36 @@ local function direct_build_match(force_random_foes)
       end
       i0, i1, i2, i3 = chars[1], chars[2], chars[3], chars[4]
     end
+    local pals = assign_distinct_palettes(chars)
     local hchars = { 0, 0, 0, 0 }
+    local hpals = { 0, 0, 0, 0 }
     for idx = 1, 4 do
       memory.write_u8(0xFFA100 + idx - 1, chars[idx])
       memory.write_u8(0xFFA104 + idx - 1, ctrls[idx])
+      memory.write_u8(0xFFA108 + idx - 1, pals[idx])
       memory.write_u8(0xFFA10C + idx - 1, teams[idx])
       if ctrls[idx] >= 1 and ctrls[idx] <= 4 then
         hchars[ctrls[idx]] = chars[idx]
+        hpals[ctrls[idx]] = pals[idx]
       end
     end
     for idx = 1, 4 do
       memory.write_u8(0xFFA110 + idx - 1, hchars[idx])
+      memory.write_u8(0xFFA114 + idx - 1, hpals[idx])
     end
     if is_2p then
       memory.write_u8(0xFFA140, i0)
       memory.write_u8(0xFFA141, i3)
       memory.write_u8(0xFFA142, 0)
       memory.write_u8(0xFFA143, 0)
+      memory.write_u8(0xFFA160, pals[1])
+      memory.write_u8(0xFFA161, pals[4])
+      memory.write_u8(0xFFA162, 0)
+      memory.write_u8(0xFFA163, 0)
     else
       for idx = 1, 4 do
         memory.write_u8(0xFFA140 + idx - 1, chars[idx])
+        memory.write_u8(0xFFA160 + idx - 1, pals[idx])
       end
     end
     memory.write_u8(0xFFA061, st)
@@ -332,11 +373,16 @@ local function direct_build_match(force_random_foes)
   elseif mode == "1v1" or mode == "ai_vs_ai" then
     i0 = resolve_char(cfg.s0, used, rand_p1)
     i3 = resolve_char(cfg.s3, used, force_random_foes)
+    local pals = assign_distinct_palettes({ i0, 0, 0, i3 })
     -- Direct write to ROM match-builder struct (2P native mode)
     memory.write_u8(0xFFA100, i0)
     memory.write_u8(0xFFA101, 0)
     memory.write_u8(0xFFA102, 0)
     memory.write_u8(0xFFA103, i3)
+    memory.write_u8(0xFFA108, pals[1])
+    memory.write_u8(0xFFA109, 0)
+    memory.write_u8(0xFFA10A, 0)
+    memory.write_u8(0xFFA10B, pals[4])
     memory.write_u8(0xFFA10C, 1)
     memory.write_u8(0xFFA10D, 0)
     memory.write_u8(0xFFA10E, 0)
@@ -345,21 +391,34 @@ local function direct_build_match(force_random_foes)
     memory.write_u8(0xFFA111, i3)
     memory.write_u8(0xFFA112, 0)
     memory.write_u8(0xFFA113, 0)
+    memory.write_u8(0xFFA114, pals[1])
+    memory.write_u8(0xFFA115, pals[4])
+    memory.write_u8(0xFFA116, 0)
+    memory.write_u8(0xFFA117, 0)
     memory.write_u8(0xFFA140, i0)
     memory.write_u8(0xFFA141, i3)
     memory.write_u8(0xFFA142, 0)
     memory.write_u8(0xFFA143, 0)
+    memory.write_u8(0xFFA160, pals[1])
+    memory.write_u8(0xFFA161, pals[4])
+    memory.write_u8(0xFFA162, 0)
+    memory.write_u8(0xFFA163, 0)
     memory.write_u8(0xFFA061, st)
   elseif mode == "2v2" then
     i0 = resolve_char(cfg.s0, used, false)
     i3 = resolve_char(cfg.s3, used, force_random_foes)
     i1 = resolve_char(cfg.s1, used, force_random_foes)
     i2 = resolve_char(cfg.s2, used, force_random_foes)
+    local pals = assign_distinct_palettes({ i0, i1, i2, i3 })
     -- Direct write to ROM match-builder struct (4P 2v2: 1P+2P Team 1 vs 2 CP Team 2)
     memory.write_u8(0xFFA100, i0)
     memory.write_u8(0xFFA101, i1)
     memory.write_u8(0xFFA102, i2)
     memory.write_u8(0xFFA103, i3)
+    memory.write_u8(0xFFA108, pals[1])
+    memory.write_u8(0xFFA109, pals[2])
+    memory.write_u8(0xFFA10A, pals[3])
+    memory.write_u8(0xFFA10B, pals[4])
     memory.write_u8(0xFFA10C, 1)
     memory.write_u8(0xFFA10D, 2)
     memory.write_u8(0xFFA10E, 2)
@@ -368,10 +427,18 @@ local function direct_build_match(force_random_foes)
     memory.write_u8(0xFFA111, i3)
     memory.write_u8(0xFFA112, 0)
     memory.write_u8(0xFFA113, 0)
+    memory.write_u8(0xFFA114, pals[1])
+    memory.write_u8(0xFFA115, pals[4])
+    memory.write_u8(0xFFA116, 0)
+    memory.write_u8(0xFFA117, 0)
     memory.write_u8(0xFFA140, i0)
     memory.write_u8(0xFFA141, i3)
     memory.write_u8(0xFFA142, i1)
     memory.write_u8(0xFFA143, i2)
+    memory.write_u8(0xFFA160, pals[1])
+    memory.write_u8(0xFFA161, pals[4])
+    memory.write_u8(0xFFA162, pals[2])
+    memory.write_u8(0xFFA163, pals[3])
     memory.write_u8(0xFFA061, st)
   else
     -- 1v3: 1P (Team 1) vs 3 SUPER CP (Team 2)
@@ -379,10 +446,15 @@ local function direct_build_match(force_random_foes)
     i1 = resolve_char(cfg.s1, used, force_random_foes)
     i2 = resolve_char(cfg.s2, used, force_random_foes)
     i3 = resolve_char(cfg.s3, used, force_random_foes)
+    local pals = assign_distinct_palettes({ i0, i1, i2, i3 })
     memory.write_u8(0xFFA100, i0)
     memory.write_u8(0xFFA101, i1)
     memory.write_u8(0xFFA102, i2)
     memory.write_u8(0xFFA103, i3)
+    memory.write_u8(0xFFA108, pals[1])
+    memory.write_u8(0xFFA109, pals[2])
+    memory.write_u8(0xFFA10A, pals[3])
+    memory.write_u8(0xFFA10B, pals[4])
     memory.write_u8(0xFFA10C, 1)
     memory.write_u8(0xFFA10D, 2)
     memory.write_u8(0xFFA10E, 2)
@@ -391,10 +463,18 @@ local function direct_build_match(force_random_foes)
     memory.write_u8(0xFFA111, 0)
     memory.write_u8(0xFFA112, 0)
     memory.write_u8(0xFFA113, 0)
+    memory.write_u8(0xFFA114, pals[1])
+    memory.write_u8(0xFFA115, 0)
+    memory.write_u8(0xFFA116, 0)
+    memory.write_u8(0xFFA117, 0)
     memory.write_u8(0xFFA140, i0)
     memory.write_u8(0xFFA141, i3)
     memory.write_u8(0xFFA142, i1)
     memory.write_u8(0xFFA143, i2)
+    memory.write_u8(0xFFA160, pals[1])
+    memory.write_u8(0xFFA161, pals[4])
+    memory.write_u8(0xFFA162, pals[2])
+    memory.write_u8(0xFFA163, pals[3])
     memory.write_u8(0xFFA061, st)
   end
 
@@ -458,7 +538,7 @@ local function read_battle_state()
         local stun_cur = memory.read_s16_be(base + 0x7E)
         local stun_max = memory.read_s16_be(base + 0x80)
         if stun_max < 1 then stun_max = 1 end
-        local dizzy_timer = memory.read_u8(base + 0x85)
+        local dizzy_timer = memory.read_u16_be(base + 0x84)
         local hiei_ptr = memory.read_u16_be(base + 0x92)
 
         if hp >= 0 and not alive_teams[team] then
@@ -551,6 +631,88 @@ local function send_recv(payload)
   return resp
 end
 
+-- ---- Real-Time 68000 Hardware Hitbox Debug Renderer (Advanced Debug Mode / [H] toggle) ----
+local function draw_debug_obj_boxes(base, is_sub, buckets)
+  if memory.read_u16_be(base + 0x04) ~= 0x0100 then return end
+  local htbl = memory.read_u32_be(base + 0x8C)
+  local atbl = memory.read_u32_be(base + 0x50)
+  if htbl < 0x10000 or atbl < 0x10000 then return end
+  local mot = memory.read_u8(base + 0x5F)
+  local aidx = memory.read_u8(base + 0x59)
+  local aoff = memory.read_u16_be(atbl + mot * 2)
+  local hb_slot = memory.read_u8(atbl + aoff + aidx * 8 + 1)
+  local flg = memory.read_u8(htbl + hb_slot * 4)
+  local off = memory.read_u16_be(htbl + hb_slot * 4 + 2)
+  if flg == 0 or off >= 0x4000 then return end
+
+  local sx = memory.read_s16_be(base + 0x08) - 128
+  local sy = memory.read_s16_be(base + 0x0C) - 128
+  if sx < -96 or sx > 416 or sy < -64 or sy > 288 then return end
+  local draw_dx = memory.read_s16_be(base + 0x28)
+  local draw_dy = memory.read_s16_be(base + 0x2A)
+  local sc_raw = memory.read_u16_be(base + 0x3E)
+  local sc = (sc_raw >= 0x80 and sc_raw <= 0x140) and (sc_raw / 256.0) or 1.0
+  local attr_hi = memory.read_u8(base + 0x24)
+  local hflip = (attr_hi & 0x08) ~= 0
+  local vflip = (attr_hi & 0x10) ~= 0
+  local p = htbl + off
+
+  local function read_list(bucket_idx, max_n)
+    local dst = buckets[bucket_idx]
+    for _ = 1, max_n do
+      local b0 = memory.read_u8(p); local b1 = memory.read_u8(p + 1)
+      local b2 = memory.read_u8(p + 2); local b3 = memory.read_u8(p + 3)
+      p = p + 4
+      local hw = (b0 & 0x7F) * sc
+      local cx = b1 - 0x80
+      if hflip then cx = -cx end
+      local hh = b2 * sc
+      local cy = b3 - 0x80
+      if vflip then cy = -cy end
+      local bx_c = sx + (draw_dx + cx) * sc
+      local by_c = sy + (draw_dy + cy) * sc
+      if hw >= 1 and hh >= 1 then
+        local x0 = math.floor(bx_c - hw + 0.5)
+        local y0 = math.floor(by_c - hh + 0.5)
+        local x1 = math.floor(bx_c + hw + 0.5)
+        local y1 = math.floor(by_c + hh + 0.5)
+        if x1 >= 0 and x0 < 320 and y1 >= 16 and y0 < 208 then
+          dst[#dst + 1] = { x0, y0, x1, y1 }
+        end
+      end
+      if (b0 & 0x80) ~= 0 then break end
+    end
+  end
+
+  if (flg & 0x40) ~= 0 then p = p + 4; read_list(is_sub and 5 or 4, 6) end
+  if (flg & 0x20) ~= 0 then read_list(3, 6) end
+  if (flg & 0x10) ~= 0 then read_list(2, 6) end
+  if (flg & 0x08) ~= 0 and (not is_sub) then read_list(1, 1) end
+end
+
+local function draw_all_debug_hitboxes()
+  local buckets = { {}, {}, {}, {}, {} }
+  for _, fbase in ipairs(SLOT_BASES) do
+    draw_debug_obj_boxes(fbase, false, buckets)
+    for sub = 1, 3 do
+      draw_debug_obj_boxes(fbase + sub * 0x100, true, buckets)
+    end
+  end
+  local styles = {
+    { 0xDD33EE88, 0x2622DD77 }, -- 1: Pushbox (Green)
+    { 0xEE33AAFF, 0x382288FF }, -- 2: Hurtbox (Blue)
+    { 0xCCFFDD33, 0x24FFDD33 }, -- 3: Guard (Yellow)
+    { 0xFFFF3344, 0x5CFF2233 }, -- 4: Fighter Attack (Red)
+    { 0xFFFF6622, 0x5CFF6622 }, -- 5: Projectile Attack (Orange-Red)
+  }
+  for k = 1, 5 do
+    local col_l, col_f = styles[k][1], styles[k][2]
+    for _, r in ipairs(buckets[k]) do
+      gui.drawBox(r[1], r[2], r[3], r[4], col_l, col_f)
+    end
+  end
+end
+
 -- ---- Standalone 60fps Bit-Exact Replay Player Mode -------------------------
 local function run_replay_mode()
   local rep_path = cfg.replay_file or ""
@@ -576,10 +738,12 @@ local function run_replay_mode()
   local rep_ai_p2 = cfg.ai_p2 == true
   local badge = cfg.ai_badge or "AI"
   local show_osd = true
+  local show_hitboxes = (cfg.debug_hitboxes == true)
   local paused = false
   local prev_space = false
   local prev_f5 = false
   local prev_f10 = false
+  local prev_h = false
   local idx = 1
   local round_patch_frames = 0
   local finished = false
@@ -632,6 +796,12 @@ local function run_replay_mode()
         show_osd = not show_osd
       end
       prev_f10 = cur_f10
+
+      local cur_h = keys["H"] == true
+      if cur_h and not prev_h then
+        show_hitboxes = not show_hitboxes
+      end
+      prev_h = cur_h
     end
 
     if paused then
@@ -639,9 +809,10 @@ local function run_replay_mode()
       local _, _, nf_p, _ = read_battle_state()
       if nf_p >= 2 and memory.read_s16_be(0xFF8408) > 0 then
         draw_ai_hud_badges(nf_p, rep_ai_p1, rep_ai_p2, badge)
+        if show_hitboxes then draw_all_debug_hitboxes() end
       end
       if show_osd then
-        gui.text(8, 8, string.format("[REPLAY PAUSED %s / %s] Space:Resume | F5:Restart | F10:Hide", fmt_sec(idx - 1), fmt_sec(total_frames)), 0xFFFFE040, "bottomleft")
+        gui.text(8, 8, string.format("[REPLAY PAUSED %s / %s] Space:Resume | F5:Restart | H:Hitbox:%s | F10:Hide", fmt_sec(idx - 1), fmt_sec(total_frames), show_hitboxes and "ON" or "OFF"), 0xFFFFE040, "bottomleft")
       end
       emu.yield()
     elseif finished and not is_verify then
@@ -649,6 +820,7 @@ local function run_replay_mode()
       local _, _, nf_fin, _ = read_battle_state()
       if nf_fin >= 2 and memory.read_s16_be(0xFF8408) > 0 then
         draw_ai_hud_badges(nf_fin, rep_ai_p1, rep_ai_p2, badge)
+        if show_hitboxes then draw_all_debug_hitboxes() end
       end
       if show_osd then
         gui.text(8, 8, string.format("[REPLAY FINISHED %s] F5:Rewatch | F10:Hide | Close window to exit", fmt_sec(total_frames)), 0xFFFFE040, "bottomleft")
@@ -717,9 +889,10 @@ local function run_replay_mode()
         gui.clearGraphics()
         if n_fighters >= 2 and memory.read_s16_be(0xFF8408) > 0 then
           draw_ai_hud_badges(n_fighters, rep_ai_p1, rep_ai_p2, badge)
+          if show_hitboxes then draw_all_debug_hitboxes() end
         end
         if show_osd then
-          gui.text(8, 8, string.format("[REPLAY %s / %s] Space:Pause | F5:Restart | F10:Hide", fmt_sec(math.min(idx - 1, total_frames)), fmt_sec(total_frames)), 0xFF80F0FF, "bottomleft")
+          gui.text(8, 8, string.format("[REPLAY %s / %s] Space:Pause | F5:Restart | H:Hitbox:%s | F10:Hide", fmt_sec(math.min(idx - 1, total_frames)), fmt_sec(total_frames), show_hitboxes and "ON" or "OFF"), 0xFF80F0FF, "bottomleft")
         end
       end
 
@@ -932,7 +1105,9 @@ local prev_f11 = false
 local prev_f10 = false
 local prev_f9 = false
 local prev_f5 = false
+local prev_h = false
 local show_osd = true
+local show_hitboxes = (cfg.debug_hitboxes == true)
 local last_hud = cfg.hud_label or ""
 
 local function finalize_recording(reason, end_fighters)
@@ -1012,6 +1187,14 @@ while true do
     rebuild_instant(true)
   end
   prev_f9 = cur_f9
+
+  local cur_h = keys["H"] == true
+  if cur_h and not prev_h then
+    show_hitboxes = not show_hitboxes
+    toast_msg = "Hitbox Debug: " .. (show_hitboxes and "ON" or "OFF")
+    toast_timer = 110
+  end
+  prev_h = cur_h
 
   -- 2. Read M68K RAM fighter state
   local fighters, objects, n_fighters, alive_teams = read_battle_state()
@@ -1194,10 +1377,15 @@ while true do
     end
   end
 
-  -- 3. Pixel-exact HUD version badge (strictly cleared outside battle / menus / loading / AI-off!)
+  -- 3. Pixel-exact HUD version badge + optional Real-Time 68000 Hitbox Debug Overlay
   gui.clearGraphics()
-  if n_fighters >= 2 and memory.read_s16_be(0xFF8408) > 0 and (ai_p1 or ai_p2) then
-    draw_ai_hud_badges(n_fighters, ai_p1, ai_p2, cfg.ai_badge or "AI")
+  if n_fighters >= 2 and memory.read_s16_be(0xFF8408) > 0 then
+    if ai_p1 or ai_p2 then
+      draw_ai_hud_badges(n_fighters, ai_p1, ai_p2, cfg.ai_badge or "AI")
+    end
+    if show_hitboxes then
+      draw_all_debug_hitboxes()
+    end
   end
 
   -- 4. Crisp bottom-left OSD (never blocks HP/Spirit HUD; toggle with F10 for clean recording!)

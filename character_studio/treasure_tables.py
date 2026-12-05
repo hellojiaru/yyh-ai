@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Exact Binary Parser & Serializer for Treasure's 1994 Animation & Hitbox Tables.
 
 Verified directly against Yu Yu Hakusho: Makyou Toitsusen (Japan MD ROM, CRC32 71CEAC6F):
@@ -304,11 +308,43 @@ def build_anim_table_bytes(
     base: int = YUSUKE_ANIM_ADDR,
     end: int = YUSUKE_ANIM_END,
     max_bytes: int = 0x3000,
+    max_hb_slot: int = 254,
+    voice_b4_remap: dict[int, int] | None = None,
 ) -> bytes:
     """Start from clean original animation table (preserving all obscure system/throw scripts)
-    and append/redirect every studio-edited animation cleanly inside the relocated 12KB buffer."""
+    and append/redirect every studio-edited animation cleanly inside the relocated 12KB buffer.
+
+    When `voice_b4_remap` is supplied (for Mods dynamically mounted on non-Slot-3 borrowed slots),
+    every frame's `b4` voice-trigger byte in both the copied base scripts and `edited_anims` is
+    remapped to the Mod's allocated free voice codes so vanilla Yusuke's voices (0x06..0x0D) stay untouched.
+    """
     buf = bytearray(orig_rom_bytes[base:end])
-    n_anims = struct.unpack_from(">H", buf, 0)[0] // 2
+    first_off = struct.unpack_from(">H", buf, 0)[0]
+    n_anims = first_off // 2
+
+    if voice_b4_remap:
+        visited: set[int] = set()
+        for aid in range(n_anims):
+            off = struct.unpack_from(">H", buf, aid * 2)[0]
+            if off < first_off or off >= len(buf) or off in visited:
+                continue
+            pos = off
+            steps = 0
+            while pos + 8 <= len(buf) and steps < 64:
+                if pos in visited:
+                    break
+                visited.add(pos)
+                dur = buf[pos]
+                if dur == 0:
+                    break
+                b4 = buf[pos + 4]
+                if b4 in voice_b4_remap:
+                    buf[pos + 4] = voice_b4_remap[b4] & 0xFF
+                b2 = buf[pos + 2]
+                pos += 8
+                steps += 1
+                if b2 & 0x80:
+                    break
 
     for aid_str, frames in sorted(edited_anims.items(), key=lambda kv: int(kv[0])):
         aid = int(aid_str)
@@ -318,16 +354,66 @@ def build_anim_table_bytes(
         struct.pack_into(">H", buf, aid * 2, rel_off)
         for idx, fr in enumerate(frames):
             dur = max(1, min(255, int(fr.get("dur", 4))))
-            hb_slot = max(0, min(180, int(fr.get("hb_slot", 1))))
+            hb_slot = max(0, min(max_hb_slot, int(fr.get("hb_slot", 1))))
             b2 = int(fr.get("b2", 0)) & 0x7F
             if idx == len(frames) - 1:
                 b2 |= 0x80
             b3 = int(fr.get("b3", 0)) & 0xFF
             b4 = int(fr.get("b4", 0)) & 0xFF
+            if voice_b4_remap and b4 in voice_b4_remap:
+                b4 = voice_b4_remap[b4] & 0xFF
             b5 = int(fr.get("b5", 0)) & 0xFF
             dx_b = max(0, min(255, int(fr.get("dx", 0)) + 0x80))
             dy_b = max(0, min(255, int(fr.get("dy", -16)) + 0xA0))
             buf.extend(bytes([dur, hb_slot, b2, b3, b4, b5, dx_b, dy_b]))
+
+    # Borrowed-Slot Animation Safety Guard (Slots 0..10):
+    # Some borrowed fighter slots (e.g., Slot 7 Itsuki's dash/command normal #135, Slot 6 Jin #78,
+    # Slot 0/10 #185) trigger animation IDs that Slot 3 Yusuke's base table left as empty dummies
+    # (dur=0, hb_slot=0). Alias known borrowed-slot moves to real attacks/throws and point every
+    # remaining empty entry to a safe 1-frame non-zero fallback so no slot can ever hit hb_slot=0!
+    def _is_valid_anim_entry(aid_chk: int) -> bool:
+        if aid_chk < 0 or aid_chk >= n_anims:
+            return False
+        o = struct.unpack_from(">H", buf, aid_chk * 2)[0]
+        return (first_off <= o) and (o + 8 <= len(buf)) and buf[o] > 0 and buf[o + 1] > 0
+
+    borrowed_aliases: dict[int, tuple[int, ...]] = {
+        133: (132, 128),        # 3B -> 2B crouch light / 5B
+        135: (131, 130, 128),   # Slot 7 (Itsuki) dash/forward normal -> ->A / 5A / 5B
+        145: (148, 149),        # Alt air normal -> jB / jA
+        146: (149, 148),
+        147: (149, 148),
+        163: (149, 172, 148),   # Alt air special -> jA / air barrage
+        165: (164, 160),
+        167: (166, 164),
+        168: (160, 130),
+        169: (166, 160),
+        171: (164, 130),
+        173: (166, 164),
+        174: (160, 130),
+        175: (166, 164),
+        176: (164, 160),
+        177: (166, 160),
+        185: (184, 130),        # Slot 0/10 alt throw -> throw #184
+    }
+    safe_idle_off: int | None = None
+    for aid in range(n_anims):
+        if _is_valid_anim_entry(aid):
+            continue
+        aliased = False
+        for cand in borrowed_aliases.get(aid, ()):
+            if _is_valid_anim_entry(cand):
+                cand_off = struct.unpack_from(">H", buf, cand * 2)[0]
+                struct.pack_into(">H", buf, aid * 2, cand_off)
+                aliased = True
+                break
+        if not aliased:
+            if safe_idle_off is None:
+                safe_idle_off = len(buf)
+                # Safe 2-tick single-frame idle fallback (dur=2, hb_slot=1, b2=0x80 terminator, dx=0, dy=-16)
+                buf.extend(bytes([2, 1, 0x80, 0x00, 0x00, 0x00, 0x80, 0x90]))
+            struct.pack_into(">H", buf, aid * 2, safe_idle_off)
 
     if len(buf) > max_bytes:
         raise ValueError(f"Relocated animation table ({len(buf)}B) exceeds limit ({max_bytes}B)")

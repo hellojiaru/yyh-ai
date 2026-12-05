@@ -1,3 +1,7 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Universal, zero-hardcoded-URL Mod Subscription Resolver & Safe Downloader.
 
 Compliance & Security Design ("Empty Browser" Principle):
@@ -444,8 +448,8 @@ def _check_archive_security_and_classify(zip_path: Path) -> tuple[str, bytes | N
                 has_char_json = True
             elif ext == ".yyhchar":
                 embedded_yyhchars.append(m)
-            elif any(seg.lower() in ("stages", "portraits", "fighters") for seg in parts[:-1]):
-                if fname_low.endswith((".png", ".jpg", ".jpeg", ".webp", "_l4_meta.bin", "_l4_atlas.png")):
+            elif any(seg.lower() in ("stages", "portraits", "fighters", "custom_fighters") for seg in parts[:-1]):
+                if fname_low.endswith((".png", ".jpg", ".jpeg", ".webp", "_l4_meta.bin", "_l4_atlas.png", "l4_meta.bin", "l4_atlas.png")):
                     has_hd_assets = True
 
         if has_char_json:

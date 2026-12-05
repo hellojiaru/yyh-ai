@@ -1,3 +1,7 @@
+/* Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+ * Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+ * See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+ * third-party platform/lobby integration, and rebranded redistribution are prohibited. */
 /*
  * Live AI TCP Bridge, Native GPGX Match-Builder Bootstrapper & Multi-Player Input Mapper
  * Supports 1v1 / 2v2 / 1v3 / 4P FFA, up to 4 independent Human/AI/ROM-CPU seats,
@@ -58,9 +62,11 @@ typedef struct {
     int      toggle_port;     /* 1..4 (1-indexed pad port toggled by F11) */
     bool     sound_on;
     bool     compat_manual;
+    bool     debug_hitboxes;
     bool     record_replay;
     bool     chromeless;
     int      test_frames;
+    char     test_shot_out[1024];
     int      zoom;
     int      s0, s1, s2, s3;  /* 0=random, 1..11=char index for M68K slots 0..3 */
     int      stage;           /* -1=random, 0..14 even */
@@ -88,6 +94,9 @@ typedef struct {
 
     /* Optional runtime in-memory Character Mod binary delta (.yyhpatch, 0 ROM bytes on disk!) */
     char     mod_patch_utf8[1024];
+    /* Optional UTF-8 HUD display names & Mod IDs for modded fighter slots [1..11] */
+    char     mod_name_utf8[12][32];
+    char     mod_id_utf8[12][64];
 
     /* Keyboard profiles: [0] = KB1 (WASD/Custom), [1] = KB2 (Arrows+Numpad/Custom) */
     bool     has_custom_kb;
@@ -100,6 +109,12 @@ typedef struct {
     char     pad_tokens[ACT_COUNT][128];
     bool     has_pad_override[4];
     char     pad_override_tokens[4][ACT_COUNT][128];
+
+    /* Optional live-reload controls sidecar file (hot-reloaded when user clicks Save & Apply mid-session!) */
+    char     live_keys_path_utf8[1024];
+    FILETIME live_keys_mtime;
+    bool     has_live_keys_mtime;
+    int      live_keys_poll_div;
 
     /* Winsock2 TCP connection */
     SOCKET   sock;
@@ -303,6 +318,151 @@ static FILE *fopen_utf8_or_acp(const char *path, const wchar_t *mode) {
     return NULL;
 }
 
+static bool get_file_mtime_utf8_or_acp(const char *path, FILETIME *out_ft) {
+    if (!path || !path[0] || !out_ft) return false;
+    wchar_t wpath[MAX_PATH * 2];
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, MAX_PATH * 2) > 0) {
+        if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
+            *out_ft = fad.ftLastWriteTime;
+            return true;
+        }
+    }
+    if (MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH * 2) > 0) {
+        if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
+            *out_ft = fad.ftLastWriteTime;
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct {
+    bool has_kb_profile[2];
+    int  kb_scancode[2][ACT_COUNT];
+    int  kb_vk[2][ACT_COUNT];
+    bool has_custom_pad;
+    char pad_tokens[ACT_COUNT][128];
+    bool has_pad_override[4];
+    char pad_override_tokens[4][ACT_COUNT][128];
+    bool has_slot_dev[4];
+    int  slot_dev[4];
+} LiveControlSnapshot;
+
+static bool parse_control_kv(const char *k, const char *v, LiveControlSnapshot *dst) {
+    if (strncmp(k, "kb1_", 4) == 0) {
+        int a = parse_act_name(k + 4);
+        if (a >= 0) {
+            dst->kb_scancode[0][a] = bizhawk_key_to_scancode(v);
+            dst->kb_vk[0][a]       = bizhawk_key_to_vk(v);
+            dst->has_kb_profile[0] = true;
+            return true;
+        }
+    } else if (strncmp(k, "kb2_", 4) == 0) {
+        int a = parse_act_name(k + 4);
+        if (a >= 0) {
+            dst->kb_scancode[1][a] = bizhawk_key_to_scancode(v);
+            dst->kb_vk[1][a]       = bizhawk_key_to_vk(v);
+            dst->has_kb_profile[1] = true;
+            return true;
+        }
+    } else if (strncmp(k, "kb_", 3) == 0) {
+        int a = parse_act_name(k + 3);
+        if (a >= 0) {
+            dst->kb_scancode[0][a] = bizhawk_key_to_scancode(v);
+            dst->kb_vk[0][a]       = bizhawk_key_to_vk(v);
+            dst->has_kb_profile[0] = true;
+            return true;
+        }
+    } else if (strncmp(k, "pad", 3) == 0 && k[3] >= '0' && k[3] <= '3' && k[4] == '_') {
+        int pi = k[3] - '0';
+        int a = parse_act_name(k + 5);
+        if (a >= 0) {
+            strncpy(dst->pad_override_tokens[pi][a], v, sizeof(dst->pad_override_tokens[0][0]) - 1);
+            dst->pad_override_tokens[pi][a][sizeof(dst->pad_override_tokens[0][0]) - 1] = '\0';
+            dst->has_pad_override[pi] = true;
+            return true;
+        }
+    } else if (strncmp(k, "pad_", 4) == 0) {
+        int a = parse_act_name(k + 4);
+        if (a >= 0) {
+            strncpy(dst->pad_tokens[a], v, sizeof(dst->pad_tokens[0]) - 1);
+            dst->pad_tokens[a][sizeof(dst->pad_tokens[0]) - 1] = '\0';
+            dst->has_custom_pad = true;
+            return true;
+        }
+    } else if (strncmp(k, "slot_dev_", 9) == 0 && k[9] >= '0' && k[9] <= '3' && k[10] == '\0') {
+        int s = k[9] - '0';
+        dst->slot_dev[s] = parse_dev_str(v);
+        dst->has_slot_dev[s] = true;
+        return true;
+    }
+    return false;
+}
+
+static bool ai_check_live_controls_reload(bool force) {
+    if (!g_ai.live_keys_path_utf8[0]) return false;
+    if (!force) {
+        if ((++g_ai.live_keys_poll_div) < 30) return false;
+        g_ai.live_keys_poll_div = 0;
+    }
+    FILETIME ft;
+    if (!get_file_mtime_utf8_or_acp(g_ai.live_keys_path_utf8, &ft)) return false;
+    if (!force && g_ai.has_live_keys_mtime &&
+        ft.dwLowDateTime == g_ai.live_keys_mtime.dwLowDateTime &&
+        ft.dwHighDateTime == g_ai.live_keys_mtime.dwHighDateTime) {
+        return false;
+    }
+    FILE *f = fopen_utf8_or_acp(g_ai.live_keys_path_utf8, L"rb");
+    if (!f) return false;
+
+    LiveControlSnapshot snap;
+    memset(&snap, 0, sizeof(snap));
+    char line[1536];
+    int parsed = 0;
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\r' || line[len - 1] == '\n')) line[--len] = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        if (parse_control_kv(line, eq + 1, &snap)) parsed++;
+    }
+    fclose(f);
+    if (parsed == 0) return false;
+
+    if (snap.has_kb_profile[0]) {
+        g_ai.has_kb_profile[0] = true;
+        g_ai.has_custom_kb = true;
+        memcpy(g_ai.kb_scancode[0], snap.kb_scancode[0], sizeof(snap.kb_scancode[0]));
+        memcpy(g_ai.kb_vk[0], snap.kb_vk[0], sizeof(snap.kb_vk[0]));
+    }
+    if (snap.has_kb_profile[1]) {
+        g_ai.has_kb_profile[1] = true;
+        memcpy(g_ai.kb_scancode[1], snap.kb_scancode[1], sizeof(snap.kb_scancode[1]));
+        memcpy(g_ai.kb_vk[1], snap.kb_vk[1], sizeof(snap.kb_vk[1]));
+    }
+    if (snap.has_custom_pad) {
+        g_ai.has_custom_pad = true;
+        memcpy(g_ai.pad_tokens, snap.pad_tokens, sizeof(snap.pad_tokens));
+    }
+    for (int pi = 0; pi < 4; ++pi) {
+        g_ai.has_pad_override[pi] = snap.has_pad_override[pi];
+        if (snap.has_pad_override[pi])
+            memcpy(g_ai.pad_override_tokens[pi], snap.pad_override_tokens[pi], sizeof(snap.pad_override_tokens[pi]));
+        else
+            memset(g_ai.pad_override_tokens[pi], 0, sizeof(g_ai.pad_override_tokens[pi]));
+    }
+    for (int s = 0; s < 4; ++s) {
+        if (snap.has_slot_dev[s] && g_ai.slot_brain[s] == BRAIN_HUMAN)
+            g_ai.slot_dev[s] = snap.slot_dev[s];
+    }
+    g_ai.live_keys_mtime = ft;
+    g_ai.has_live_keys_mtime = true;
+    printf("[YYH-HD] Hot-reloaded live controller/keybind config (%d entries).\n", parsed);
+    return true;
+}
+
 static bool ai_any_port_ai(void) {
     return g_ai.ai_port[0] || g_ai.ai_port[1] || g_ai.ai_port[2] || g_ai.ai_port[3];
 }
@@ -351,11 +511,21 @@ static bool ai_load_cfg_file(const char *path) {
         else if (strcmp(k, "toggle_port") == 0)   g_ai.toggle_port = atoi(v);
         else if (strcmp(k, "sound_on") == 0)      g_ai.sound_on = (atoi(v) != 0);
         else if (strcmp(k, "compat_manual") == 0) g_ai.compat_manual = (atoi(v) != 0);
+        else if (strcmp(k, "debug_hitboxes") == 0) g_ai.debug_hitboxes = (atoi(v) != 0);
         else if (strcmp(k, "record_replay") == 0) g_ai.record_replay = (atoi(v) != 0);
         else if (strcmp(k, "chromeless") == 0)    g_ai.chromeless = (atoi(v) != 0);
         else if (strcmp(k, "test_frames") == 0)   g_ai.test_frames = atoi(v);
+        else if (strcmp(k, "test_shot_out") == 0) strncpy(g_ai.test_shot_out, v, sizeof(g_ai.test_shot_out) - 1);
         else if (strcmp(k, "hd_packs") == 0)      strncpy(g_ai.hd_packs_utf8, v, sizeof(g_ai.hd_packs_utf8) - 1);
         else if (strcmp(k, "mod_patch") == 0)     strncpy(g_ai.mod_patch_utf8, v, sizeof(g_ai.mod_patch_utf8) - 1);
+        else if (strncmp(k, "mod_name_", 9) == 0) {
+            int ms = atoi(k + 9);
+            if (ms >= 1 && ms <= 11) strncpy(g_ai.mod_name_utf8[ms], v, sizeof(g_ai.mod_name_utf8[0]) - 1);
+        }
+        else if (strncmp(k, "mod_id_", 7) == 0) {
+            int ms = atoi(k + 7);
+            if (ms >= 1 && ms <= 11) strncpy(g_ai.mod_id_utf8[ms], v, sizeof(g_ai.mod_id_utf8[0]) - 1);
+        }
         else if (strcmp(k, "zoom") == 0)          g_ai.zoom = atoi(v);
         else if (strcmp(k, "s0") == 0)            g_ai.s0 = atoi(v);
         else if (strcmp(k, "s1") == 0)            g_ai.s1 = atoi(v);
@@ -384,6 +554,7 @@ static bool ai_load_cfg_file(const char *path) {
         else if (strcmp(k, "replay_file") == 0)   strncpy(g_ai.replay_file_utf8, v, sizeof(g_ai.replay_file_utf8) - 1);
         else if (strcmp(k, "replay_start_state") == 0) strncpy(g_ai.replay_start_state_utf8, v, sizeof(g_ai.replay_start_state_utf8) - 1);
         else if (strcmp(k, "replay_verify_out") == 0)  strncpy(g_ai.replay_verify_out_utf8, v, sizeof(g_ai.replay_verify_out_utf8) - 1);
+        else if (strcmp(k, "live_keys_file") == 0)     strncpy(g_ai.live_keys_path_utf8, v, sizeof(g_ai.live_keys_path_utf8) - 1);
         else if (strncmp(k, "kb1_", 4) == 0) {
             int a = parse_act_name(k + 4);
             if (a >= 0) {
@@ -470,6 +641,13 @@ static bool ai_load_cfg_file(const char *path) {
 
     if (g_ai.rec_ports != 2 && g_ai.rec_ports != 4)
         g_ai.rec_ports = (g_ai.flexible_roster || !g_ai.replay_mode) ? 4 : 2;
+    if (g_ai.live_keys_path_utf8[0]) {
+        FILETIME ft;
+        if (get_file_mtime_utf8_or_acp(g_ai.live_keys_path_utf8, &ft)) {
+            g_ai.live_keys_mtime = ft;
+            g_ai.has_live_keys_mtime = true;
+        }
+    }
     g_ai.enabled = (g_ai.port > 0) || g_ai.replay_mode;
     return g_ai.enabled;
 }

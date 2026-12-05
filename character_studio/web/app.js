@@ -1,3 +1,7 @@
+// Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+// Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+// See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+// third-party platform/lobby integration, and rebranded redistribution are prohibited.
 /* YYH Character Studio — Interactive Fighting Game IDE Frontend
  * Features:
  *  - 60fps Animation Player with Street Fighter 6 Frame-Data Meter & Onion Skin
@@ -26,7 +30,10 @@
     portraitB64: "",
     kanjiB64: "",
     lastBuild: null,
+    lastQuality: null,
     officialRom: null,
+    vanillaInfo: null,
+    newProjMode: "original",
     dirty: false,
 
     // Cache of raw 112x112 Uint8Array indexed pixels per frame name
@@ -65,6 +72,34 @@
     voiceUploadSlot: 0,
     voicePlayAllCancel: false,
     recState: null, // { slot, stream, ctx, src, proc, chunks, sampleRate, timer }
+
+    // Modular Skill Stage & FX Sprite Workshop state
+    activeSkillKey: "ground_projectile",
+    skillSimTick: 0,
+    skillSimPaused: false,
+    skillSimLastTs: 0,
+    fxReport: null,
+    fxPixelCache: new Map(), // fxKey -> { w, h, pixels: Uint8Array, is_custom, style }
+    activeFxKey: "proj_orb",
+    fxTool: "pencil",
+    fxColor: 11,
+    fxDrawing: false,
+    fxDirty: false,
+
+    // v1.7 Authentic Native ROM Special Moves & 1994 FX state (vanilla_mod)
+    vanillaSkillView: "native", // "native" | "bonus"
+    activeNativeMoveId: null,
+    activeNativeVariantIdx: 0,
+    activeNativeFxMeta: null,
+    activeNativeFxKey: null,
+
+    // v2.0 Physique Ruler, Skill-Forge Linter & Showcase Recording
+    physiqueRuler: "",
+    skillLintIssues: [],
+    nativeSimTick: 0,
+    nativeSimPaused: false,
+    nativeSimLastTs: 0,
+    nativeFxImgCache: new Map(), // metaSlot -> HTMLImageElement
   };
 
   // --- Helpers ---
@@ -78,6 +113,7 @@
   };
   const rgbCss = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
   const rgbHex = (c) => "#" + c.map((x) => x.toString(16).padStart(2, "0")).join("");
+  const isVanillaMod = () => Boolean(state.proj && state.proj.project_kind === "vanilla_mod");
 
   let toastTimer = null;
   function toast(msg, kind = "ok") {
@@ -100,6 +136,13 @@
     return j;
   }
 
+  async function apiGetStatusOk(url) {
+    const r = await fetch(url);
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+
   async function apiPost(url, body = {}) {
     const r = await fetch(url, {
       method: "POST",
@@ -114,6 +157,17 @@
   async function apiPatch(url, body = {}) {
     const r = await fetch(url, {
       method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    if (!r.ok || j.ok === false) throw new Error(j.error || `HTTP ${r.status}`);
+    return j;
+  }
+
+  async function apiPut(url, body = {}) {
+    const r = await fetch(url, {
+      method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -215,10 +269,28 @@
     for (const p of state.projects) {
       const opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = `${p.name} (${p.n_frames}帧)`;
+      opt.textContent = p.project_kind === "vanilla_mod"
+        ? `⚡ ${p.name} (原版技能Mod)`
+        : `${p.name} (${p.n_frames}帧)`;
       sel.appendChild(opt);
     }
     if (state.pid) sel.value = state.pid;
+    refreshOpponentModSelect();
+  }
+
+  function refreshOpponentModSelect() {
+    const opp = $("selPlaytestOppMod");
+    if (!opp) return;
+    const prev = opp.value;
+    opp.innerHTML = `<option value="">P2: 原版电脑</option>`;
+    for (const p of state.projects || []) {
+      if (p.id === state.pid) continue;
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = `P2 Mod: ${p.name}`;
+      opp.appendChild(opt);
+    }
+    if ([...opp.options].some((o) => o.value === prev)) opp.value = prev;
   }
 
   async function loadProject(pid) {
@@ -231,48 +303,235 @@
     state.kanjiB64 = res.kanji_b64 || "";
     state.lastBuild = res.last_build || null;
     state.officialRom = res.official_rom || state.meta?.official_rom || null;
+    state.vanillaInfo = res.vanilla_info || null;
     state.voiceSummary = res.voice_summary || null;
     state.voiceReport = null;
     stopVoicePlayback();
     state.pixelCache.clear();
+    state.fxPixelCache.clear();
+    state.nativeFxImgCache.clear();
+    state.fxReport = null;
+    state.fxDirty = false;
     state.pixUndo = [];
     state.selectedBox = null;
     markDirty(false);
     $("projectSelect").value = pid;
 
+    const van = isVanillaMod();
+    if (van) {
+      const sm = state.proj.vanilla_skill_mode || "hybrid";
+      state.vanillaSkillView = sm === "replace" ? "bonus" : "native";
+      const nmFull = state.vanillaInfo?.native_moves_full || [];
+      state.activeNativeMoveId = nmFull[0]?.id || null;
+      state.activeNativeVariantIdx = 0;
+      const fxMetas = state.vanillaInfo?.native_fx_metas || [];
+      state.activeNativeFxMeta = fxMetas[0]?.meta_slot ?? null;
+      state.activeNativeFxKey = fxMetas[0] ? `${fxMetas[0].hb_id ?? "deco"}_${fxMetas[0].meta_slot}` : null;
+      state.nativeSimTick = 0;
+      state.nativeSimPaused = false;
+    } else {
+      state.vanillaSkillView = "bonus";
+      state.activeNativeMoveId = null;
+      state.activeNativeFxMeta = null;
+      state.activeNativeFxKey = null;
+    }
+    if ($("vanillaSpritesBanner")) $("vanillaSpritesBanner").classList.toggle("hidden", !van);
+    if ($("inpHbMetaSlot")) $("inpHbMetaSlot").max = String(Math.max(155, (state.vanillaInfo?.n_meta || 156) - 1));
+    if ($("inpKfHbSlot")) $("inpKfHbSlot").max = String(Math.max(180, (state.proj.hitboxes?.length || 181) - 1));
+    ["btnOpenImportPng", "btnSaveFrame", "btnReplaceCurrentPng", "btnPixNormalizeAll", "btnScaleAllFrames", "btnPixScaleDown", "btnPixScaleUp", "btnPixScaleApply", "btnAutoGround", "btnPixCenterGround", "btnFlipH", "btnUploadPortrait", "btnGenKanji", "btnAnimScaleDown", "btnAnimScaleUp", "btnAnimCenterGround", "btnAnimMatchIdle"].forEach((bid) => {
+      if ($(bid)) $(bid).disabled = van;
+    });
+    refreshOpponentModSelect();
+
     updateBankMeter();
     renderProfileTab();
     renderAnimList();
-    // Pick 128 (5A Jab) if available so Hitbox/Hurtbox studio immediately shines!
+    // Pick 128 (5B Light) if available so Hitbox/Hurtbox studio immediately shines!
     const defaultAnim = state.proj.animations["128"] ? "128" : Object.keys(state.proj.animations)[0] || "0";
     await selectAnim(defaultAnim);
 
     renderSpriteGrid();
-    const firstFr = state.framesInfo.find((f) => f.name === "idle_1")?.name || state.framesInfo[0]?.name || "idle_1";
+    const firstFr = state.framesInfo.find((f) => f.name === "idle_1" || f.name === "rom_slot_001")?.name || state.framesInfo[0]?.name || "idle_1";
     await selectSpriteFrame(firstFr);
 
     renderPaletteTab();
+    await loadFxReport();
+    renderVanillaSkillPanel();
     renderSkillsTab();
     await loadVoicesReport();
     renderBuildReport();
+    refreshQualityAudit(false);
+    refreshSkillLint();
     const sheetLnk = $("lnkRenderSheet");
     if (sheetLnk) sheetLnk.href = `/api/v1/projects/${encodeURIComponent(pid)}/render-sheet?pal=p1`;
     toast(`已载入工程：${state.proj.profile.name}`);
   }
 
+  function updateQualityPill(rep) {
+    const el = $("qualityPill");
+    if (!el || !rep) return;
+    const sc = rep.score ?? 0;
+    const gr = rep.grade || "?";
+    el.textContent = `🏅 体检 ${sc}/100 (${gr})`;
+    el.className = "quality-pill" + (sc >= 85 && rep.ok ? "" : sc >= 70 ? " warn" : " bad");
+    const m = rep.metrics || {};
+    el.title = `质量评分 ${sc}/100 (${gr}) · 受击框覆盖 ${m.avg_hurtbox_coverage_pct ?? 0}% · 推挤偏心 ${m.avg_pushbox_dx_px ?? 0}px · 点击查看完整报告`;
+  }
+
+  async function refreshQualityAudit(showInPanel = false) {
+    if (!state.pid) return null;
+    try {
+      const rep = await apiGetStatusOk(`/api/v1/projects/${encodeURIComponent(state.pid)}/quality-audit`);
+      state.lastQuality = rep;
+      updateQualityPill(rep);
+      if (showInPanel) renderQualityReportInPanel(rep);
+      return rep;
+    } catch (e) {
+      console.warn("quality-audit failed:", e);
+      return null;
+    }
+  }
+
+  function formatQualitySummaryText(rep) {
+    if (!rep) return "";
+    const sc = rep.scores || {};
+    const m = rep.metrics || {};
+    const lines = [
+      `🏅 五维质量体检: ${rep.score}/100 (${rep.grade} 级) — ${rep.ok ? "✅ 达标可交付" : "⛔ 未达交付红线"}`,
+      `  • VDP 硬件预算 : ${sc.vdp_budget ?? "-"}/20 (总 ${m.total_tiles ?? 0}/4096t, 峰值 ${m.max_frame_tiles ?? 0}t)`,
+      `  • 居中与脚底线 : ${sc.alignment ?? "-"}/20 (偏移帧 ${m.off_center_count ?? 0}/${m.used_frames ?? 0}, 偏离地面 ${m.ungrounded_count ?? 0})`,
+      `  • 帧间体型一致 : ${sc.scale_consistency ?? "-"}/20 (待机身高 ${m.ref_stand_height ?? 0}px, 体型异常帧 ${m.scale_outlier_count ?? 0})`,
+      `  • 判定框贴合度 : ${sc.hitbox_fit ?? "-"}/25 (平均受击框覆盖 ${m.avg_hurtbox_coverage_pct ?? 0}%, 最低 ${m.min_hurtbox_coverage_pct ?? 0}%, 推挤平均偏心 ${m.avg_pushbox_dx_px ?? 0}px)`,
+      `  • 技能与配音   : ${sc.skills_voices ?? "-"}/15`,
+    ];
+    if (rep.hard_errors && rep.hard_errors.length) {
+      lines.push("⛔ 阻断项 (必须修复):");
+      rep.hard_errors.forEach((e) => lines.push("  - " + e));
+    }
+    if (rep.advisory_warnings && rep.advisory_warnings.length) {
+      lines.push("⚠️ 建议优化:");
+      rep.advisory_warnings.forEach((w) => lines.push("  - " + w));
+    }
+    return lines.join("\n");
+  }
+
+  function renderQualityReportInPanel(rep) {
+    const panel = $("buildReportPanel");
+    if (!panel || !rep) return;
+    panel.textContent = formatQualitySummaryText(rep);
+  }
+
+  async function applyFrameTransform(fname, opts, successMsg) {
+    if (!state.pid || !fname) return null;
+    if (state.pixDirty && state.activeFrame === fname) await saveActiveFramePixels();
+    const res = await apiPost(
+      `/api/v1/projects/${encodeURIComponent(state.pid)}/frames/${encodeURIComponent(fname)}/transform`,
+      opts
+    );
+    state.pixelCache.set(fname, b64ToUint8(res.pixels_b64));
+    const fi = state.framesInfo.find((x) => x.name === fname);
+    if (fi && res.diag) {
+      Object.assign(fi, {
+        tiles: res.diag.tiles,
+        pieces: res.diag.pieces,
+        edge_clipped: res.diag.edge_clipped,
+        over_safe_cap: res.diag.over_safe_cap,
+        over_hard_cap: res.diag.over_hard_cap,
+        foot_y: res.diag.foot_y,
+        bbox: res.diag.bbox,
+      });
+    }
+    state.totalTiles = state.framesInfo.reduce((acc, f) => acc + (f.tiles || 0), 0);
+    updateBankMeter();
+    renderSpriteGrid();
+    renderKeyframeStrip();
+    syncKeyframeInspector();
+    if (state.activeFrame === fname) {
+      state.pixDirty = false;
+      updatePixelFrameInfo();
+      drawPixelCanvas();
+    }
+    drawAnimCanvas();
+    refreshQualityAudit(false);
+    const sz = res.size ? `${res.size[0]}×${res.size[1]}px` : "";
+    toast(successMsg || `✅ ${fname} 已更新 (${sz}, ${res.diag?.tiles || 0}t)`);
+    return res;
+  }
+
+  async function runBatchNormalizeFrames() {
+    if (!state.pid) return;
+    if (state.dirty || state.pixDirty) await saveProject();
+    toast("正在批量归一化全帧比例、居中轴 X=56 与脚底线 Y=78...");
+    const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/frames/normalize-batch`, {
+      fix_scale_outliers: true,
+      center_all: true,
+      ground_snap: true,
+    });
+    state.pixelCache.clear();
+    const det = await apiGet(`/api/projects/${encodeURIComponent(state.pid)}`);
+    state.framesInfo = det.frames_info || [];
+    state.totalTiles = det.total_tiles || 0;
+    updateBankMeter();
+    await ensureFramePixels(state.activeFrame);
+    const kf = currentKf();
+    if (kf) await ensureFramePixels(frameNameForHbSlot(kf.hb_slot));
+    renderSpriteGrid();
+    renderKeyframeStrip();
+    updatePixelFrameInfo();
+    drawPixelCanvas();
+    drawAnimCanvas();
+    syncKeyframeInspector();
+    refreshQualityAudit(false);
+    toast(`✅ 已归一化 ${res.frames_changed ?? 0}/${res.frames_total ?? 0} 帧 (基准身高 ${res.ref_stand_height ?? 64}px)！建议再点一次「✨ 贴合全 181 槽」同步判定框。`);
+  }
+
+  async function runAutoFitHitboxes(singleHbId = null) {
+    if (!state.pid || !state.proj) return;
+    if (state.dirty || state.pixDirty) await saveProject();
+    if (singleHbId !== null) {
+      const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/hitboxes/${singleHbId}/auto-fit`, {});
+      if (res.hitbox) state.proj.hitboxes[singleHbId] = res.hitbox;
+      renderBoxList();
+      renderFrameMeter();
+      renderKeyframeStrip();
+      drawAnimCanvas();
+      refreshQualityAudit(false);
+      toast(`✨ 判定框 #${singleHbId} 已贴合至精灵像素！`);
+    } else {
+      toast("正在按真实像素为全部 181 个判定框槽位自动贴合...");
+      const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/hitboxes/auto-fit`, {});
+      if (res.hitboxes) state.proj.hitboxes = res.hitboxes;
+      state.selectedBox = null;
+      syncKeyframeInspector();
+      renderFrameMeter();
+      renderKeyframeStrip();
+      drawAnimCanvas();
+      const qa = await refreshQualityAudit(false);
+      const qStr = qa ? ` · 体检 ${qa.score}/100 (${qa.grade})` : "";
+      toast(`✨ 已自动贴合 ${res.fitted_entries ?? res.fitted_count ?? 181} 个判定框槽位${qStr}！`);
+    }
+  }
+
   function updateBankMeter() {
+    const fill = $("bankMeterFill");
+    if (isVanillaMod()) {
+      $("bankMeterText").textContent = "🔒 0资产直读";
+      fill.style.width = "100%";
+      fill.className = "meter-fill";
+      return;
+    }
     const pct = Math.min(100, (state.totalTiles / 4096) * 100);
     const kb = (state.totalTiles * 32 / 1024).toFixed(1);
     $("bankMeterText").textContent = `${state.totalTiles} / 4096 t (${kb}KB)`;
-    const fill = $("bankMeterFill");
     fill.style.width = pct.toFixed(1) + "%";
     fill.className = "meter-fill" + (pct > 95 ? " over" : pct > 82 ? " warn" : "");
   }
 
   async function saveProject() {
     if (!state.pid || !state.proj) return;
-    if (state.pixDirty) await saveActiveFramePixels();
-    await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/save`, {
+    if (state.pixDirty && !isVanillaMod()) await saveActiveFramePixels();
+    if (state.fxDirty) await saveActiveFxPixels();
+    const payload = {
       profile: state.proj.profile,
       palettes: state.proj.palettes,
       slot_to_frame: state.proj.slot_to_frame,
@@ -280,9 +539,18 @@
       animations: state.proj.animations,
       hitboxes: state.proj.hitboxes,
       skills: state.proj.skills,
+      fx_config: state.proj.fx_config,
       voices: state.proj.voices,
-    });
+    };
+    if (isVanillaMod()) {
+      payload.vanilla_skill_mode = state.proj.vanilla_skill_mode || "hybrid";
+      payload.physics = state.proj.physics || {};
+      payload.native_move_overrides = state.proj.native_move_overrides || { moves: {}, fx_hitboxes: {} };
+    }
+    await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/save`, payload);
     markDirty(false);
+    refreshSkillLint();
+    refreshQualityAudit(false);
     toast("工程已保存至本地！");
   }
 
@@ -474,6 +742,18 @@
 
     // Hitbox panel
     $("lblHbId").textContent = `#${kf.hb_slot}`;
+    const curFn = frameNameForHbSlot(kf.hb_slot);
+    const dimLbl = $("lblAnimFrameDim");
+    if (dimLbl) {
+      const fi = state.framesInfo.find((x) => x.name === curFn);
+      if (fi && fi.bbox) {
+        const bw = fi.bbox[2] - fi.bbox[0] + 1;
+        const bh = fi.bbox[3] - fi.bbox[1] + 1;
+        dimLbl.textContent = `${curFn} · ${bw}×${bh}px`;
+      } else {
+        dimLbl.textContent = curFn;
+      }
+    }
     if (hb) {
       $("inpHbMetaSlot").value = hb.meta_slot;
       const ah = hb.attack_hdr || { damage: 0, chip_stun: 0, hit_prop: 0x0c, hit_flag: 0x10 };
@@ -538,9 +818,12 @@
     $("inpBoxHh").value = box.hh;
   }
 
-  function boxToCanvasRect(box, zoom, flipH) {
-    const cx = CENTER_X + (flipH ? -box.cx : box.cx);
-    const cy = GROUND_Y + box.cy;
+  function boxToCanvasRect(box, zoom, flipH, kf = null) {
+    const k = kf || currentKf();
+    const kdx = k ? (flipH ? -(k.dx || 0) : (k.dx || 0)) : 0;
+    const kdy = k ? ((k.dy ?? -16) + 16) : 0;
+    const cx = CENTER_X + kdx + (flipH ? -box.cx : box.cx);
+    const cy = GROUND_Y + kdy + box.cy;
     return {
       x: (cx - box.hw) * zoom,
       y: (cy - box.hh) * zoom,
@@ -633,6 +916,64 @@
     drawLayer("hurt", hb.hurtboxes, "#38bdf8", "rgba(56,189,248,0.22)", $("chkBoxHrt").checked);
     drawLayer("guard", hb.guard_boxes, "#f59e0b", "rgba(245,158,11,0.14)", $("chkBoxGrd").checked);
     drawLayer("attack", hb.attack_boxes, "#f43f5e", "rgba(244,63,94,0.32)", $("chkBoxAtk").checked);
+    drawPhysiqueRulerOverlay(ctx, zoom);
+  }
+
+  function drawPhysiqueRulerOverlay(ctx, zoom) {
+    const rk = state.physiqueRuler;
+    if (!rk) return;
+    const rawRulers = state.meta?.vanilla_physique_rulers || [
+      { id: "yusuke", label: "浦饭幽助 (标准少年 63px)", height: 63, width: 30, color: "#38bdf8" },
+      { id: "kuwabara", label: "桑原和真 (高大青年 71px)", height: 71, width: 34, color: "#fbbf24" },
+      { id: "sensui", label: "仙水忍 (修长BOSS 80px)", height: 80, width: 36, color: "#f43f5e" },
+    ];
+    const r = Array.isArray(rawRulers) ? rawRulers.find((x) => x.id === rk) : rawRulers[rk];
+    if (!r) return;
+    const sh = r.height || r.stand_height || 68;
+    const sw = r.width || (r.torso_half_w ? r.torso_half_w * 2 : 30);
+    const col = r.color || "#facc15";
+    const headY = (GROUND_Y - sh) * zoom;
+    const shY = (GROUND_Y - Math.round(sh * 0.76)) * zoom;
+    const hw = Math.round(sw / 2) * zoom;
+    const cx = CENTER_X * zoom;
+    const gy = GROUND_Y * zoom;
+
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.5;
+    // Head height horizontal ruler
+    ctx.beginPath();
+    ctx.moveTo(0, headY + 0.5);
+    ctx.lineTo(CANVAS_W * zoom, headY + 0.5);
+    ctx.stroke();
+
+    // Dashed torso silhouette guide box
+    ctx.globalAlpha = 0.55;
+    ctx.strokeRect(cx - hw + 0.5, headY + 0.5, hw * 2 - 1, gy - headY - 1);
+    ctx.globalAlpha = 0.08;
+    ctx.fillStyle = col;
+    ctx.fillRect(cx - hw, headY, hw * 2, gy - headY);
+    ctx.globalAlpha = 0.65;
+
+    // Shoulder line
+    ctx.beginPath();
+    ctx.moveTo(cx - hw - 10, shY + 0.5);
+    ctx.lineTo(cx + hw + 10, shY + 0.5);
+    ctx.stroke();
+
+    // Label badge
+    ctx.globalAlpha = 1.0;
+    ctx.setLineDash([]);
+    ctx.font = "bold 11px sans-serif";
+    const lbl = `📏 ${r.label || (rk + " " + sh + "px")}`;
+    const tw = ctx.measureText(lbl).width + 10;
+    const ly = Math.max(4, headY - 18);
+    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+    ctx.fillRect(6, ly, tw, 16);
+    ctx.fillStyle = col;
+    ctx.fillText(lbl, 11, ly + 12);
+    ctx.restore();
   }
 
   // Interactive Canvas Hitbox Hit-Testing & Dragging
@@ -779,6 +1120,38 @@
     } else {
       state.animLastTs = 0;
     }
+
+    // 60fps Live Skill Preview Stage tick when Tab 4 is visible
+    const tabSkills = $("tab-skills");
+    if (tabSkills && tabSkills.classList.contains("active") && state.proj) {
+      if (isVanillaMod() && state.vanillaSkillView === "native") {
+        if (!state.nativeSimPaused) {
+          if (!state.nativeSimLastTs) state.nativeSimLastTs = ts;
+          const dtS = Math.min(0.1, (ts - state.nativeSimLastTs) / 1000.0);
+          state.nativeSimLastTs = ts;
+          state.nativeSimTick = (state.nativeSimTick + dtS * 60.0) % 108.0;
+        } else {
+          state.nativeSimLastTs = 0;
+        }
+        state.skillSimLastTs = 0;
+        drawNativeSkillStage();
+      } else {
+        if (!state.skillSimPaused) {
+          if (!state.skillSimLastTs) state.skillSimLastTs = ts;
+          const dtS = Math.min(0.1, (ts - state.skillSimLastTs) / 1000.0);
+          state.skillSimLastTs = ts;
+          state.skillSimTick = (state.skillSimTick + dtS * 60.0) % 92.0;
+        } else {
+          state.skillSimLastTs = 0;
+        }
+        state.nativeSimLastTs = 0;
+        drawSkillStage();
+      }
+    } else {
+      state.skillSimLastTs = 0;
+      state.nativeSimLastTs = 0;
+    }
+
     requestAnimationFrame(animLoop);
   }
 
@@ -892,6 +1265,9 @@
       grid,
       edgeClipped: minY <= 1 || minX <= 1 || maxX >= CANVAS_W - 2,
       footY: maxY,
+      w: maxX - minX + 1,
+      h: maxY - minY + 1,
+      cx: Math.round((minX + maxX) / 2),
     };
   }
 
@@ -907,6 +1283,7 @@
     $("vdpHealthBox").innerHTML = `
       ${statusHtml}<br/>
       占用瓦片: <strong class="mono">${d.tiles} / 56 tiles</strong> (${(d.tiles * 32)} B)<br/>
+      人物尺寸: <strong class="mono">${d.w || 0}×${d.h || 0} px</strong> · 中心 <strong class="mono">X=${d.cx ?? 56}</strong><br/>
       脚底位置: <strong class="mono">Y = ${d.footY}</strong> (标准地面线 78)<br/>
       边缘裁切风险: ${d.edgeClipped ? '<span style="color:#fbbf24">紧贴画布边缘</span>' : '<span style="color:#34d399">安全</span>'}
     `;
@@ -978,6 +1355,7 @@
       ctx.lineTo(CENTER_X * zoom + 0.5, canvas.height);
       ctx.stroke();
     }
+    drawPhysiqueRulerOverlay(ctx, zoom);
   }
 
   function pushPixUndo() {
@@ -988,6 +1366,7 @@
   }
 
   function applyPixelAt(ev) {
+    if (isVanillaMod()) return;
     const canvas = $("pixelCanvas");
     const rect = canvas.getBoundingClientRect();
     const x = Math.floor(((ev.clientX - rect.left) / rect.width) * CANVAS_W);
@@ -1121,121 +1500,1968 @@
   }
 
   // ===========================================================================
-  // TAB 4: DATA-DRIVEN SPECIAL MOVES BUILDER
+  // TAB 4: COMPLETE MODULAR SKILL & FX DESIGN STUDIO (LAYER 1 + LAYER 2)
   // ===========================================================================
-  const SKILL_SCHEMA = [
-    {
-      key: "rush_combo",
-      title: "① 连打突进技 (Rush Combo)",
-      input: "连按 A / B",
-      fields: [
-        { k: "dash_speed", lbl: "前冲速度 (px/f)", type: "number", min: 0, max: 9, step: 0.25 },
-        { k: "spawn_wave", lbl: "释放独立斩击波特效", type: "bool" },
-        { k: "wave_speed", lbl: "斩击波飞行速度 (px/f)", type: "number", min: 1, max: 12, step: 0.25 },
-        { k: "wave_damage", lbl: "单道斩击波伤害", type: "number", min: 1, max: 40, step: 1 },
-        { k: "sparks", lbl: "残影火花特效", type: "bool" },
-      ],
-    },
-    {
-      key: "ground_projectile",
-      title: "② 地面高速波动 (Projectile)",
-      input: "↓↘→ + B",
-      fields: [
-        { k: "speed_mode", lbl: "弹道倍率", type: "select", opts: ["1.0x", "1.5x", "2.0x"] },
-        { k: "startup_ticks", lbl: "起手帧 (ticks)", type: "number", min: 1, max: 20, step: 1 },
-        { k: "muzzle_flash", lbl: "指尖蓄力爆闪特效", type: "bool" },
-      ],
-    },
-    {
-      key: "air_barrage",
-      title: "③ 空中斜向弹幕 (Air Barrage)",
-      input: "空中 ↓↘→ + B",
-      fields: [
-        { k: "bolt_count", lbl: "齐射箭矢数 (1~3)", type: "number", min: 1, max: 3, step: 1 },
-        { k: "bolt_damage", lbl: "单发箭矢伤害", type: "number", min: 1, max: 45, step: 1 },
-        { k: "bolt1_vx", lbl: "第 1 发水平速 (vx)", type: "number", min: 1, max: 10, step: 0.25 },
-        { k: "bolt1_vy", lbl: "第 1 发下落速 (vy)", type: "number", min: 1, max: 10, step: 0.25 },
-        { k: "bolt2_vx", lbl: "第 2 发水平速 (vx)", type: "number", min: 1, max: 10, step: 0.25 },
-        { k: "bolt2_vy", lbl: "第 2 发下落速 (vy)", type: "number", min: 1, max: 10, step: 0.25 },
-        { k: "bolt3_vx", lbl: "第 3 发水平速 (vx)", type: "number", min: 1, max: 10, step: 0.25 },
-        { k: "bolt3_vy", lbl: "第 3 发下落速 (vy)", type: "number", min: 1, max: 10, step: 0.25 },
-      ],
-    },
-    {
-      key: "sky_strike",
-      title: "④ 定点天雷/落柱 (Sky Strike)",
-      input: "↓↓ + B",
-      fields: [
-        { k: "track_enemy", lbl: "自动锁定对手 X 坐标", type: "bool" },
-        { k: "fixed_offset_x", lbl: "非锁定时前方距离 (px)", type: "number", min: 24, max: 180, step: 4 },
-        { k: "warning_frames", lbl: "地面预警印记帧数", type: "number", min: 2, max: 35, step: 1 },
-        { k: "pillar_damage", lbl: "雷柱单段伤害 (2段)", type: "number", min: 2, max: 60, step: 1 },
-        { k: "antenna_flash", lbl: "头顶引雷闪光", type: "bool" },
-      ],
-    },
-    {
-      key: "blink_clones",
-      title: "⑤ 瞬身绕背 + 分身夹击",
-      input: "↓↘→ + A",
-      fields: [
-        { k: "teleport_behind_dist", lbl: "绕背落地距离 (px)", type: "number", min: 20, max: 120, step: 4 },
-        { k: "spawn_clones", lbl: "原地生成 2 名 1:1 分身", type: "bool" },
-        { k: "clone1_delay", lbl: "地面分身延迟射箭 (f)", type: "number", min: 5, max: 35, step: 1 },
-        { k: "clone2_delay", lbl: "跃空分身延迟射箭 (f)", type: "number", min: 5, max: 35, step: 1 },
-        { k: "arrow_speed", lbl: "分身射箭速度 (px/f)", type: "number", min: 2, max: 12, step: 0.5 },
-      ],
-    },
-    {
-      key: "fusion_heal",
-      title: "⑥ 分身融合再生 (Heal)",
-      input: "↓↓ + A",
-      fields: [
-        { k: "heal_hp", lbl: "恢复血量 (+HP)", type: "number", min: 1, max: 100, step: 1 },
-        { k: "spirit_cost", lbl: "消耗灵力 (-SP)", type: "number", min: 0, max: 140, step: 2 },
-        { k: "clone_merge_dist", lbl: "分身聚拢起始距离 (px)", type: "number", min: 30, max: 110, step: 4 },
-        { k: "burst_damage", lbl: "融合冲击波震退伤害", type: "number", min: 0, max: 40, step: 1 },
-      ],
-    },
-    {
-      key: "super_storm",
-      title: "★ 终极超必杀 · 苍穹齐射",
-      input: "→↓↘ + A (满气/残血)",
-      fields: [
-        { k: "levitate_height", lbl: "浮空高度 (px)", type: "number", min: 0, max: 44, step: 2 },
-        { k: "wave1_clones", lbl: "第 1 波：3 分身扇形展开射箭", type: "bool" },
-        { k: "wave2_volley", lbl: "第 2 波：3 连汇聚雷光齐射", type: "bool" },
-        { k: "volley_speed", lbl: "超必杀箭矢速度 (px/f)", type: "number", min: 3, max: 12, step: 0.25 },
-      ],
-    },
+  const SKILL_SLOTS = [
+    { key: "rush_combo",        slotLbl: "技能 ①", isAir: false },
+    { key: "ground_projectile", slotLbl: "技能 ②", isAir: false },
+    { key: "air_barrage",       slotLbl: "技能 ③ (空中)", isAir: true },
+    { key: "sky_strike",        slotLbl: "技能 ④", isAir: false },
+    { key: "blink_clones",      slotLbl: "技能 ⑤", isAir: false },
+    { key: "fusion_heal",       slotLbl: "技能 ⑥", isAir: false },
+    { key: "super_storm",       slotLbl: "★ 技能 ⑦ (超杀)", isAir: false },
   ];
 
-  function renderSkillsTab() {
-    const grid = $("skillsGrid");
+  // Archetype-specific dynamic parameters (shown cleanly based on selected `behavior`!)
+  const BEHAVIOR_FIELDS = {
+    rush_slash: [
+      { k: "dash_speed", lbl: "前冲速度 (px/f)", type: "number", min: 0, max: 9, step: 0.25 },
+      { k: "spawn_wave", lbl: "挥击释放斩击波", type: "bool" },
+      { k: "wave_speed", lbl: "斩击波飞行速 (px/f)", type: "number", min: 1, max: 12, step: 0.25 },
+      { k: "sparks",     lbl: "前冲火花残影", type: "bool" },
+    ],
+    projectile_beam: [
+      { k: "shot_count",    lbl: "发射数量 (1直/2排/3扇)", type: "number", min: 1, max: 3, step: 1 },
+      { k: "proj_speed",    lbl: "弹体飞行速 (px/f)", type: "number", min: 1.5, max: 12, step: 0.25 },
+      { k: "spread_vy",     lbl: "3发扇形散射角 (vy)", type: "number", min: 0.25, max: 5, step: 0.25 },
+      { k: "startup_ticks", lbl: "起手帧 (ticks)", type: "number", min: 1, max: 20, step: 1 },
+      { k: "muzzle_flash",  lbl: "起手蓄力爆闪特效", type: "bool" },
+    ],
+    air_volley: [
+      { k: "bolt_count", lbl: "齐射发数 (1~3)", type: "number", min: 1, max: 3, step: 1 },
+      { k: "bolt1_vx",   lbl: "第1发水平速 (vx)", type: "number", min: 1, max: 10, step: 0.25 },
+      { k: "bolt1_vy",   lbl: "第1发下落速 (vy)", type: "number", min: 1, max: 10, step: 0.25 },
+      { k: "bolt2_vx",   lbl: "第2发水平速 (vx)", type: "number", min: 1, max: 10, step: 0.25 },
+      { k: "bolt2_vy",   lbl: "第2发下落速 (vy)", type: "number", min: 1, max: 10, step: 0.25 },
+      { k: "bolt3_vx",   lbl: "第3发水平速 (vx)", type: "number", min: 1, max: 10, step: 0.25 },
+      { k: "bolt3_vy",   lbl: "第3发下落速 (vy)", type: "number", min: 1, max: 10, step: 0.25 },
+    ],
+    sky_pillar: [
+      { k: "track_enemy",    lbl: "自动锁定对手 X 坐标", type: "bool" },
+      { k: "fixed_offset_x", lbl: "非锁定前方距离 (px)", type: "number", min: 24, max: 180, step: 4 },
+      { k: "warning_frames", lbl: "地面法阵预警帧数", type: "number", min: 2, max: 35, step: 1 },
+      { k: "antenna_flash",  lbl: "头顶引雷闪光", type: "bool" },
+    ],
+    blink_assault: [
+      { k: "teleport_behind_dist", lbl: "绕背落地距离 (px)", type: "number", min: 20, max: 120, step: 4 },
+      { k: "spawn_clones",         lbl: "原地留 2 名 1:1 分身", type: "bool" },
+      { k: "clone1_delay",         lbl: "地面分身射箭延迟 (f)", type: "number", min: 5, max: 35, step: 1 },
+      { k: "clone2_delay",         lbl: "跃空分身射箭延迟 (f)", type: "number", min: 5, max: 35, step: 1 },
+      { k: "arrow_speed",          lbl: "分身弹体速度 (px/f)", type: "number", min: 2, max: 12, step: 0.5 },
+    ],
+    fusion_heal: [
+      { k: "heal_hp",          lbl: "恢复血量 (+HP)", type: "number", min: 1, max: 100, step: 1 },
+      { k: "spirit_cost",      lbl: "额外耗气 (-SP)", type: "number", min: 0, max: 140, step: 2 },
+      { k: "clone_merge_dist", lbl: "分身聚拢距离 (px)", type: "number", min: 30, max: 110, step: 4 },
+    ],
+    nova_burst: [
+      { k: "burst_radius", lbl: "冲击波扩散半径 (px)", type: "number", min: 16, max: 96, step: 4 },
+      { k: "wave_speed",   lbl: "冲击波外扩速 (px/f)", type: "number", min: 0.5, max: 8, step: 0.25 },
+    ],
+    rising_upper: [
+      { k: "rise_vy",    lbl: "升空速度 (px/f)", type: "number", min: 1, max: 8, step: 0.5 },
+      { k: "forward_vx", lbl: "前进位移 (px/f)", type: "number", min: 0, max: 6, step: 0.25 },
+      { k: "sparks",     lbl: "升龙火花残影", type: "bool" },
+    ],
+    super_barrage: [
+      { k: "levitate_height", lbl: "浮空高度 (px)", type: "number", min: 0, max: 44, step: 2 },
+      { k: "wave1_clones",    lbl: "第1波：3 分身扇射", type: "bool" },
+      { k: "wave2_volley",    lbl: "第2波：3 连汇聚齐射", type: "bool" },
+      { k: "volley_speed",    lbl: "齐射弹速 (px/f)", type: "number", min: 3, max: 12, step: 0.25 },
+    ],
+  };
+
+  const FALLBACK_CMD_MOTIONS = [
+    { id: "236",       label: "↓↘→ (236 波动)",       short: "↓↘→",      kind: "dir_seq", allow_ground: true,  allow_air: true,  needs_button: true },
+    { id: "632",       label: "→↘↓ (632 逆波动)",     short: "→↘↓",      kind: "dir_seq", allow_ground: true,  allow_air: true,  needs_button: true },
+    { id: "22",        label: "↓↓ (22 双下)",          short: "↓↓",       kind: "dir_seq", allow_ground: true,  allow_air: true,  needs_button: true },
+    { id: "28",        label: "↓↑ (28 下上)",          short: "↓↑",       kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "88",        label: "↑↑ (88 双上)",          short: "↑↑",       kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "33",        label: "↘↘ (33 双斜下)",        short: "↘↘",       kind: "dir_seq", allow_ground: true,  allow_air: true,  needs_button: true },
+    { id: "626",       label: "→↓→ (626 升龙)",        short: "→↓→",      kind: "dir_seq", allow_ground: true,  allow_air: true,  needs_button: true },
+    { id: "262",       label: "↓→↓ (262 下前下)",      short: "↓→↓",      kind: "dir_seq", allow_ground: true,  allow_air: true,  needs_button: true },
+    { id: "226",       label: "↓↓→ (226 藏马/酎)",     short: "↓↓→",      kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "622",       label: "→↓↓ (622 前双下)",      short: "→↓↓",      kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "268",       label: "↓→↑ (268 下前上)",      short: "↓→↑",      kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "628",       label: "→↓↑ (628 前下上)",      short: "→↓↑",      kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "269",       label: "↓→↗ (269 仙水超杀)",    short: "↓→↗",      kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "2626",      label: "↓→↓→ (2626 飞影超杀)",  short: "↓→↓→",     kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "6262",      label: "→↓→↓ (6262 户愚吕超杀)",short: "→↓→↓",     kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "236236",    label: "↓↘→↓↘→ (236236 真空波)",short: "↓↘→↓↘→",   kind: "dir_seq", allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "ab",        label: "A+B (同时按)",          short: "A+B",      kind: "ab",      allow_ground: true,  allow_air: true,  needs_button: false },
+    { id: "mash",      label: "连按 (百裂拳连打)",      short: "连按",      kind: "mash",    allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "charge_28", label: "蓄力 [↓]↑ (0.5s)",      short: "[↓]↑",     kind: "charge",  allow_ground: true,  allow_air: false, needs_button: true },
+    { id: "214",       label: "↓↙← (214 空中反波动)",  short: "↓↙←",      kind: "dir_seq", allow_ground: false, allow_air: true,  needs_button: true },
+    { id: "46",        label: "←→ (46 空中后前)",      short: "←→",       kind: "dir_seq", allow_ground: false, allow_air: true,  needs_button: true },
+    { id: "64",        label: "→← (64 空中前后)",      short: "→←",       kind: "dir_seq", allow_ground: false, allow_air: true,  needs_button: true },
+    { id: "426",       label: "←↓→ (426 空中半圈前)",  short: "←↓→",      kind: "dir_seq", allow_ground: false, allow_air: true,  needs_button: true },
+    { id: "624",       label: "→↓← (624 空中半圈后)",  short: "→↓←",      kind: "dir_seq", allow_ground: false, allow_air: true,  needs_button: true },
+  ];
+  const FALLBACK_CMD_BUTTONS = [
+    { id: "B",     label: "B (轻攻)" },
+    { id: "A",     label: "A (重攻)" },
+    { id: "A/B",   label: "A 或 B (轻重皆可)" },
+    { id: "A/B/C", label: "A / B / C (任意键)" },
+    { id: "C",     label: "C (防御键)" },
+  ];
+  const FALLBACK_BEHAVIORS = [
+    { id: "rush_slash",      label: "⚔️ 突进连斩 / 冲锋波",     allow_ground: true,  allow_air: false },
+    { id: "projectile_beam", label: "🔥 直线波 / 多发散射弹幕", allow_ground: true,  allow_air: true  },
+    { id: "air_volley",      label: "☄️ 空中斜向弹雨",         allow_ground: false, allow_air: true  },
+    { id: "sky_pillar",      label: "⚡ 定点落柱 / 召唤天雷",   allow_ground: true,  allow_air: true  },
+    { id: "blink_assault",   label: "💨 瞬身绕背 + 分身夹击",   allow_ground: true,  allow_air: false },
+    { id: "fusion_heal",     label: "💚 聚气再生 / 融合爆气",   allow_ground: true,  allow_air: false },
+    { id: "nova_burst",      label: "💥 周身范围爆破 (AoE)",    allow_ground: true,  allow_air: true  },
+    { id: "rising_upper",    label: "🐉 升龙对空斩 (DP)",       allow_ground: true,  allow_air: false },
+    { id: "super_barrage",   label: "★ 终极超杀 · 浮空齐射",   allow_ground: true,  allow_air: false },
+    { id: "custom_script",   label: "🧩 Skill-Forge 自定义 68000 脚本", allow_ground: true, allow_air: true },
+  ];
+  const FALLBACK_FX_STYLES = [
+    { id: "lightning", label: "⚡ 雷霆" },
+    { id: "flame",     label: "🔥 烈焰" },
+    { id: "frost",     label: "❄️ 寒冰" },
+    { id: "sword",     label: "⚔️ 剑气" },
+    { id: "shadow",    label: "🌑 暗影" },
+    { id: "holy",      label: "✨ 圣光" },
+  ];
+  const FALLBACK_HIT_EFFECTS = [
+    { id: "light",      label: "轻硬直 (可连段)" },
+    { id: "heavy",      label: "重硬直 (强击退)" },
+    { id: "knockdown",  label: "吹飞倒地" },
+    { id: "launch",     label: "挑空弹飞" },
+    { id: "stun_heavy", label: "强削防 / 高眩晕" },
+  ];
+  const FALLBACK_BOX_SCALES = [
+    { id: "small",  label: "紧凑 (0.75x)" },
+    { id: "normal", label: "标准 (1.0x)" },
+    { id: "large",  label: "宽广 (1.3x)" },
+    { id: "huge",   label: "巨型 (1.6x)" },
+  ];
+  const FALLBACK_SKILL_ANIMS = [
+    { id: 160, label: "#160 必杀·连打突进轻" }, { id: 161, label: "#161 必杀·连打突进快" },
+    { id: 162, label: "#162 必杀·派生重击" },   { id: 164, label: "#164 必杀·蓄力发波" },
+    { id: 165, label: "#165 必杀·瞬身起手" },   { id: 166, label: "#166 必杀·举手召雷" },
+    { id: 167, label: "#167 必杀·融合聚气" },   { id: 170, label: "#170 超必杀·展开施法" },
+    { id: 172, label: "#172 空中·斜下齐射" },   { id: 128, label: "#128 普攻·站立轻拳 5B" },
+    { id: 130, label: "#130 普攻·站立重击 5A" }, { id: 131, label: "#131 普攻·前重踢 →A" },
+    { id: 134, label: "#134 普攻·下重扫腿 2A" }, { id: 148, label: "#148 空中·飞踢 jA" },
+    { id: 149, label: "#149 空中·重击 jA" },
+  ];
+  const SKILL_DEFAULT_CMDS = {
+    rush_combo:        { cmd_motion: "mash", cmd_button: "A/B", behavior: "rush_slash",      anim_id: 160, fx_sprite: "slash_wave",  sp_cost: 12,  damage: 6,  hit_effect: "light" },
+    ground_projectile: { cmd_motion: "236",  cmd_button: "B",   behavior: "projectile_beam", anim_id: 164, fx_sprite: "proj_orb",    sp_cost: 4,   damage: 14, hit_effect: "heavy" },
+    air_barrage:       { cmd_motion: "236",  cmd_button: "A/B", behavior: "air_volley",      anim_id: 172, fx_sprite: "diag_bolt",   sp_cost: 24,  damage: 12, hit_effect: "heavy" },
+    sky_strike:        { cmd_motion: "22",   cmd_button: "B",   behavior: "sky_pillar",      anim_id: 166, fx_sprite: "sky_pillar",  sp_cost: 32,  damage: 18, hit_effect: "knockdown" },
+    blink_clones:      { cmd_motion: "236",  cmd_button: "A",   behavior: "blink_assault",   anim_id: 165, fx_sprite: "diag_bolt",   sp_cost: 4,   damage: 12, hit_effect: "heavy" },
+    fusion_heal:       { cmd_motion: "22",   cmd_button: "A",   behavior: "fusion_heal",     anim_id: 167, fx_sprite: "heal_pillar", sp_cost: 32,  damage: 10, hit_effect: "knockdown" },
+    super_storm:       { cmd_motion: "626",  cmd_button: "A",   behavior: "super_barrage",   anim_id: 170, fx_sprite: "diag_bolt",   sp_cost: 200, damage: 14, hit_effect: "knockdown" },
+  };
+
+  const getCmdMotions    = () => (state.meta?.cmd_motions?.length ? state.meta.cmd_motions : FALLBACK_CMD_MOTIONS);
+  const getCmdButtons    = () => (state.meta?.cmd_buttons?.length ? state.meta.cmd_buttons : FALLBACK_CMD_BUTTONS);
+  const getSkillBehs     = () => (state.meta?.skill_behaviors?.length ? state.meta.skill_behaviors : FALLBACK_BEHAVIORS);
+  const getSkillAnims    = () => {
+    if (isVanillaMod() && state.vanillaInfo?.skill_anim_choices?.length) {
+      return state.vanillaInfo.skill_anim_choices;
+    }
+    return state.meta?.skill_anim_choices?.length ? state.meta.skill_anim_choices : FALLBACK_SKILL_ANIMS;
+  };
+  const getFxStyles      = () => (state.meta?.fx_styles?.length ? state.meta.fx_styles : FALLBACK_FX_STYLES);
+  const getHitEffects    = () => (state.meta?.hit_effects?.length ? state.meta.hit_effects : FALLBACK_HIT_EFFECTS);
+  const getBoxScales     = () => (state.meta?.box_scales?.length ? state.meta.box_scales : FALLBACK_BOX_SCALES);
+  const getFxSpecs       = () => (state.meta?.fx_specs?.length ? state.meta.fx_specs : (state.fxReport?.slots || []));
+
+  function formatSkillInputLocal(skillKey, motId, btnId, reqLowHp = false) {
+    const motions = getCmdMotions();
+    const meta = motions.find((m) => m.id === motId) || motions[0];
+    const prefix = skillKey === "air_barrage" ? "空中 " : "";
+    const suffix = reqLowHp ? " (残血)" : "";
+    let core = "";
+    if (meta.kind === "ab") core = "A+B 同时按";
+    else if (meta.kind === "mash") core = "连按 " + (btnId === "A/B" ? "A / B" : (btnId === "A/B/C" ? "A / B / C" : btnId));
+    else core = `${meta.short} + ${btnId}`;
+    return `${prefix}${core}${suffix}`;
+  }
+
+  function computeLocalSkillConflicts(skills) {
+    const groundKeys = SKILL_SLOTS.filter((s) => !s.isAir && skills[s.key]?.enabled !== false).map((s) => s.key);
+    const btnSet = (m, b) => (m === "ab" ? ["AB"] : (b === "A/B" ? ["A", "B"] : (b === "A/B/C" ? ["A", "B", "C"] : [b])));
+    const out = [];
+    for (let i = 0; i < groundKeys.length; i++) {
+      const k1 = groundKeys[i], def1 = SKILL_DEFAULT_CMDS[k1];
+      const m1 = skills[k1].cmd_motion || def1.cmd_motion, b1 = skills[k1].cmd_button || def1.cmd_button;
+      const s1 = btnSet(m1, b1);
+      for (let j = i + 1; j < groundKeys.length; j++) {
+        const k2 = groundKeys[j], def2 = SKILL_DEFAULT_CMDS[k2];
+        const m2 = skills[k2].cmd_motion || def2.cmd_motion, b2 = skills[k2].cmd_button || def2.cmd_button;
+        if (m1 !== m2) continue;
+        const overlap = s1.filter((x) => btnSet(m2, b2).includes(x));
+        if (!overlap.length) continue;
+        const isDesp = Boolean(skills[k1].require_low_hp || skills[k2].require_low_hp);
+        const n1 = skills[k1].name || k1, n2 = skills[k2].name || k2;
+        const msg = isDesp
+          ? `重叠提示：${n1} 与 ${n2} 共用 ${m1}+${overlap.join("/")}（残血满气优先超杀）`
+          : `搓招冲突：${n1} 与 ${n2} 均绑定为 ${m1}+${overlap.join("/")}，请修改其中一项`;
+        out.push({ skill_a: k1, skill_b: k2, severity: isDesp ? "info" : "warning", message: msg });
+      }
+    }
+    return out;
+  }
+
+  // --- FX Sprite Workshop (8 Customizable FX Slots + Pixel Painter + PNG Import) ---
+  async function loadFxReport() {
+    if (!state.pid) return;
+    try {
+      const rep = await apiGet(`/api/projects/${encodeURIComponent(state.pid)}/fx?pal=p1`);
+      state.fxReport = rep;
+      if (state.proj && rep.fx_config) state.proj.fx_config = rep.fx_config;
+      state.fxPixelCache.clear();
+      await ensureFxPixels(state.activeFxKey);
+      // Pre-warm common FX sprites for 60fps stage preview
+      for (const fk of ["proj_orb", "slash_wave", "diag_bolt", "ground_sigil", "sky_pillar", "heal_pillar", "blink_column", "impact_burst"]) {
+        ensureFxPixels(fk);
+      }
+      renderFxWorkshop();
+    } catch (e) {
+      console.warn("FX workshop load failed:", e);
+    }
+  }
+
+  async function ensureFxPixels(fxKey) {
+    if (!fxKey || !state.pid) return null;
+    if (state.fxPixelCache.has(fxKey)) return state.fxPixelCache.get(fxKey);
+    try {
+      const res = await apiGet(`/api/projects/${encodeURIComponent(state.pid)}/fx/${encodeURIComponent(fxKey)}?raw=1`);
+      const entry = {
+        key: fxKey,
+        w: res.w,
+        h: res.h,
+        pixels: b64ToUint8(res.pixels_b64),
+        is_custom: Boolean(res.is_custom),
+        style: res.style || "lightning",
+      };
+      state.fxPixelCache.set(fxKey, entry);
+      if (fxKey === state.activeFxKey) drawFxEditorCanvas();
+      return entry;
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveActiveFxPixels() {
+    const entry = state.fxPixelCache.get(state.activeFxKey);
+    if (!entry || !state.pid) return;
+    const rep = await apiPut(`/api/projects/${encodeURIComponent(state.pid)}/fx/${encodeURIComponent(state.activeFxKey)}`, {
+      pixels_b64: uint8ToB64(entry.pixels),
+    });
+    state.fxReport = rep;
+    entry.is_custom = true;
+    state.fxDirty = false;
+    renderFxWorkshop();
+    toast(`✨ 已保存自定义特效「${state.activeFxKey}」（将随 Mod 打包）！`);
+  }
+
+  function renderFxWorkshop() {
+    const styleBar = $("fxStyleBar");
+    const grid = $("fxSlotGrid");
+    if (!styleBar || !grid) return;
+    const fxc = state.fxReport?.fx_config || state.proj?.fx_config || { global_style: "lightning", slot_styles: {} };
+    const styles = getFxStyles();
+
+    styleBar.innerHTML = "";
+    for (const st of styles) {
+      const b = document.createElement("button");
+      b.className = "fx-style-btn" + (fxc.global_style === st.id ? " active" : "");
+      b.textContent = st.label;
+      b.title = st.desc || st.label;
+      b.onclick = async () => {
+        try {
+          const rep = await apiPatch(`/api/projects/${encodeURIComponent(state.pid)}/fx`, {
+            global_style: st.id,
+            apply_to_all: true,
+          });
+          state.fxReport = rep;
+          if (state.proj) state.proj.fx_config = rep.fx_config;
+          state.fxPixelCache.clear();
+          await Promise.all((rep.slots || []).map((s) => ensureFxPixels(s.key)));
+          renderFxWorkshop();
+          toast(`✨ 已切换全局特效风格为：${st.label}`);
+        } catch (e) { toast("切换特效风格失败: " + e.message, "err"); }
+      };
+      styleBar.appendChild(b);
+    }
+
     grid.innerHTML = "";
+    const slots = state.fxReport?.slots || [];
+    for (const s of slots) {
+      const tile = document.createElement("div");
+      tile.className = "fx-slot-tile" + (s.key === state.activeFxKey ? " active" : "");
+      tile.innerHTML = `
+        ${s.is_custom ? '<span class="fx-slot-tag">自绘</span>' : ""}
+        <img src="${s.preview_b64}" alt="${s.name}" />
+        <div class="fx-slot-name" title="${s.name} (${s.w}×${s.h})">${s.name.split("/")[0].trim()}</div>
+      `;
+      tile.onclick = async () => {
+        if (state.fxDirty) await saveActiveFxPixels();
+        state.activeFxKey = s.key;
+        await ensureFxPixels(s.key);
+        renderFxWorkshop();
+      };
+      grid.appendChild(tile);
+    }
+
+    // Active FX controls
+    const curSlot = slots.find((x) => x.key === state.activeFxKey) || slots[0];
+    if (curSlot) {
+      $("fxActiveName").textContent = curSlot.name;
+      $("fxEditorInfo").textContent = `${curSlot.key} · ${curSlot.w}×${curSlot.h} px`;
+      $("fxActiveBadge").textContent = curSlot.is_custom ? "🎨 自定义像素" : `✨ ${styles.find((x) => x.id === curSlot.style)?.label || curSlot.style}`;
+      const selSt = $("selFxSlotStyle");
+      if (selSt) {
+        selSt.innerHTML = "";
+        for (const st of styles) {
+          const o = document.createElement("option");
+          o.value = st.id; o.textContent = st.label;
+          selSt.appendChild(o);
+        }
+        selSt.value = curSlot.style || fxc.global_style || "lightning";
+      }
+      const selSym = $("selFxSlotSym");
+      if (selSym) {
+        selSym.value = curSlot.symmetry || (fxc.slot_symmetry && fxc.slot_symmetry[curSlot.key]) || "none";
+      }
+    }
+
+    // Compact 16-color palette strip for FX painter
+    const pStrip = $("fxPaletteStrip");
+    if (pStrip && state.proj?.palettes?.p1) {
+      pStrip.innerHTML = "";
+      state.proj.palettes.p1.forEach((c, idx) => {
+        const sw = document.createElement("div");
+        sw.className = "fx-swatch" + (idx === state.fxColor ? " active" : "");
+        sw.style.background = idx === 0
+          ? "repeating-conic-gradient(#334155 0% 25%, #1e293b 0% 50%) 50% / 8px 8px"
+          : rgbCss(c);
+        sw.textContent = String(idx);
+        sw.onclick = () => {
+          state.fxColor = idx;
+          if (idx === 0) setFxTool("eraser");
+          else if (state.fxTool === "eraser") setFxTool("pencil");
+          renderFxWorkshop();
+        };
+        pStrip.appendChild(sw);
+      });
+    }
+
+    drawFxEditorCanvas();
+  }
+
+  function setFxTool(t) {
+    state.fxTool = t;
+    document.querySelectorAll(".fx-tool-btn").forEach((b) => b.classList.toggle("active", b.dataset.fxtool === t));
+  }
+
+  function drawFxEditorCanvas() {
+    const c = $("fxEditorCanvas");
+    if (!c || !state.proj) return;
+    const ctx = c.getContext("2d");
+    ctx.clearRect(0, 0, c.width, c.height);
+    for (let y = 0; y < c.height; y += 8) {
+      for (let x = 0; x < c.width; x += 8) {
+        ctx.fillStyle = ((x + y) / 8) % 2 === 0 ? "#0d1326" : "#121b34";
+        ctx.fillRect(x, y, 8, 8);
+      }
+    }
+    const entry = state.fxPixelCache.get(state.activeFxKey);
+    if (!entry) return;
+    const pal = state.proj.palettes.p1;
+    const scale = Math.min(c.width / entry.w, c.height / entry.h);
+    const ox = Math.floor((c.width - entry.w * scale) / 2);
+    const oy = Math.floor((c.height - entry.h * scale) / 2);
+
+    ctx.strokeStyle = "rgba(96,165,250,0.35)";
+    ctx.strokeRect(ox - 0.5, oy - 0.5, entry.w * scale + 1, entry.h * scale + 1);
+
+    for (let y = 0; y < entry.h; y++) {
+      for (let x = 0; x < entry.w; x++) {
+        const ci = entry.pixels[y * entry.w + x] & 0x0f;
+        if (ci === 0) continue;
+        const col = pal[ci] || [255, 0, 255];
+        ctx.fillStyle = `rgb(${col[0]},${col[1]},${col[2]})`;
+        ctx.fillRect(ox + x * scale, oy + y * scale, Math.ceil(scale), Math.ceil(scale));
+      }
+    }
+  }
+
+  function paintFxCanvasAt(ev, forceErase = false) {
+    const entry = state.fxPixelCache.get(state.activeFxKey);
+    const c = $("fxEditorCanvas");
+    if (!entry || !c) return;
+    const rect = c.getBoundingClientRect();
+    const px = (ev.clientX - rect.left) * (c.width / rect.width);
+    const py = (ev.clientY - rect.top) * (c.height / rect.height);
+    const scale = Math.min(c.width / entry.w, c.height / entry.h);
+    const ox = Math.floor((c.width - entry.w * scale) / 2);
+    const oy = Math.floor((c.height - entry.h * scale) / 2);
+    const fx = Math.floor((px - ox) / scale);
+    const fy = Math.floor((py - oy) / scale);
+    if (fx < 0 || fx >= entry.w || fy < 0 || fy >= entry.h) return;
+
+    if (!forceErase && state.fxTool === "picker") {
+      state.fxColor = entry.pixels[fy * entry.w + fx] & 0x0f;
+      setFxTool("pencil");
+      renderFxWorkshop();
+      return;
+    }
+    const val = (forceErase || state.fxTool === "eraser") ? 0 : (state.fxColor & 0x0f);
+    entry.pixels[fy * entry.w + fx] = val;
+    state.fxDirty = true;
+    markDirty(true);
+    drawFxEditorCanvas();
+  }
+
+  // --- 60fps Live Skill Preview Stage (ALL 7 Skills & ALL 9 Archetypes!) ---
+  const fxScratch = document.createElement("canvas");
+  const fxScratchCtx = fxScratch.getContext("2d");
+
+  function drawFxSpriteAt(ctx, fxKey, pal, cx, cy, zoom = 1.6, flipH = false, alpha = 1.0) {
+    const entry = state.fxPixelCache.get(fxKey);
+    if (!entry) return;
+    if (fxScratch.width !== entry.w || fxScratch.height !== entry.h) {
+      fxScratch.width = entry.w;
+      fxScratch.height = entry.h;
+    }
+    const img = fxScratchCtx.createImageData(entry.w, entry.h);
+    const d = img.data;
+    const aVal = Math.round(255 * alpha);
+    for (let y = 0; y < entry.h; y++) {
+      for (let x = 0; x < entry.w; x++) {
+        const sx = flipH ? (entry.w - 1 - x) : x;
+        const ci = entry.pixels[y * entry.w + sx] & 0x0f;
+        if (ci === 0) continue;
+        const col = pal[ci] || [255, 0, 255];
+        const o = (y * entry.w + x) * 4;
+        d[o] = col[0]; d[o + 1] = col[1]; d[o + 2] = col[2]; d[o + 3] = aVal;
+      }
+    }
+    fxScratchCtx.putImageData(img, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    const dw = Math.round(entry.w * zoom), dh = Math.round(entry.h * zoom);
+    ctx.drawImage(fxScratch, Math.round(cx - dw / 2), Math.round(cy - dh / 2), dw, dh);
+  }
+
+  async function ensureSkillAnimFrames(skillKey) {
+    if (!state.proj) return;
+    const sk = state.proj.skills?.[skillKey];
+    if (!sk) return;
+    const aid = String(sk.anim_id || 164);
+    const kfs = state.proj.animations?.[aid] || [];
+    for (const kf of kfs.slice(0, 8)) {
+      const fn = frameNameForHbSlot(kf.hb_slot);
+      if (fn && !state.pixelCache.has(fn)) await ensureFramePixels(fn);
+    }
+    if (!state.pixelCache.has("idle_1")) await ensureFramePixels("idle_1");
+  }
+
+  function selectSkillForStage(skillKey) {
+    state.activeSkillKey = skillKey;
+    state.skillSimTick = 0;
+    state.skillSimPaused = false;
+    if ($("btnStagePause")) $("btnStagePause").textContent = "⏸ 暂停";
+    ensureSkillAnimFrames(skillKey);
+    renderSkillsTab();
+  }
+
+  function getAnimFrameAtTick(animId, tick) {
+    const kfs = state.proj?.animations?.[String(animId)] || [];
+    if (!kfs.length) return state.pixelCache.get("idle_1");
+    let acc = 0;
+    for (const kf of kfs) {
+      const d = kf.dur === 255 ? 8 : Math.max(2, kf.dur || 4);
+      acc += d;
+      if (tick < acc) {
+        const fn = frameNameForHbSlot(kf.hb_slot);
+        return state.pixelCache.get(fn) || state.pixelCache.get("idle_1");
+      }
+    }
+    const lastFn = frameNameForHbSlot(kfs[kfs.length - 1].hb_slot);
+    return state.pixelCache.get(lastFn) || state.pixelCache.get("idle_1");
+  }
+
+  function drawSkillStage() {
+    const c = $("skillStageCanvas");
+    if (!c || !state.proj) return;
+    const ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    const groundY = 172;
+    const pal = state.proj.palettes.p1;
+    const sk = state.proj.skills?.[state.activeSkillKey];
+    if (!sk) return;
+
+    // Arena background
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#090f20");
+    bg.addColorStop(0.82, "#111b36");
+    bg.addColorStop(1, "#0a1020");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle distance grid
+    ctx.strokeStyle = "rgba(100,116,139,0.12)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 36) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, groundY); ctx.stroke(); }
+    for (let y = 28; y < groundY; y += 36) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    // Ground floor line
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0, groundY); ctx.lineTo(W, groundY); ctx.stroke();
+
+    const t = state.skillSimTick; // 0..92
+    const beh = sk.behavior || "projectile_beam";
+    const fxKey = sk.fx_sprite || "proj_orb";
+    const showBox = $("chkStageHitbox") ? $("chkStageHitbox").checked : true;
+    const bMult = { small: 0.75, normal: 1.0, large: 1.3, huge: 1.6 }[sk.box_scale || "normal"] || 1.0;
+
+    // Dummy silhouette at X=390
+    const dummyX = 390;
+    ctx.fillStyle = "rgba(148,163,184,0.16)";
+    ctx.strokeStyle = "rgba(148,163,184,0.45)";
+    ctx.lineWidth = 1;
+    ctx.fillRect(dummyX - 16, groundY - 82, 32, 82);
+    ctx.strokeRect(dummyX - 16, groundY - 82, 32, 82);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px Consolas, monospace";
+    ctx.fillText("对手木桩", dummyX - 20, groundY - 88);
+
+    // Compute fighter pose & position across simulation timeline
+    let charX = 116, charY = groundY, charFlip = false;
+    const zoom = 1.45;
+    const fxZoom = 1.55;
+    const boxes = [];
+
+    const drawFighterAt = (fx, fy, flip, alpha = 1.0, pixelsOverride = null) => {
+      const px = pixelsOverride || getAnimFrameAtTick(sk.anim_id, t);
+      if (!px) return;
+      const dx = (fx - CENTER_X * zoom) / zoom;
+      const dy = (fy - GROUND_Y * zoom) / zoom;
+      drawIndexedSprite(ctx, px, pal, dx, dy, zoom, flip, alpha);
+    };
+
+    const drawFxAndBox = (k, x, y, flip = false, alpha = 1.0, hasBox = true) => {
+      drawFxSpriteAt(ctx, k, pal, x, y, fxZoom, flip, alpha);
+      if (hasBox && showBox && (sk.damage || 0) > 0) {
+        const entry = state.fxPixelCache.get(k);
+        const hw = Math.round(((entry?.w || 32) * 0.42) * bMult * fxZoom);
+        const hh = Math.round(((entry?.h || 32) * 0.42) * bMult * fxZoom);
+        boxes.push({ x: x - hw, y: y - hh, w: hw * 2, h: hh * 2 });
+      }
+    };
+
+    if (beh === "rush_slash") {
+      const ds = Number(sk.dash_speed ?? 3.25);
+      const dtMove = Math.min(t, 36);
+      charX = Math.min(340, 96 + dtMove * ds * 1.45);
+      if (sk.sparks && t < 38) {
+        drawFighterAt(charX - 26, groundY, false, 0.28);
+        drawFighterAt(charX - 13, groundY, false, 0.48);
+      }
+      drawFighterAt(charX, groundY, false, 1.0);
+      if (sk.spawn_wave && t >= 10) {
+        const ws = Number(sk.wave_speed ?? 5.25);
+        const wx = 128 + (t - 10) * ws * 1.6;
+        if (wx < W + 40) drawFxAndBox(fxKey, wx, groundY - 40);
+      }
+    } else if (beh === "projectile_beam") {
+      drawFighterAt(charX, groundY, false, 1.0);
+      if (sk.muzzle_flash && t >= 2 && t <= 12) {
+        drawFxAndBox("impact_burst", charX + 34, groundY - 48, false, 0.9, false);
+      }
+      const startF = Math.max(4, Math.min(20, (sk.startup_ticks || 1) * 3 + 4));
+      if (t >= startF) {
+        const dt = t - startF;
+        const spd = Number(sk.proj_speed ?? 6.25) * 1.5;
+        const cnt = Math.max(1, Math.min(3, Number(sk.shot_count || 1)));
+        const svy = Number(sk.spread_vy ?? 1.75) * 1.3;
+        const list = cnt === 1
+          ? [{ vx: spd, vy: 0, dy: -48 }]
+          : cnt === 2
+          ? [{ vx: spd, vy: 0, dy: -62 }, { vx: spd * 0.92, vy: 0, dy: -32 }]
+          : [{ vx: spd, vy: 0, dy: -48 }, { vx: spd * 0.92, vy: -svy, dy: -52 }, { vx: spd * 0.92, vy: svy, dy: -44 }];
+        for (const s of list) {
+          const bx = charX + 32 + dt * s.vx;
+          const by = groundY + s.dy + dt * s.vy;
+          if (bx < W + 30 && by > -20 && by < groundY + 10) {
+            drawFxAndBox(fxKey, bx, by);
+          }
+        }
+      }
+    } else if (beh === "air_volley") {
+      const jumpH = t < 62 ? Math.sin(Math.min(1, t / 62) * Math.PI) * 96 : 0;
+      charY = groundY - jumpH;
+      charX = 96 + Math.min(t, 62) * 0.85;
+      drawFighterAt(charX, charY, false, 1.0);
+      const cnt = Math.max(1, Math.min(3, Number(sk.bolt_count || 3)));
+      for (let i = 1; i <= cnt; i++) {
+        const ft = 12 + (i - 1) * 6;
+        if (t >= ft) {
+          const dt = t - ft;
+          const vx = Number(sk[`bolt${i}_vx`] ?? 4.5) * 1.55;
+          const vy = Number(sk[`bolt${i}_vy`] ?? 4.5) * 1.35;
+          const sx = 96 + ft * 0.85 + 22;
+          const sy = groundY - Math.sin((ft / 62) * Math.PI) * 96 - 24;
+          const bx = sx + dt * vx;
+          const by = sy + dt * vy;
+          if (by < groundY - 4) drawFxAndBox(fxKey, bx, by);
+          else if (dt * vy < (groundY - sy) + 32) drawFxAndBox("impact_burst", sx + ((groundY - sy) / Math.max(0.5, vy)) * vx, groundY - 12, false, 0.9, false);
+        }
+      }
+    } else if (beh === "sky_pillar") {
+      drawFighterAt(charX, groundY, false, 1.0);
+      const tx = sk.track_enemy !== false ? dummyX : Math.min(W - 40, charX + Number(sk.fixed_offset_x || 96) * 2.1);
+      const wf = Math.max(6, Number(sk.warning_frames || 10) * 1.8);
+      if (sk.antenna_flash && t <= 14) drawFxAndBox("impact_burst", charX, groundY - 94, false, 0.9, false);
+      if (t >= 6 && t < 6 + wf) {
+        drawFxAndBox("ground_sigil", tx, groundY - 8, false, 0.95, false);
+      } else if (t >= 6 + wf && t < 44 + wf) {
+        drawFxAndBox(fxKey, tx, groundY - 46);
+        if (fxKey === "sky_pillar") drawFxAndBox("sky_pillar", tx, groundY - 134, false, 0.85, false);
+        drawFxAndBox("impact_burst", tx, groundY - 14, false, 0.9, false);
+      }
+    } else if (beh === "blink_assault") {
+      const tpDist = Number(sk.teleport_behind_dist || 52) * 1.4;
+      if (t < 14) {
+        drawFighterAt(charX, groundY, false, Math.max(0.2, 1 - t / 14));
+        drawFxAndBox("blink_column", charX, groundY - 48, false, 0.95, false);
+      } else {
+        const destX = Math.min(W - 44, dummyX + tpDist);
+        drawFighterAt(destX, groundY, true, 1.0);
+        if (t < 24) drawFxAndBox("impact_burst", destX, groundY - 44, false, 0.9, false);
+      }
+      if (sk.spawn_clones !== false && t >= 10) {
+        const d1 = Number(sk.clone1_delay || 14), d2 = Number(sk.clone2_delay || 17);
+        const aspd = Number(sk.arrow_speed || 7.0) * 1.5;
+        if (t < 10 + d1) drawFighterAt(charX - 24, groundY, false, 0.45);
+        else drawFxAndBox(fxKey, charX - 8 + (t - 10 - d1) * aspd, groundY - 42);
+        if (t < 10 + d2) drawFighterAt(charX + 22, groundY - 44, false, 0.45);
+        else {
+          const dt2 = t - 10 - d2;
+          const bx = charX + 36 + dt2 * aspd * 0.78, by = groundY - 64 + dt2 * 3.8;
+          if (by < groundY) drawFxAndBox(fxKey, bx, by);
+        }
+      }
+    } else if (beh === "fusion_heal") {
+      drawFighterAt(charX + 50, groundY, false, 1.0);
+      const md = Number(sk.clone_merge_dist || 72) * 1.4;
+      if (t >= 8 && t < 30) {
+        const p = (t - 8) / 22;
+        drawFighterAt(charX + 50 - md * (1 - p), groundY, false, 0.5);
+        drawFighterAt(charX + 50 + md * (1 - p), groundY, true, 0.5);
+      } else if (t >= 30 && t < 66) {
+        drawFxAndBox(fxKey, charX + 50, groundY - 48);
+        ctx.fillStyle = "#34d399";
+        ctx.font = "bold 13px Consolas, monospace";
+        ctx.fillText(`+${sk.heal_hp || 26} HP`, charX + 26, groundY - 102 - (t - 30) * 0.5);
+      }
+    } else if (beh === "nova_burst") {
+      const cx = 240;
+      drawFighterAt(cx, groundY, false, 1.0);
+      if (t < 14) {
+        drawFxAndBox("impact_burst", cx, groundY - 44, false, 0.95, false);
+      } else if (t < 58) {
+        const dt = t - 14;
+        const rad = Number(sk.burst_radius || 38) * 1.3;
+        const wspd = Number(sk.wave_speed ?? 2.75) * 1.3;
+        drawFxAndBox(fxKey, cx, groundY - 44);
+        drawFxAndBox(fxKey, cx + rad + dt * wspd, groundY - 42, false, 0.92);
+        drawFxAndBox(fxKey, cx - rad - dt * wspd, groundY - 42, true, 0.92);
+      }
+    } else if (beh === "rising_upper") {
+      const rvy = Number(sk.rise_vy || 4.0);
+      const fvx = Number(sk.forward_vx ?? 2.5);
+      if (t < 32) {
+        charY = Math.max(groundY - 94, groundY - t * rvy * 0.85);
+        charX = 120 + t * fvx * 1.45;
+      } else {
+        const topY = Math.max(groundY - 94, groundY - 32 * rvy * 0.85);
+        charY = Math.min(groundY, topY + (t - 32) * 4.5);
+        charX = 120 + 32 * fvx * 1.45;
+      }
+      if (sk.sparks && t < 34) drawFighterAt(charX - 10, charY + 14, false, 0.35);
+      drawFighterAt(charX, charY, false, 1.0);
+      if (t >= 4 && t < 38) {
+        drawFxAndBox(fxKey, charX + 28, charY - 42);
+      }
+    } else if (beh === "custom_script") {
+      // Live 60fps preview of Skill-Forge custom_script rules (projectiles / mirror reflect / time-stop / bursts)
+      drawFighterAt(charX, groundY, false, 1.0);
+      const sc = sk.script || { rules: [] };
+      const rules = Array.isArray(sc.rules) ? sc.rules : [];
+      const kfs = state.proj.animations?.[String(sk.anim_id)] || [];
+      const kfStartTick = (kfIdx) => {
+        let acc = 0;
+        for (let i = 0; i < Math.min(kfIdx, kfs.length); i++) {
+          const d = kfs[i].dur === 255 ? 8 : Math.max(2, kfs[i].dur || 4);
+          acc += d;
+        }
+        return acc;
+      };
+      let hasReflect = false, hasTimeStop = false;
+      for (const r of rules) {
+        const w = r.when || {};
+        const t0 = w.type === "on_enter" ? 0
+          : (w.type === "at_kf" ? kfStartTick(w.kf || 0) + (w.tick || 0)
+            : (w.type === "kf_range" ? kfStartTick(w.min_kf || 0) : 6));
+        for (const act of (r.actions || [])) {
+          if (act.op === "reflect_projectiles") hasReflect = true;
+          if (act.op === "time_stop_enemies") hasTimeStop = true;
+          if (act.op === "spawn_projectile" && t >= t0) {
+            const dt = t - t0;
+            const sx = charX + (act.dx ?? 28) * 1.4 + (act.vx ?? 6.5) * 1.15 * dt;
+            const grav = Number(act.gravity || 0);
+            const sy = groundY + (act.dy ?? -34) * 1.4 + (act.vy ?? 0) * 1.15 * dt + 0.5 * grav * 1.15 * dt * dt;
+            if (sx > -30 && sx < W + 30 && sy > -20 && sy < groundY + 6) {
+              if (act.fx_source === "rom_native") {
+                const isRed = Number(act.cram_line ?? 2) === 1;
+                const rad = 11;
+                const g = ctx.createRadialGradient(sx - 2, sy - 2, 2, sx, sy, rad + 3);
+                if (isRed) {
+                  g.addColorStop(0, "#fff7ed");
+                  g.addColorStop(0.35, "#fb923c");
+                  g.addColorStop(0.75, "#dc2626");
+                  g.addColorStop(1, "rgba(220,38,38,0)");
+                } else {
+                  g.addColorStop(0, "#ffffff");
+                  g.addColorStop(0.4, "#67e8f9");
+                  g.addColorStop(0.78, "#2563eb");
+                  g.addColorStop(1, "rgba(37,99,235,0)");
+                }
+                ctx.fillStyle = g;
+                ctx.beginPath();
+                ctx.arc(sx, sy, rad + 3, 0, Math.PI * 2);
+                ctx.fill();
+                if (showBox) boxes.push({ x: sx - rad, y: sy - rad, w: rad * 2, h: rad * 2 });
+              } else {
+                drawFxAndBox(fxKey, sx, sy);
+              }
+            }
+          } else if (act.op === "spawn_fx_burst" && t >= t0 && t < t0 + 10) {
+            const bx = charX + (act.dx ?? 22) * 1.4;
+            const by = groundY + (act.dy ?? -34) * 1.4;
+            ctx.strokeStyle = "rgba(253,224,71,0.85)";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(bx, by, 8 + (t - t0) * 1.8, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+      }
+      if (hasReflect) {
+        // Mirror shield arc + incoming/reflected spirit orb preview
+        ctx.strokeStyle = "rgba(56,189,248,0.85)";
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(charX + 34, groundY - 46, 34, -Math.PI * 0.42, Math.PI * 0.42);
+        ctx.stroke();
+        const orbX = t < 28 ? (dummyX - 24 - t * 6.8) : (charX + 60 + (t - 28) * 10.2);
+        if (orbX > 20 && orbX < W - 10) {
+          ctx.fillStyle = t < 28 ? "#38bdf8" : "#facc15";
+          ctx.beginPath();
+          ctx.arc(orbX, groundY - 46, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      if (hasTimeStop && t >= 4 && t < 68) {
+        ctx.fillStyle = "rgba(99,102,241,0.16)";
+        ctx.fillRect(0, 0, W, groundY);
+        ctx.fillStyle = "#c4b5fd";
+        ctx.font = "bold 11px Consolas, monospace";
+        ctx.fillText("⏱ TIME STOP", dummyX - 34, groundY - 104);
+      }
+    } else {
+      // super_barrage
+      const lh = Number(sk.levitate_height ?? 24) * 1.6;
+      const curY = t < 68 ? groundY - Math.min(lh, t * 2.5) : Math.min(groundY, groundY - lh + (t - 68) * 3.5);
+      drawFighterAt(charX, curY, false, 1.0);
+      const vspd = Number(sk.volley_speed || 7.25) * 1.5;
+      if (t < 14) drawFxAndBox("impact_burst", charX, curY - 46, false, 0.95, false);
+      if (sk.wave1_clones !== false && t >= 12) {
+        const pts = [[charX - 36, groundY - 42, 14], [charX + 46, groundY - 26, 12], [charX - 30, groundY, 16]];
+        for (const [cx0, cy0, dly] of pts) {
+          if (t < 12 + dly) drawFighterAt(cx0, cy0, false, 0.45);
+          else drawFxAndBox(fxKey, cx0 + 20 + (t - 12 - dly) * vspd, cy0 - 34);
+        }
+      }
+      if (sk.wave2_volley !== false && t >= 40) {
+        const dt = t - 40;
+        drawFxAndBox(fxKey, charX + 26 + dt * vspd, groundY - 92 + dt * 2.1);
+        drawFxAndBox(fxKey, charX + 26 + dt * vspd, groundY - 58);
+        drawFxAndBox(fxKey, charX + 26 + dt * vspd, groundY - 26);
+      }
+    }
+
+    // Draw scaled Attack Hitbox overlays
+    for (const b of boxes) {
+      ctx.fillStyle = "rgba(244,63,94,0.22)";
+      ctx.strokeStyle = "#f43f5e";
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+    }
+
+    // Top-left live HUD overlay inside canvas
+    const behLabel = getSkillBehs().find((x) => x.id === beh)?.label || beh;
+    ctx.fillStyle = "rgba(9,15,32,0.75)";
+    ctx.fillRect(6, 6, 330, 20);
+    ctx.fillStyle = "#fde047";
+    ctx.font = "bold 11px Consolas, monospace";
+    ctx.fillText(`▶ ${sk.name || state.activeSkillKey}  [${sk.input || ""}]  f=${Math.floor(t)}`, 12, 20);
+
+    // Update meta telemetry bar below canvas
+    const metaEl = $("skillStageMeta");
+    if (metaEl) {
+      const heLbl = getHitEffects().find((x) => x.id === sk.hit_effect)?.label || sk.hit_effect;
+      const fxLbl = getFxSpecs().find((x) => x.key === fxKey)?.name || fxKey;
+      metaEl.textContent = `原型: ${behLabel} | 消耗: ${sk.sp_cost ?? 0} SP | 伤害: ${sk.damage ?? 0} | 受击: ${heLbl} | 动作: #${sk.anim_id} | 特效: ${fxLbl}`;
+    }
+  }
+
+  // ===========================================================================
+  // v1.7 AUTHENTIC 11-FIGHTER NATIVE ROM SPECIAL MOVE & 1994 FX WORKSHOP
+  // ===========================================================================
+  function getNativeMovesFull() {
+    return state.vanillaInfo?.native_moves_full || [];
+  }
+
+  function ensureNativeMoveOverridesObj() {
+    if (!state.proj) return { moves: {}, fx_hitboxes: {} };
+    if (!state.proj.native_move_overrides || typeof state.proj.native_move_overrides !== "object") {
+      state.proj.native_move_overrides = { moves: {}, fx_hitboxes: {} };
+    }
+    if (!state.proj.native_move_overrides.moves) state.proj.native_move_overrides.moves = {};
+    if (!state.proj.native_move_overrides.fx_hitboxes) state.proj.native_move_overrides.fx_hitboxes = {};
+    return state.proj.native_move_overrides;
+  }
+
+  async function ensureNativeMoveFrames(moveId) {
+    if (!state.proj || !isVanillaMod()) return;
+    const mvs = getNativeMovesFull();
+    const mv = mvs.find((x) => x.id === moveId) || mvs[0];
+    if (!mv) return;
+    const v = mv.variants?.[state.activeNativeVariantIdx] || mv.variants?.[0];
+    const aid = String(v?.anim_id ?? mv.primary_anim_id ?? 160);
+    const kfs = state.proj.animations?.[aid] || [];
+    for (const kf of kfs.slice(0, 14)) {
+      const fn = frameNameForHbSlot(kf.hb_slot);
+      if (fn && !state.pixelCache.has(fn)) await ensureFramePixels(fn);
+    }
+    const idleFn = frameNameForHbSlot(state.proj.animations?.["0"]?.[0]?.hb_slot ?? 1);
+    if (idleFn && !state.pixelCache.has(idleFn)) await ensureFramePixels(idleFn);
+  }
+
+  function preloadNativeFxImages() {
+    if (!state.pid || !isVanillaMod()) return;
+    const metas = state.vanillaInfo?.native_fx_metas || [];
+    for (const item of metas) {
+      const key = `${item.meta_slot}_${item.cram_line || 0}`;
+      if (state.nativeFxImgCache.has(key)) continue;
+      const img = new Image();
+      img.src = `/api/v1/projects/${encodeURIComponent(state.pid)}/native-fx/${item.meta_slot}.png?pal=p1&cram_line=${item.cram_line || 0}`;
+      state.nativeFxImgCache.set(key, img);
+    }
+  }
+
+  function selectNativeMoveForStage(moveId, variantIdx = 0) {
+    state.activeNativeMoveId = moveId;
+    state.activeNativeVariantIdx = variantIdx;
+    state.nativeSimTick = 0;
+    state.nativeSimPaused = false;
+    if ($("btnNativeStagePause")) $("btnNativeStagePause").textContent = "⏸ 暂停";
+    const mv = getNativeMovesFull().find((x) => x.id === moveId);
+    const fxList = state.vanillaInfo?.native_fx_metas || [];
+    const matchedFx = fxList.find((x) => x.move_id === moveId);
+    if (matchedFx) {
+      state.activeNativeFxKey = `${matchedFx.hb_id ?? "deco"}_${matchedFx.meta_slot}`;
+      state.activeNativeFxMeta = matchedFx.meta_slot;
+    } else if (mv?.fx_preview_metas?.length) {
+      state.activeNativeFxMeta = mv.fx_preview_metas[0];
+    }
+    ensureNativeMoveFrames(moveId);
+    renderNativeSkillSection();
+  }
+
+  function getNativeAnimFrameInfo(animId, tick) {
+    const kfs = state.proj?.animations?.[String(animId)] || [];
+    if (!kfs.length) return { px: null, kf: null, hb: null };
+    let total = 0;
+    const durs = kfs.map((kf) => {
+      const d = kf.dur === 255 ? 10 : Math.max(2, kf.dur || 4);
+      total += d;
+      return d;
+    });
+    const loopT = total > 0 ? (tick % Math.max(total + 16, 48)) : 0;
+    let acc = 0;
+    for (let i = 0; i < kfs.length; i++) {
+      acc += durs[i];
+      if (loopT < acc) {
+        const kf = kfs[i];
+        const fn = frameNameForHbSlot(kf.hb_slot);
+        return {
+          px: state.pixelCache.get(fn) || null,
+          kf,
+          hb: state.proj.hitboxes?.[kf.hb_slot] || null,
+        };
+      }
+    }
+    const lastKf = kfs[kfs.length - 1];
+    const fn = frameNameForHbSlot(lastKf.hb_slot);
+    return {
+      px: state.pixelCache.get(fn) || null,
+      kf: lastKf,
+      hb: state.proj.hitboxes?.[lastKf.hb_slot] || null,
+    };
+  }
+
+  function drawNativeSkillStage() {
+    const c = $("nativeStageCanvas");
+    if (!c || !state.proj || !isVanillaMod()) return;
+    const ctx = c.getContext("2d");
+    const W = c.width, H = c.height;
+    const groundY = 172;
+    const pal = state.proj.palettes.p1;
+    const mvs = getNativeMovesFull();
+    const mv = mvs.find((x) => x.id === state.activeNativeMoveId) || mvs[0];
+    if (!mv) return;
+    const v = mv.variants?.[state.activeNativeVariantIdx] || mv.variants?.[0];
+    if (!v) return;
+
+    // Arena background
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, "#090f20");
+    bg.addColorStop(0.82, "#111b36");
+    bg.addColorStop(1, "#0a1020");
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.strokeStyle = "rgba(100,116,139,0.12)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 36) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, groundY); ctx.stroke(); }
+    for (let y = 28; y < groundY; y += 36) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(0, groundY); ctx.lineTo(W, groundY); ctx.stroke();
+
+    // Dummy silhouette
+    const dummyX = 390;
+    ctx.fillStyle = "rgba(148,163,184,0.16)";
+    ctx.strokeStyle = "rgba(148,163,184,0.45)";
+    ctx.lineWidth = 1;
+    ctx.fillRect(dummyX - 16, groundY - 82, 32, 82);
+    ctx.strokeRect(dummyX - 16, groundY - 82, 32, 82);
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px Consolas, monospace";
+    ctx.fillText("对手木桩", dummyX - 20, groundY - 88);
+
+    const t = state.nativeSimTick;
+    const zoom = 1.45;
+    const showBox = $("chkNativeStageHitbox") ? $("chkNativeStageHitbox").checked : true;
+    const info = getNativeAnimFrameInfo(v.anim_id, t);
+
+    // Authentic physics trajectory preview using the move's real ROM vx/vy!
+    let charX = 128;
+    let charY = mv.is_air ? groundY - 56 : groundY;
+    const vx = typeof v.vx === "number" ? v.vx : 0;
+    const vy = typeof v.vy === "number" ? v.vy : 0;
+    const dtMove = Math.min(t, 44);
+    if (vx !== 0 && Math.abs(vx) <= 16) {
+      charX = Math.max(54, Math.min(350, charX + dtMove * vx * 0.9));
+    }
+    if (vy !== 0) {
+      const grav = Number(state.proj.physics?.gravity ?? 0.22);
+      const dySim = vy * dtMove * 0.7 + 0.5 * grav * dtMove * dtMove * 0.35;
+      charY = Math.min(groundY, Math.max(48, charY + dySim));
+    } else if (mv.is_air) {
+      charY = groundY - 56 - Math.sin(Math.min(1, t / 64) * Math.PI) * 24;
+    }
+
+    if (info.px) {
+      const offX = (info.kf?.dx || 0);
+      const offY = ((info.kf?.dy ?? -16) + 16);
+      const dx = (charX - CENTER_X * zoom) / zoom + offX;
+      const dy = (charY - GROUND_Y * zoom) / zoom + offY;
+      drawIndexedSprite(ctx, info.px, pal, dx, dy, zoom, false, 1.0);
+
+      // Draw real ROM Hitboxes (Red Attack + Blue Hurtbox) from fighter's actual hitbox table!
+      if (showBox && info.hb) {
+        const ox = charX + offX * zoom;
+        const oy = charY + offY * zoom;
+        for (const b of (info.hb.hurtboxes || [])) {
+          ctx.strokeStyle = "rgba(56,189,248,0.55)";
+          ctx.lineWidth = 1;
+          ctx.strokeRect(ox + (b.cx - b.hw) * zoom, oy + (b.cy - b.hh) * zoom, b.hw * 2 * zoom, b.hh * 2 * zoom);
+        }
+        for (const b of (info.hb.attack_boxes || [])) {
+          ctx.fillStyle = "rgba(244,63,94,0.24)";
+          ctx.strokeStyle = "#f43f5e";
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(ox + (b.cx - b.hw) * zoom, oy + (b.cy - b.hh) * zoom, b.hw * 2 * zoom, b.hh * 2 * zoom);
+          ctx.strokeRect(ox + (b.cx - b.hw) * zoom, oy + (b.cy - b.hh) * zoom, b.hw * 2 * zoom, b.hh * 2 * zoom);
+        }
+      }
+    }
+
+    // Honest 1994 Multi-Object Notice: Do NOT draw fake straight-line JS projectile trajectories!
+    // Show the real fighter animation + hitboxes faithfully on stage, and direct players to live RAM playtest
+    // (or the right-hand authentic CRAM-colored FX inspector) for complex 68000 sub-object mechanics.
+    if (mv.fx_preview_metas?.length || mv.mechanism_note) {
+      ctx.font = "10px Consolas, monospace";
+      const notice = mv.fx_preview_metas?.length
+        ? `⚙ 原版 68000 (${mv.state_hex || "SUB"}) 多对象特效 · 实机弹道请点「▶ 内存试玩」`
+        : `⚙ 原版 68000 (${mv.state_hex || "ROM"}) 实机本体动作与判定预览`;
+      const badgeW = Math.min(W - 16, Math.ceil(ctx.measureText(notice).width) + 18);
+      const bx = W - badgeW - 8;
+      const by = H - 28;
+      ctx.fillStyle = "rgba(15,23,42,0.88)";
+      ctx.fillRect(bx, by, badgeW, 22);
+      ctx.strokeStyle = mv.fx_preview_metas?.length ? "rgba(56,189,248,0.55)" : "rgba(148,163,184,0.35)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 0.5, by + 0.5, badgeW - 1, 21);
+      ctx.fillStyle = mv.fx_preview_metas?.length ? "#7dd3fc" : "#cbd5e1";
+      ctx.fillText(notice, bx + 9, by + 14);
+    }
+
+    // HUD Banner inside stage
+    ctx.fillStyle = "rgba(9,15,32,0.78)";
+    ctx.fillRect(6, 6, 440, 20);
+    ctx.fillStyle = mv.is_super ? "#fda4af" : "#6ee7b7";
+    ctx.font = "bold 11px Consolas, monospace";
+    const spTxt = v.sp_cost != null ? `SP:${v.sp_cost}` : "";
+    ctx.fillText(`▶ [原版] ${mv.name} (${v.label})  [${mv.input}]  ${spTxt}  f=${Math.floor(t)}`, 12, 20);
+
+    const metaEl = $("nativeStageMeta");
+    if (metaEl) {
+      const dmgTxt = v.melee_hits > 0
+        ? `近身伤害: [${v.melee_damages.join("+")}] = ${v.melee_total_dmg}`
+        : (mv.fx_hitboxes?.length
+          ? `投射物伤害: ${Math.min(...mv.fx_hitboxes.map((x) => x.damage))} ~ ${Math.max(...mv.fx_hitboxes.map((x) => x.damage))}`
+          : "位移 / 特殊机制技");
+      const velTxt = (vx || vy) ? ` | 速度: vx=${vx}, vy=${vy}` : "";
+      const hpTxt = mv.is_super && mv.hp_threshold != null ? ` | 红血门槛: HP ≤ ${mv.hp_threshold}/223` : "";
+      const mechTxt = mv.mechanism_note ? ` — ${mv.mechanism_note}` : "";
+      metaEl.textContent = `原版动作 #${v.anim_id} (${v.total_frames}f) | 耗蓝: ${v.sp_cost ?? "-"} SP | ${dmgTxt}${velTxt}${hpTxt}${mechTxt}`;
+    }
+  }
+
+  function renderNativeFxInspector() {
+    const box = $("nativeFxInspector");
+    if (!box || !isVanillaMod()) return;
+    const metas = state.vanillaInfo?.native_fx_metas || [];
+    if (!metas.length) {
+      box.innerHTML = `<div class="muted-text" style="line-height:1.5">该原版角色的全部必杀技均为<strong>人物本体近身判定</strong>（不调用外部 <code>0x240000</code> 飞行道具库）。可直接点击下方技能卡调整 SP 耗蓝、红血门槛、突进速度、伤害倍率，或点「🎬 精修帧与判定」进入判定框画布编辑。</div>`;
+      return;
+    }
+    const itemKey = (x) => `${x.hb_id ?? "deco"}_${x.meta_slot}`;
+    const activeItem = metas.find((x) => itemKey(x) === state.activeNativeFxKey)
+      || metas.find((x) => x.meta_slot === state.activeNativeFxMeta)
+      || metas[0];
+    state.activeNativeFxKey = itemKey(activeItem);
+    state.activeNativeFxMeta = activeItem.meta_slot;
+
+    // Locate corresponding fx_hitbox across native_moves_full
+    let hbObj = null;
+    if (activeItem.hb_id != null) {
+      for (const mv of getNativeMovesFull()) {
+        for (const h of (mv.fx_hitboxes || [])) {
+          if (h.hb_id === activeItem.hb_id) {
+            hbObj = h;
+            break;
+          }
+        }
+        if (hbObj) break;
+      }
+    }
+    const cramLine = activeItem.cram_line || 0;
+    const cramLabels = { 1: "CRAM Line 1 · 红金焰", 2: "CRAM Line 2 · 蓝青灵/黑炎", 3: "CRAM Line 3 · 翠绿暗影" };
+    const cramBadge = cramLabels[cramLine] ? `<span class="mono-badge" title="真实 Mega Drive 战斗 VDP 调色板行 (0x27FF68)">${cramLabels[cramLine]}</span>` : "";
+    const imgUrl = `/api/v1/projects/${encodeURIComponent(state.pid)}/native-fx/${activeItem.meta_slot}.png?pal=p1&cram_line=${cramLine}`;
+    if (!hbObj) {
+      box.innerHTML = `
+        <div class="native-fx-insp-row">
+          <img src="${imgUrl}" alt="fx" />
+          <div>
+            <strong>${activeItem.label}</strong> <span class="mono-badge">ROM Meta #${activeItem.meta_slot}</span> ${cramBadge}
+            <div class="muted-text" style="margin-top:4px">所属招式：${activeItem.move_name}（装饰/多节躯干帧，按 1994 原版 VDP CRAM 实时内存解码）</div>
+          </div>
+        </div>`;
+      return;
+    }
+    box.innerHTML = `
+      <div class="native-fx-insp-row">
+        <img src="${imgUrl}" alt="fx" />
+        <div style="flex:1; min-width:180px">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:6px; flex-wrap:wrap">
+            <strong>${hbObj.label} <span class="mono-badge">FX_HB #${hbObj.hb_id}</span> ${cramBadge}</strong>
+            <button id="btnResetOneFxHb" class="btn btn-xxs btn-ghost">↺ 恢复原版 (${hbObj.default_damage}/${hbObj.default_chip})</button>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px">
+            <label class="mini-field"><span>投射物伤害 (原版 ${hbObj.default_damage})</span>
+              <input id="inpNativeFxDmg" type="number" min="0" max="223" value="${hbObj.damage}" class="input-xs" />
+            </label>
+            <label class="mini-field"><span>削血 / 防御伤害 (原版 ${hbObj.default_chip})</span>
+              <input id="inpNativeFxChip" type="number" min="0" max="127" value="${hbObj.chip}" class="input-xs" />
+            </label>
+          </div>
+        </div>
+      </div>`;
+    const syncFxHb = (dmg, chip) => {
+      const ov = ensureNativeMoveOverridesObj();
+      ov.fx_hitboxes[String(hbObj.hb_id)] = { damage: dmg, chip };
+      for (const mv of getNativeMovesFull()) {
+        for (const h of (mv.fx_hitboxes || [])) {
+          if (h.hb_id === hbObj.hb_id) { h.damage = dmg; h.chip = chip; }
+        }
+      }
+      markDirty(true);
+      renderNativeMovesGridOnly();
+    };
+    $("inpNativeFxDmg").oninput = (e) => {
+      const d = Math.max(0, Math.min(223, parseInt(e.target.value, 10) || 0));
+      syncFxHb(d, hbObj.chip);
+    };
+    $("inpNativeFxChip").oninput = (e) => {
+      const ch = Math.max(0, Math.min(127, parseInt(e.target.value, 10) || 0));
+      syncFxHb(hbObj.damage, ch);
+    };
+    $("btnResetOneFxHb").onclick = () => {
+      const ov = ensureNativeMoveOverridesObj();
+      delete ov.fx_hitboxes[String(hbObj.hb_id)];
+      for (const mv of getNativeMovesFull()) {
+        for (const h of (mv.fx_hitboxes || [])) {
+          if (h.hb_id === hbObj.hb_id) { h.damage = h.default_damage; h.chip = h.default_chip; }
+        }
+      }
+      markDirty(true);
+      renderNativeFxInspector();
+      renderNativeMovesGridOnly();
+      toast(`已恢复 ${hbObj.label} 原版威力`);
+    };
+  }
+
+  function renderNativeFxGallery() {
+    const gal = $("nativeFxGallery");
+    if (!gal || !isVanillaMod()) return;
+    gal.innerHTML = "";
+    const metas = state.vanillaInfo?.native_fx_metas || [];
+    preloadNativeFxImages();
+    const itemKey = (x) => `${x.hb_id ?? "deco"}_${x.meta_slot}`;
+    for (const item of metas) {
+      const k = itemKey(item);
+      const tile = document.createElement("div");
+      const isActive = state.activeNativeFxKey ? (k === state.activeNativeFxKey) : (item.meta_slot === state.activeNativeFxMeta);
+      tile.className = "native-fx-tile" + (isActive ? " active" : "");
+      tile.innerHTML = `
+        <img src="/api/v1/projects/${encodeURIComponent(state.pid)}/native-fx/${item.meta_slot}.png?pal=p1&cram_line=${item.cram_line || 0}" alt="${item.label}" />
+        <div class="nft-lbl" title="${item.label}">${item.label}</div>`;
+      tile.onclick = () => {
+        state.activeNativeFxKey = k;
+        state.activeNativeFxMeta = item.meta_slot;
+        renderNativeFxGallery();
+        renderNativeFxInspector();
+      };
+      gal.appendChild(tile);
+    }
+    renderNativeFxInspector();
+  }
+
+  function findInterceptingSkillForNativeMove(mv) {
+    if (!state.proj || !mv?.override_motion) return null;
+    if ((state.proj.vanilla_skill_mode || "hybrid") === "vanilla") return null;
     const skills = state.proj.skills || {};
+    const expandBtns = (m, b) => (m === "ab" ? ["AB"] : (b === "A/B/C" ? ["A", "B", "C"] : (b === "A/B" ? ["A", "B"] : [b || "B"])));
+    const mvBtns = expandBtns(mv.override_motion, mv.override_button);
+    for (const sl of SKILL_SLOTS) {
+      if (Boolean(sl.isAir) !== Boolean(mv.is_air)) continue;
+      const cfg = skills[sl.key];
+      if (!cfg || cfg.enabled === false) continue;
+      if (cfg.cmd_motion !== mv.override_motion) continue;
+      const skBtns = expandBtns(cfg.cmd_motion, cfg.cmd_button);
+      if (skBtns.some((b) => mvBtns.includes(b))) {
+        return { slotKey: sl.key, slotLabel: sl.slotLbl, skill: cfg };
+      }
+    }
+    return null;
+  }
 
-    for (const sc of SKILL_SCHEMA) {
-      const cfg = skills[sc.key] || (skills[sc.key] = { enabled: true });
+  function openNativeMoveScriptOverride(mv) {
+    if (!state.proj) return;
+    if ((state.proj.vanilla_skill_mode || "hybrid") === "vanilla") {
+      state.proj.vanilla_skill_mode = "hybrid";
+      markDirty(true);
+    }
+    const existing = findInterceptingSkillForNativeMove(mv);
+    let targetKey = existing?.slotKey || null;
+    if (!targetKey) {
+      const skills = state.proj.skills || (state.proj.skills = {});
+      if (mv.is_air) {
+        targetKey = "air_barrage";
+      } else {
+        const gndSlots = SKILL_SLOTS.filter((s) => !s.isAir).map((s) => s.key);
+        targetKey = gndSlots.find((k) => skills[k]?.enabled === false) || "ground_projectile";
+      }
+      const cfg = skills[targetKey] || (skills[targetKey] = {});
+      cfg.enabled = true;
+      cfg.name = `${mv.name.split(" ")[0]}·脚本魔改`;
+      cfg.behavior = "custom_script";
+      cfg.cmd_motion = mv.override_motion || "236";
+      cfg.cmd_button = mv.override_button || "A/B/C";
+      cfg.anim_id = mv.primary_anim_id || 160;
+      cfg.sp_cost = mv.variants?.[0]?.sp_cost ?? 16;
+      cfg.require_low_hp = Boolean(mv.is_super);
+      cfg.input = formatSkillInputLocal(targetKey, cfg.cmd_motion, cfg.cmd_button, cfg.require_low_hp);
+      if (!cfg.script || !Array.isArray(cfg.script.rules) || !cfg.script.rules.length) {
+        const defaultPreset = (state.meta?.skill_forge_presets || []).find((p) => p.id === "triple_red_sphere")
+          || (state.meta?.skill_forge_presets || [])[0];
+        cfg.script = {
+          version: 1,
+          preset: defaultPreset?.id || "triple_red_sphere",
+          desc: `接管原版「${mv.name}」(${cfg.input}) 的 Skill-Forge 68000 脚本槽`,
+          rules: [],
+        };
+      }
+      markDirty(true);
+    }
+    state.vanillaSkillView = "bonus";
+    state.activeSkillKey = targetKey;
+    state.skillSimTick = 0;
+    renderVanillaSkillPanel();
+    renderSkillsTab();
+    toast(
+      existing
+        ? `🧩 已跳转到接管「${mv.name}」的脚本槽：${existing.skill.name}`
+        : `🧩 已为「${mv.name}」绑定 Skill-Forge 接管槽（搓招 ${mv.override_motion} + ${mv.override_button}），可在下方套用预设或通过 Agent 编写任意 68000 机制！`
+    );
+  }
+
+  function renderNativeMovesGridOnly() {
+    const grid = $("nativeMovesGrid");
+    if (!grid || !isVanillaMod()) return;
+    grid.innerHTML = "";
+    const mvs = getNativeMovesFull();
+    const kindLabels = { melee: "近身必杀", projectile: "飞行道具", super: "🔥 红血超杀", utility: "位移 / 特殊" };
+
+    for (const mv of mvs) {
       const card = document.createElement("div");
-      card.className = "skill-card" + (cfg.enabled === false ? " disabled" : "");
+      const intercepted = findInterceptingSkillForNativeMove(mv);
+      card.className = "native-move-card" + (mv.is_super ? " super" : "") + (mv.id === state.activeNativeMoveId ? " active" : "");
 
+      const kLbl = mv.is_air ? "空中必杀" : (kindLabels[mv.kind] || "原版必杀");
       const head = document.createElement("div");
-      head.className = "skill-head";
+      head.className = "nmc-head";
       head.innerHTML = `
         <div>
-          <div class="skill-title">${sc.title}</div>
-          <div class="skill-input">${sc.input}</div>
+          <div class="nmc-title">
+            <span>${mv.name}</span>
+            <span class="nmc-badge ${mv.kind}">${kLbl}</span>
+          </div>
+          <span class="nmc-input">${mv.input}</span>
         </div>
-        <label class="chk-inline"><input type="checkbox" ${cfg.enabled !== false ? "checked" : ""} /> 启用</label>
-      `;
-      head.querySelector("input").onchange = (e) => {
-        cfg.enabled = e.target.checked;
-        card.classList.toggle("disabled", !cfg.enabled);
+        <div class="tb-group">
+          <button class="btn btn-xxs btn-primary nmc-btn-play">▶ 演武</button>
+          <button class="btn btn-xxs btn-secondary nmc-btn-anim" title="跳转到「动画与判定」精修本招动作帧数与判定框">🎬 帧/判定</button>
+          ${mv.override_motion ? `<button class="btn btn-xxs ${intercepted ? "btn-accent" : "btn-secondary"} nmc-btn-script" title="用 Skill-Forge 68000 脚本接管并魔改本原版招式的机制（零破坏原版其他招式）">${intercepted ? "🧩 查看脚本" : "🧩 脚本改机制"}</button>` : ""}
+          <button class="btn btn-xxs btn-ghost nmc-btn-reset" title="还原该招式为官方原版参数">↺</button>
+        </div>`;
+      head.querySelector(".nmc-btn-play").onclick = () => selectNativeMoveForStage(mv.id, 0);
+      const btnScript = head.querySelector(".nmc-btn-script");
+      if (btnScript) btnScript.onclick = () => openNativeMoveScriptOverride(mv);
+      head.querySelector(".nmc-btn-anim").onclick = async () => {
+        const targetAid = String(mv.primary_anim_id || 160);
+        document.querySelector('.dock-btn[data-tab="anim"]')?.click();
+        if ($("chkShowAllAnims") && !$("chkShowAllAnims").checked) {
+          $("chkShowAllAnims").checked = true;
+          renderAnimList();
+        }
+        await selectAnim(targetAid);
+        toast(`已定位到原版招式「${mv.name}」动作 #${targetAid}`);
+      };
+      head.querySelector(".nmc-btn-reset").onclick = () => {
+        const ov = ensureNativeMoveOverridesObj();
+        delete ov.moves[mv.id];
+        mv.hp_threshold = mv.default_hp_threshold;
+        for (const v of mv.variants) {
+          v.sp_cost = v.default_sp;
+          v.vx = v.default_vx;
+          v.vy = v.default_vy;
+        }
+        for (const h of (mv.fx_hitboxes || [])) {
+          delete ov.fx_hitboxes[String(h.hb_id)];
+          h.damage = h.default_damage;
+          h.chip = h.default_chip;
+        }
         markDirty(true);
+        renderNativeSkillSection();
+        toast(`已将「${mv.name}」还原为原版官方数值`);
       };
       card.appendChild(head);
 
-      for (const f of sc.fields) {
+      if (intercepted) {
+        const isSf = intercepted.skill.behavior === "custom_script";
+        const ovBar = document.createElement("div");
+        ovBar.className = "nmc-super-bar";
+        ovBar.style.borderColor = isSf ? "rgba(56,189,248,0.55)" : "rgba(250,204,21,0.45)";
+        ovBar.style.background = isSf ? "rgba(14,165,233,0.14)" : "rgba(234,179,8,0.12)";
+        ovBar.innerHTML = `
+          <div style="font-size:11.5px; color:#e0f2fe; line-height:1.4">
+            <strong>${isSf ? "🧩 已由 Skill-Forge 68000 脚本接管" : "⚡ 已由自定义槽接管"}：</strong>
+            「<strong>${intercepted.skill.name || intercepted.slotKey}</strong>」
+            <code>${intercepted.skill.input || ""}</code>
+            <span class="muted-label">（Hybrid 优先拦截此搓招，其余原版招式完整保留）</span>
+          </div>
+          <button class="btn btn-xxs btn-accent nmc-ov-jump">编辑脚本槽 →</button>`;
+        ovBar.querySelector(".nmc-ov-jump").onclick = () => openNativeMoveScriptOverride(mv);
+        card.appendChild(ovBar);
+      }
+
+      if (mv.desc) {
+        const dEl = document.createElement("div");
+        dEl.className = "nmc-desc";
+        dEl.textContent = mv.desc;
+        card.appendChild(dEl);
+      }
+      if (mv.mechanism_note) {
+        const mEl = document.createElement("div");
+        mEl.className = "nmc-desc";
+        mEl.style.color = "#7dd3fc";
+        mEl.style.fontSize = "11px";
+        mEl.style.marginTop = "2px";
+        mEl.textContent = `⚙ ${mv.mechanism_note}`;
+        card.appendChild(mEl);
+      }
+
+      // Red-HP Super threshold control
+      if (mv.is_super && mv.default_hp_threshold != null) {
+        const sb = document.createElement("div");
+        sb.className = "nmc-super-bar";
+        const unlocked = Number(mv.hp_threshold) >= 223;
+        sb.innerHTML = `
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap">
+            <span>🩸 血量门槛 HP ≤</span>
+            <input type="number" min="1" max="223" value="${mv.hp_threshold}" class="input-xs nmc-hp-inp" style="width:62px" />
+            <span class="muted-label">/ 223 (原版 ${mv.default_hp_threshold})</span>
+          </div>
+          <button class="btn btn-xxs ${unlocked ? "btn-secondary" : "btn-accent"} nmc-hp-toggle">
+            ${unlocked ? "恢复原版红血 (111)" : "🔓 满血随时放 (223)"}
+          </button>`;
+        const setHp = (val) => {
+          const clamped = Math.max(1, Math.min(223, val));
+          mv.hp_threshold = clamped;
+          const ov = ensureNativeMoveOverridesObj();
+          ov.moves[mv.id] = ov.moves[mv.id] || {};
+          ov.moves[mv.id].hp_threshold = clamped;
+          markDirty(true);
+        };
+        sb.querySelector(".nmc-hp-inp").oninput = (e) => {
+          const val = parseInt(e.target.value, 10);
+          if (!Number.isNaN(val)) setHp(val);
+        };
+        sb.querySelector(".nmc-hp-toggle").onclick = () => {
+          setHp(unlocked ? mv.default_hp_threshold : 223);
+          renderNativeMovesGridOnly();
+          toast(unlocked ? "已恢复原版 50% 红血限制" : "已解除红血限制！满血即可发动超必杀！");
+        };
+        card.appendChild(sb);
+      }
+
+      // Per-variant table (SP cost + vx + vy + real anim/melee stats)
+      const vt = document.createElement("div");
+      vt.className = "nmc-var-table";
+      mv.variants.forEach((v, vIdx) => {
+        const vr = document.createElement("div");
+        vr.className = "nmc-var-row";
+        const meleeStr = v.melee_hits > 0
+          ? `近身 ${v.melee_hits}段 · 总伤 <strong>${v.melee_total_dmg}</strong>`
+          : (mv.fx_hitboxes?.length ? "飞行道具" : "特殊动作");
+        const sharedTag = v.shared_entry ? ` <span class="mono-badge" title="编译时自动生成独立角色隔离桩，修改不会影响其他角色">🛡️隔离</span>` : "";
+        vr.innerHTML = `
+          <div class="nmc-var-top">
+            <span><strong>${v.label}</strong> · 动作 <code>#${v.anim_id}</code> (${v.total_frames}f) · ${meleeStr}${sharedTag}</span>
+            <button class="btn btn-xxs btn-ghost nmc-v-play" title="在演武舞台预览此形态">▶</button>
+          </div>
+          <div class="nmc-var-inputs"></div>`;
+        vr.querySelector(".nmc-v-play").onclick = () => selectNativeMoveForStage(mv.id, vIdx);
+
+        const inpRow = vr.querySelector(".nmc-var-inputs");
+        const ensureVarOv = () => {
+          const ov = ensureNativeMoveOverridesObj();
+          ov.moves[mv.id] = ov.moves[mv.id] || {};
+          ov.moves[mv.id].variants = ov.moves[mv.id].variants || {};
+          ov.moves[mv.id].variants[v.key] = ov.moves[mv.id].variants[v.key] || {};
+          return ov.moves[mv.id].variants[v.key];
+        };
+
+        if (v.default_sp != null) {
+          const spLbl = document.createElement("label");
+          spLbl.className = "mini-field";
+          spLbl.innerHTML = `<span>SP耗蓝 (原${v.default_sp})</span><input type="number" min="0" max="223" value="${v.sp_cost}" class="input-xs" />`;
+          spLbl.querySelector("input").oninput = (e) => {
+            const val = Math.max(0, Math.min(223, parseInt(e.target.value, 10) || 0));
+            v.sp_cost = val;
+            ensureVarOv().sp_cost = val;
+            markDirty(true);
+          };
+          inpRow.appendChild(spLbl);
+        }
+        if (v.vx_addr != null && v.default_vx != null) {
+          const vxLbl = document.createElement("label");
+          vxLbl.className = "mini-field";
+          vxLbl.innerHTML = `<span>突进vx (原${v.default_vx})</span><input type="number" step="0.25" min="-12" max="12" value="${v.vx}" class="input-xs" />`;
+          vxLbl.querySelector("input").oninput = (e) => {
+            const val = parseFloat(e.target.value);
+            if (Number.isNaN(val)) return;
+            v.vx = val;
+            ensureVarOv().vx = val;
+            markDirty(true);
+          };
+          inpRow.appendChild(vxLbl);
+        }
+        if (v.vy_addr != null && v.default_vy != null) {
+          const vyLbl = document.createElement("label");
+          vyLbl.className = "mini-field";
+          vyLbl.innerHTML = `<span>升空vy (原${v.default_vy})</span><input type="number" step="0.25" min="-12" max="12" value="${v.vy}" class="input-xs" />`;
+          vyLbl.querySelector("input").oninput = (e) => {
+            const val = parseFloat(e.target.value);
+            if (Number.isNaN(val)) return;
+            v.vy = val;
+            ensureVarOv().vy = val;
+            markDirty(true);
+          };
+          inpRow.appendChild(vyLbl);
+        }
+        vt.appendChild(vr);
+      });
+      card.appendChild(vt);
+
+      // Quick Melee Damage Multiplier (for moves with melee hitboxes)
+      const hasMelee = mv.variants.some((v) => v.melee_hits > 0);
+      if (hasMelee) {
+        const sr = document.createElement("div");
+        sr.className = "nmc-scale-row";
+        sr.innerHTML = `
+          <span>⚔️ 快捷缩放近身伤害：</span>
+          <div class="tb-group">
+            <button class="btn btn-xxs btn-ghost" data-f="0.7">0.7x</button>
+            <button class="btn btn-xxs btn-ghost" data-f="1.0">1.0x 原版</button>
+            <button class="btn btn-xxs btn-secondary" data-f="1.5">1.5x 强化</button>
+            <button class="btn btn-xxs btn-primary" data-f="2.0">2.0x 爆发</button>
+          </div>`;
+        sr.querySelectorAll("button").forEach((btn) => {
+          btn.onclick = async () => {
+            const f = parseFloat(btn.dataset.f);
+            try {
+              const res = await fetch(`/api/v1/projects/${encodeURIComponent(state.pid)}/native-moves`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ scale_melee: { move_id: mv.id, factor: f } }),
+              }).then((r) => r.json());
+              if (!res.ok) throw new Error(res.error || "调整失败");
+              if (res.hitboxes) state.proj.hitboxes = res.hitboxes;
+              if (res.native_moves_full && state.vanillaInfo) state.vanillaInfo.native_moves_full = res.native_moves_full;
+              renderNativeMovesGridOnly();
+              toast(`已将「${mv.name}」近身攻击伤害调整为原版 ${f}x！`);
+            } catch (err) {
+              toast("伤害调整失败: " + err.message, "err");
+            }
+          };
+        });
+        card.appendChild(sr);
+      }
+
+      // Quick Projectile FX Damage Multiplier (for projectile moves with ROM FX HBs)
+      if (mv.fx_hitboxes?.length) {
+        const dmgs = mv.fx_hitboxes.map((x) => x.damage);
+        const minD = Math.min(...dmgs), maxD = Math.max(...dmgs);
+        const fr = document.createElement("div");
+        fr.className = "nmc-scale-row";
+        fr.innerHTML = `
+          <span>💥 投射物伤害：<strong>${minD === maxD ? minD : `${minD}~${maxD}`}</strong> (${mv.fx_hitboxes.length}档)</span>
+          <div class="tb-group">
+            <button class="btn btn-xxs btn-ghost" data-f="1.0">原版</button>
+            <button class="btn btn-xxs btn-secondary" data-f="1.5">1.5x</button>
+            <button class="btn btn-xxs btn-primary" data-f="2.0">2.0x</button>
+          </div>`;
+        fr.querySelectorAll("button").forEach((btn) => {
+          btn.onclick = () => {
+            const f = parseFloat(btn.dataset.f);
+            const ov = ensureNativeMoveOverridesObj();
+            for (const h of mv.fx_hitboxes) {
+              if (f === 1.0) {
+                delete ov.fx_hitboxes[String(h.hb_id)];
+                h.damage = h.default_damage;
+                h.chip = h.default_chip;
+              } else {
+                h.damage = Math.max(1, Math.min(223, Math.round(h.default_damage * f)));
+                h.chip = Math.max(0, Math.min(127, Math.round(h.default_chip * f)));
+                ov.fx_hitboxes[String(h.hb_id)] = { damage: h.damage, chip: h.chip };
+              }
+            }
+            markDirty(true);
+            renderNativeFxInspector();
+            renderNativeMovesGridOnly();
+            toast(`已将「${mv.name}」全部投射物伤害调整为原版 ${f}x`);
+          };
+        });
+        card.appendChild(fr);
+      }
+
+      grid.appendChild(card);
+    }
+  }
+
+  function renderNativeSkillSection() {
+    if (!isVanillaMod() || !state.proj) return;
+    const mvs = getNativeMovesFull();
+    const nm = state.vanillaInfo?.name_zh || state.proj.vanilla_name_zh || "";
+    if ($("nativeStageTitle")) {
+      $("nativeStageTitle").textContent = `🎬 60fps「${nm}」原版必杀实时演武舞台（直读本机官方 ROM）`;
+    }
+    const pills = $("nativeStagePills");
+    if (pills) {
+      pills.innerHTML = "";
+      for (const mv of mvs) {
+        const p = document.createElement("button");
+        p.className = "stage-pill" + (mv.id === state.activeNativeMoveId ? " active" : "");
+        p.textContent = `${mv.is_super ? "🔥 " : ""}${mv.name}`;
+        p.onclick = () => selectNativeMoveForStage(mv.id, 0);
+        pills.appendChild(p);
+      }
+    }
+    ensureNativeMoveFrames(state.activeNativeMoveId);
+    renderNativeFxGallery();
+    renderNativeMovesGridOnly();
+  }
+
+  function renderVanillaSkillPanel() {
+    const panel = $("vanillaSkillPanel");
+    const nativeSec = $("nativeSkillSection");
+    const modSec = $("modularSkillSection");
+    const bonusBanner = $("bonusSectionBanner");
+    if (!panel) return;
+    if (!isVanillaMod() || !state.proj) {
+      panel.classList.add("hidden");
+      if (nativeSec) nativeSec.classList.add("hidden");
+      if (modSec) modSec.classList.remove("hidden");
+      if (bonusBanner) bonusBanner.classList.add("hidden");
+      if ($("skillsTabTitle")) $("skillsTabTitle").textContent = "⚡ 技能与特效设计工坊（9 大模块化技能原型 · 8 槽自定义特效 · 24 种搓招）";
+      if ($("skillsTabSubtitle")) $("skillsTabSubtitle").textContent = "点击下方任意技能卡即可在演武舞台 60fps 实时预览「人物出招动作 + 真实 16 色特效 + 弹道/判定」；可自由切换技能原型、自定义搓招/灵力/伤害/受击/绑定动作，并在右侧手绘或导入 PNG 替换技能特效贴图。";
+      return;
+    }
+    panel.classList.remove("hidden");
+    const vi = state.vanillaInfo || {};
+    const smode = state.proj.vanilla_skill_mode || "hybrid";
+    const nm = vi.name_zh || state.proj.vanilla_name_zh || `Slot ${state.proj.vanilla_slot}`;
+    $("vspTitle").textContent = `⚔️ 原版「${nm}」(Slot ${state.proj.vanilla_slot}) 技能与物理改造中心`;
+    $("vspSubtitle").textContent = "🔒 零原版素材落盘 · 原版招式/特效/外观运行时直读本机官方 ROM";
+    if ($("skillsTabTitle")) $("skillsTabTitle").textContent = `⚡ 原版「${nm}」必杀技与物理改造工坊`;
+    if ($("skillsTabSubtitle")) $("skillsTabSubtitle").textContent = `直接修改「${nm}」在官方 ROM 中的真实必杀技参数（SP 耗蓝、红血超杀门槛、突进/升空速度、伤害与判定框）；在 Hybrid 模式下还可切换到右侧标签额外叠加自创新招式。`;
+
+    const modeSel = $("selVanillaSkillMode");
+    const modes = state.meta?.vanilla_skill_modes || [
+      { id: "hybrid", label: "⚔️ 原版技能 + 叠加新必杀 (Hybrid · 推荐)" },
+      { id: "vanilla", label: "⚖️ 仅改数值 / 帧数 / 判定 / 物理 (Vanilla)" },
+      { id: "replace", label: "🔥 全量替换为 7 槽自定义必杀 (Replace)" },
+    ];
+    modeSel.innerHTML = "";
+    for (const m of modes) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = m.label;
+      modeSel.appendChild(opt);
+    }
+    modeSel.value = smode;
+
+    // View switcher visibility & active tab enforcement
+    const btnNat = $("btnViewNativeMoves");
+    const btnBon = $("btnViewBonusSkills");
+    if (smode === "vanilla") {
+      state.vanillaSkillView = "native";
+      if (btnBon) btnBon.classList.add("hidden");
+    } else {
+      if (btnBon) {
+        btnBon.classList.remove("hidden");
+        btnBon.textContent = smode === "replace"
+          ? "🔥 7 槽全量自定义必杀 & Skill-Forge 脚本（Replace 主编辑区）"
+          : "🧩 拓展必杀 & Skill-Forge 脚本魔改槽（可新增或接管原版招式）";
+      }
+    }
+    const showNative = state.vanillaSkillView === "native";
+    if (btnNat) {
+      btnNat.classList.toggle("active", showNative);
+      btnNat.textContent = `📜「${nm}」原版固有必杀技（${getNativeMovesFull().length} 招 · 直读官方 ROM）`;
+    }
+    if (btnBon) btnBon.classList.toggle("active", !showNative);
+    if (nativeSec) nativeSec.classList.toggle("hidden", !showNative);
+    if (modSec) modSec.classList.toggle("hidden", showNative);
+    if (bonusBanner) bonusBanner.classList.toggle("hidden", showNative);
+
+    // Compact summary pills (shown only in bonus view so native view has zero duplication)
+    const mvRow = $("vspNativeMovesRow");
+    const nativeMoves = vi.native_moves || [];
+    if (mvRow) {
+      mvRow.classList.toggle("hidden", showNative);
+      if (nativeMoves.length) {
+        const statusTag = smode === "replace"
+          ? '<span class="muted-label">原版必杀（Replace 模式下已被下方 7 槽接管）：</span>'
+          : '<span class="muted-label">✅ 原版固有必杀（当前完整保留）：</span>';
+        mvRow.innerHTML = statusTag + nativeMoves.map((mv) =>
+          `<span class="native-move-pill${smode === "replace" ? " replaced" : ""}"><strong>${mv.name}</strong> <code>${mv.input}</code></span>`
+        ).join("");
+      } else {
+        mvRow.innerHTML = "";
+      }
+    }
+
+    const phys = state.proj.physics || (state.proj.physics = { ...(vi.default_physics || {}) });
+    if ($("inpPhysWalk")) $("inpPhysWalk").value = Number(phys.walk_speed ?? 1.5).toFixed(4);
+    if ($("inpPhysJump")) $("inpPhysJump").value = Number(phys.jump_velocity ?? 5.5).toFixed(4);
+    if ($("inpPhysGrav")) $("inpPhysGrav").value = Number(phys.gravity ?? 0.21).toFixed(4);
+    if ($("inpPhysAir")) $("inpPhysAir").value = Number(phys.air_speed ?? 1.75).toFixed(4);
+    if ($("inpPhysDash")) $("inpPhysDash").value = Number(phys.dash_impulse ?? 0.875).toFixed(4);
+    if ($("inpPhysDizzy")) $("inpPhysDizzy").value = phys.dizzy_threshold ?? state.proj.profile?.dizzy_threshold ?? 48;
+    if ($("inpPhysWeight")) $("inpPhysWeight").value = phys.weight ?? 6;
+
+    if (showNative) {
+      renderNativeSkillSection();
+    }
+  }
+
+  function renderSkillsTab() {
+    const grid = $("skillsGrid");
+    const pills = $("skillStagePills");
+    if (!grid || !state.proj) return;
+    grid.innerHTML = "";
+    if (pills) pills.innerHTML = "";
+
+    const skills = state.proj.skills || (state.proj.skills = {});
+    const motions = getCmdMotions();
+    const buttons = getCmdButtons();
+    const behaviors = getSkillBehs();
+    const animChoices = getSkillAnims();
+    const hitEffects = getHitEffects();
+    const boxScales = getBoxScales();
+    const fxSpecs = getFxSpecs();
+    const voiceSlots = state.meta?.voice_slots || [];
+
+    for (const sl of SKILL_SLOTS) {
+      const cfg = skills[sl.key] || (skills[sl.key] = { enabled: true });
+      const def = SKILL_DEFAULT_CMDS[sl.key];
+      if (!cfg.cmd_motion) cfg.cmd_motion = def.cmd_motion;
+      if (!cfg.cmd_button) cfg.cmd_button = def.cmd_button;
+      if (!cfg.behavior) cfg.behavior = def.behavior;
+      if (cfg.anim_id == null) cfg.anim_id = def.anim_id;
+      if (!cfg.fx_sprite) cfg.fx_sprite = def.fx_sprite;
+      if (cfg.sp_cost == null) cfg.sp_cost = def.sp_cost;
+      if (cfg.damage == null) cfg.damage = def.damage;
+      if (!cfg.hit_effect) cfg.hit_effect = def.hit_effect;
+      if (!cfg.box_scale) cfg.box_scale = "normal";
+      if (cfg.voice_slot == null) cfg.voice_slot = 2;
+      cfg.input = formatSkillInputLocal(sl.key, cfg.cmd_motion, cfg.cmd_button, Boolean(cfg.require_low_hp));
+    }
+
+    // Stage 1..7 quick selector pills
+    if (pills) {
+      for (const sl of SKILL_SLOTS) {
+        const cfg = skills[sl.key];
+        const p = document.createElement("button");
+        p.className = "stage-pill" + (state.activeSkillKey === sl.key ? " active" : "") + (cfg.enabled === false ? " disabled-pill" : "");
+        p.textContent = `${sl.slotLbl.replace("技能 ", "")} ${cfg.name || sl.key}`;
+        p.onclick = () => selectSkillForStage(sl.key);
+        pills.appendChild(p);
+      }
+    }
+
+    const conflicts = computeLocalSkillConflicts(skills);
+    const severeConflicts = conflicts.filter((c) => c.severity === "warning");
+    const banner = $("skillsConflictBanner");
+    if (banner) {
+      if (severeConflicts.length) {
+        banner.classList.remove("hidden");
+        banner.innerHTML = `<strong>⚠️ 检测到 ${severeConflicts.length} 处地面必杀技搓招冲突：</strong><br/>` +
+          severeConflicts.map((c) => `• ${c.message}`).join("<br/>");
+      } else {
+        banner.classList.add("hidden");
+        banner.innerHTML = "";
+      }
+    }
+    renderSkillLintBanner();
+
+    for (const sl of SKILL_SLOTS) {
+      const cfg = skills[sl.key];
+      const myConflicts = conflicts.filter((c) => c.skill_a === sl.key || c.skill_b === sl.key);
+      const hasSevere = myConflicts.some((c) => c.severity === "warning");
+      const isSel = state.activeSkillKey === sl.key;
+
+      const card = document.createElement("div");
+      card.className = "skill-card" + (isSel ? " selected" : "") + (cfg.enabled === false ? " disabled" : "") + (hasSevere ? " has-conflict" : "");
+      card.onclick = (ev) => {
+        if (ev.target.closest("input, select, button, label")) return;
+        selectSkillForStage(sl.key);
+      };
+
+      // 1. Header: Editable Name + Input Badge + Preview + Enable
+      const head = document.createElement("div");
+      head.className = "skill-head";
+      head.innerHTML = `
+        <div class="skill-head-left">
+          <div><span class="skill-slot-tag">${sl.slotLbl}</span><input type="text" class="skill-name-inp" value="${(cfg.name || "").replace(/"/g, "&quot;")}" title="点击修改招式名称" /></div>
+          <div class="skill-input">${cfg.input}</div>
+        </div>
+        <div class="tb-group">
+          <button class="btn btn-xs ${isSel ? "btn-primary" : "btn-ghost"} btn-skill-prev" title="在演武舞台预览本招">▶ 预览</button>
+          <label class="chk-inline"><input type="checkbox" class="chk-skill-en" ${cfg.enabled !== false ? "checked" : ""} /> 启用</label>
+        </div>
+      `;
+      head.querySelector(".skill-name-inp").oninput = (e) => {
+        cfg.name = e.target.value;
+        markDirty(true);
+      };
+      head.querySelector(".btn-skill-prev").onclick = (e) => {
+        e.stopPropagation();
+        selectSkillForStage(sl.key);
+      };
+      head.querySelector(".chk-skill-en").onchange = (e) => {
+        cfg.enabled = e.target.checked;
+        markDirty(true);
+        renderSkillsTab();
+      };
+      card.appendChild(head);
+
+      // 2. Archetype Selector (9 Modular Behaviors!)
+      const behBar = document.createElement("div");
+      behBar.className = "skill-beh-bar";
+      behBar.innerHTML = `<span>🧩 技能原型</span>`;
+      const behSel = document.createElement("select");
+      behSel.className = "input-xs skill-behavior-sel";
+      for (const b of behaviors) {
+        if (sl.isAir && !b.allow_air) continue;
+        if (!sl.isAir && !b.allow_ground) continue;
+        const opt = document.createElement("option");
+        opt.value = b.id;
+        opt.textContent = b.label;
+        behSel.appendChild(opt);
+      }
+      behSel.value = cfg.behavior;
+      behSel.onchange = () => {
+        cfg.behavior = behSel.value;
+        markDirty(true);
+        state.activeSkillKey = sl.key;
+        state.skillSimTick = 0;
+        renderSkillsTab();
+      };
+      behBar.appendChild(behSel);
+      card.appendChild(behBar);
+
+      // 3. Custom Command Input Bar (Motion + Attack Button)
+      const curMotMeta = motions.find((m) => m.id === cfg.cmd_motion) || motions[0];
+      const cmdBar = document.createElement("div");
+      cmdBar.className = "skill-cmd-bar";
+
+      const motWrap = document.createElement("label");
+      motWrap.className = "skill-cmd-field";
+      motWrap.innerHTML = `<span>🎮 方向搓招${sl.isAir ? " (空中)" : ""}</span>`;
+      const motSel = document.createElement("select");
+      motSel.className = "input-xs skill-cmd-motion";
+      for (const m of motions) {
+        if (sl.isAir && !m.allow_air) continue;
+        if (!sl.isAir && m.allow_ground === false) continue;
+        const opt = document.createElement("option");
+        opt.value = m.id; opt.textContent = m.label;
+        motSel.appendChild(opt);
+      }
+      motSel.value = cfg.cmd_motion;
+      motSel.onchange = () => {
+        cfg.cmd_motion = motSel.value;
+        const mNew = motions.find((m) => m.id === cfg.cmd_motion);
+        if (mNew && mNew.kind === "ab") cfg.cmd_button = "A/B";
+        else if (mNew && mNew.kind === "mash" && cfg.cmd_button === "C") cfg.cmd_button = "B";
+        cfg.input = formatSkillInputLocal(sl.key, cfg.cmd_motion, cfg.cmd_button, Boolean(cfg.require_low_hp));
+        markDirty(true);
+        renderSkillsTab();
+      };
+      motWrap.appendChild(motSel);
+      cmdBar.appendChild(motWrap);
+
+      const btnWrap = document.createElement("label");
+      btnWrap.className = "skill-cmd-field";
+      btnWrap.innerHTML = `<span>🔘 触发按键</span>`;
+      const btnSel = document.createElement("select");
+      btnSel.className = "input-xs skill-cmd-btn";
+      if (curMotMeta && !curMotMeta.needs_button) {
+        const opt = document.createElement("option");
+        opt.value = "A/B"; opt.textContent = "A+B 同时按";
+        btnSel.appendChild(opt);
+        btnSel.disabled = true;
+      } else {
+        for (const b of buttons) {
+          if (curMotMeta && curMotMeta.kind === "mash" && b.id === "C") continue;
+          const opt = document.createElement("option");
+          opt.value = b.id; opt.textContent = b.label;
+          btnSel.appendChild(opt);
+        }
+        btnSel.value = cfg.cmd_button;
+      }
+      btnSel.onchange = () => {
+        cfg.cmd_button = btnSel.value;
+        cfg.input = formatSkillInputLocal(sl.key, cfg.cmd_motion, cfg.cmd_button, Boolean(cfg.require_low_hp));
+        markDirty(true);
+        renderSkillsTab();
+      };
+      btnWrap.appendChild(btnSel);
+      cmdBar.appendChild(btnWrap);
+      card.appendChild(cmdBar);
+
+      for (const c of myConflicts) {
+        const note = document.createElement("div");
+        note.className = "skill-conflict-note" + (c.severity === "info" ? " info" : "");
+        note.textContent = (c.severity === "info" ? "ℹ️ " : "⚠️ ") + c.message;
+        card.appendChild(note);
+      }
+
+      // 4. Core Combat & Visual Bindings (SP / Damage / Hit Effect / Box Scale / Anim / FX / Voice)
+      const coreGrid = document.createElement("div");
+      coreGrid.className = "skill-core-grid";
+
+      const addCoreNum = (lbl, key, min, max, step = 1) => {
+        const el = document.createElement("label");
+        el.className = "skill-core-field";
+        el.innerHTML = `<span>${lbl}</span>`;
+        const inp = document.createElement("input");
+        inp.type = "number"; inp.className = "input-xs";
+        inp.min = min; inp.max = max; inp.step = step;
+        inp.value = cfg[key] ?? 0;
+        inp.oninput = () => {
+          cfg[key] = parseInt(inp.value, 10) || 0;
+          if (key === "damage") {
+            if (sl.key === "rush_combo") cfg.wave_damage = cfg[key];
+            if (sl.key === "air_barrage") cfg.bolt_damage = cfg[key];
+            if (sl.key === "sky_strike") cfg.pillar_damage = cfg[key];
+            if (sl.key === "fusion_heal") cfg.burst_damage = cfg[key];
+          }
+          markDirty(true);
+        };
+        el.appendChild(inp);
+        coreGrid.appendChild(el);
+      };
+
+      const addCoreSel = (lbl, key, items, valKey, txtKey, wide = false, extraBtn = null) => {
+        const el = document.createElement("label");
+        el.className = "skill-core-field" + (wide ? " skill-core-wide" : "");
+        el.innerHTML = `<span>${lbl}</span>`;
+        const sel = document.createElement("select");
+        sel.className = "input-xs";
+        for (const it of items) {
+          const o = document.createElement("option");
+          o.value = String(it[valKey]); o.textContent = it[txtKey];
+          sel.appendChild(o);
+        }
+        sel.value = String(cfg[key]);
+        sel.onchange = () => {
+          cfg[key] = (typeof cfg[key] === "number" || key === "anim_id" || key === "voice_slot")
+            ? (parseInt(sel.value, 10) || 0)
+            : sel.value;
+          markDirty(true);
+          if (key === "anim_id") ensureSkillAnimFrames(sl.key);
+          if (key === "fx_sprite") ensureFxPixels(cfg.fx_sprite);
+          state.activeSkillKey = sl.key;
+          state.skillSimTick = 0;
+        };
+        el.appendChild(sel);
+        if (extraBtn) el.appendChild(extraBtn);
+        coreGrid.appendChild(el);
+      };
+
+      addCoreNum("灵力消耗 SP", "sp_cost", 0, 200, 2);
+      addCoreNum("技能伤害", "damage", 0, 80, 1);
+      addCoreSel("受击效果", "hit_effect", hitEffects, "id", "label");
+      addCoreSel("判定框尺寸", "box_scale", boxScales, "id", "label");
+      addCoreSel("绑定出招动作", "anim_id", animChoices, "id", "label", true);
+
+      const editFxBtn = document.createElement("button");
+      editFxBtn.type = "button";
+      editFxBtn.className = "btn btn-xs btn-ghost";
+      editFxBtn.textContent = "🎨 编辑";
+      editFxBtn.title = "在右上角特效工坊中手绘/替换此特效";
+      editFxBtn.onclick = async (e) => {
+        e.preventDefault(); e.stopPropagation();
+        state.activeFxKey = cfg.fx_sprite;
+        await ensureFxPixels(cfg.fx_sprite);
+        renderFxWorkshop();
+        $("fxEditorCanvas")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      };
+      addCoreSel("绑定技能特效", "fx_sprite", fxSpecs, "key", "name", true, editFxBtn);
+
+      if (voiceSlots.length) {
+        const vOpts = voiceSlots.map((v) => ({ id: v.slot, label: `#${v.slot} ${v.name.split("(")[0].trim()}` }));
+        addCoreSel("喊招语音", "voice_slot", vOpts, "id", "label", !sl.isAir ? false : true);
+      }
+      if (!sl.isAir) {
+        const lowRow = document.createElement("label");
+        lowRow.className = "skill-core-field";
+        lowRow.innerHTML = `<span>仅残血可用</span>`;
+        const chk = document.createElement("input");
+        chk.type = "checkbox";
+        chk.checked = Boolean(cfg.require_low_hp);
+        chk.onchange = () => {
+          cfg.require_low_hp = chk.checked;
+          cfg.input = formatSkillInputLocal(sl.key, cfg.cmd_motion, cfg.cmd_button, cfg.require_low_hp);
+          markDirty(true);
+          renderSkillsTab();
+        };
+        lowRow.appendChild(chk);
+        coreGrid.appendChild(lowRow);
+      }
+      card.appendChild(coreGrid);
+
+      // 5. Dynamic Archetype-Specific Parameters (or Skill-Forge v1.8 custom_script panel!)
+      if (cfg.behavior === "custom_script") {
+        const sfBox = document.createElement("div");
+        sfBox.className = "nmc-super-bar";
+        sfBox.style.flexDirection = "column";
+        sfBox.style.alignItems = "stretch";
+        sfBox.style.gap = "6px";
+        const sc = cfg.script || { version: 1, preset: "spirit_mirror_reflect", rules: [] };
+        const nRules = Array.isArray(sc.rules) ? sc.rules.length : 0;
+        const presets = state.meta?.skill_forge_presets || [];
+        sfBox.innerHTML = `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap">
+            <strong>🧩 Skill-Forge 68000 原语脚本 <span class="mono-badge">${nRules} 条规则</span></strong>
+            <select class="input-xs sf-preset-sel" style="max-width:210px" title="一键套用内置硬核机制预设，或由 AI Agent 通过 Skill-Forge API 编排自定义原语">
+              <option value="">-- 套用硬核机制预设 --</option>
+              ${presets.map((p) => `<option value="${p.id}" ${sc.preset === p.id ? "selected" : ""}>${p.name}</option>`).join("")}
+            </select>
+          </div>
+          <div class="muted-text" style="font-size:11px; line-height:1.45">${sc.desc || "由 Skill-Forge API / yyh-skill-forge Agent Skill 编排的 68000 自定义状态机脚本（纯 JSON，零版权素材，随 .yyhchar 打包）。"}</div>`;
+        const pSel = sfBox.querySelector(".sf-preset-sel");
+        if (pSel) {
+          pSel.onchange = async () => {
+            const pidVal = pSel.value;
+            if (!pidVal || !state.pid) return;
+            try {
+              const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/skills/${encodeURIComponent(sl.key)}/script`, {
+                preset: pidVal,
+                apply_preset_defaults: true,
+              });
+              state.proj.skills[sl.key] = res.skill;
+              markDirty(false);
+              renderSkillsTab();
+              toast(`🧩 已挂载 Skill-Forge 预设「${res.skill.name}」！`);
+            } catch (err) {
+              toast("挂载预设失败: " + err.message, "err");
+            }
+          };
+        }
+        card.appendChild(sfBox);
+      }
+      const behFields = BEHAVIOR_FIELDS[cfg.behavior] || [];
+      for (const f of behFields) {
         const row = document.createElement("div");
         row.className = "param-row";
         const lbl = document.createElement("span");
@@ -1246,19 +3472,13 @@
           const inp = document.createElement("input");
           inp.type = "checkbox";
           inp.checked = Boolean(cfg[f.k]);
-          inp.onchange = () => { cfg[f.k] = inp.checked; markDirty(true); drawTrajectoryPreview(); };
+          inp.onchange = () => {
+            cfg[f.k] = inp.checked;
+            markDirty(true);
+            state.activeSkillKey = sl.key;
+            state.skillSimTick = 0;
+          };
           row.appendChild(inp);
-        } else if (f.type === "select") {
-          const sel = document.createElement("select");
-          sel.className = "input-xs";
-          for (const op of f.opts) {
-            const o = document.createElement("option");
-            o.value = op; o.textContent = op;
-            sel.appendChild(o);
-          }
-          sel.value = cfg[f.k] || f.opts[0];
-          sel.onchange = () => { cfg[f.k] = sel.value; markDirty(true); };
-          row.appendChild(sel);
         } else {
           const inp = document.createElement("input");
           inp.type = "number";
@@ -1266,9 +3486,9 @@
           inp.min = f.min; inp.max = f.max; inp.step = f.step;
           inp.value = cfg[f.k] ?? 0;
           inp.oninput = () => {
-            cfg[f.k] = f.step < 1 ? parseFloat(inp.value) || 0 : parseInt(inp.value, 10) || 0;
+            cfg[f.k] = f.step < 1 ? (parseFloat(inp.value) || 0) : (parseInt(inp.value, 10) || 0);
             markDirty(true);
-            drawTrajectoryPreview();
+            state.activeSkillKey = sl.key;
           };
           row.appendChild(inp);
         }
@@ -1276,39 +3496,9 @@
       }
       grid.appendChild(card);
     }
-    drawTrajectoryPreview();
-  }
 
-  function drawTrajectoryPreview() {
-    const c = $("trajPreviewCanvas");
-    const ctx = c.getContext("2d");
-    ctx.fillStyle = "#0b1020";
-    ctx.fillRect(0, 0, c.width, c.height);
-    // Floor
-    ctx.strokeStyle = "#334155";
-    ctx.beginPath(); ctx.moveTo(0, 102); ctx.lineTo(c.width, 102); ctx.stroke();
-
-    const air = (state.proj?.skills?.air_barrage) || {};
-    const cnt = Math.max(1, Math.min(3, air.bolt_count || 3));
-    const sx = 30, sy = 22;
-    ctx.fillStyle = "#60a5fa";
-    ctx.beginPath(); ctx.arc(sx, sy, 5, 0, Math.PI * 2); ctx.fill();
-
-    const cols = ["#f43f5e", "#f59e0b", "#a855f7"];
-    for (let i = 1; i <= cnt; i++) {
-      const vx = air[`bolt${i}_vx`] || 4;
-      const vy = air[`bolt${i}_vy`] || 4;
-      const t = (102 - sy) / Math.max(0.5, vy);
-      const ex = sx + vx * t;
-      ctx.strokeStyle = cols[i - 1];
-      ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ex, 102); ctx.stroke();
-      ctx.fillStyle = "#fde047";
-      ctx.beginPath(); ctx.arc(ex, 102, 3, 0, Math.PI * 2); ctx.fill();
-    }
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "10px Consolas, monospace";
-    ctx.fillText(`空中斜雷轨迹预览 (${cnt}发)`, 8, 12);
+    ensureSkillAnimFrames(state.activeSkillKey);
+    drawSkillStage();
   }
 
   // ===========================================================================
@@ -1689,12 +3879,23 @@
     const voiceHtml = (vs && vs.bank_bytes > 0)
       ? `<span style="color:#34d399">✅ 已装载 (${vs.slots_filled}/${vs.total_slots} 轨 · ${vs.bank_bytes.toLocaleString()} / ${vs.max_bytes.toLocaleString()} B)</span>`
       : (p.has_voice_bank ? '<span style="color:#34d399">✅ 已装载 (32KB PCM Bank)</span>' : '<span style="color:#94a3b8">使用原版默认语音（可在「🎙️ 声音配音」录制或合成）</span>');
-    $("profileHealthSummary").innerHTML = `
-      • 工程目录 ID：<code>character_studio/projects/${state.pid}/</code><br/>
-      • 唯一精灵帧数：<strong>${state.framesInfo.length}</strong> 帧 · 总占用 <strong>${state.totalTiles} / 4096</strong> tiles (${(state.totalTiles * 32 / 1024).toFixed(1)} KB / 128 KB)<br/>
-      • 单帧最高瓦片：<strong>${maxT} / 56</strong> tiles · 超标帧：<strong>${overSafe}</strong> · 贴边帧：<strong>${clipped}</strong><br/>
-      • 专属 Z80 语音库：${voiceHtml}
-    `;
+    if (isVanillaMod()) {
+      const vi = state.vanillaInfo || {};
+      const smode = state.proj.vanilla_skill_mode || "hybrid";
+      $("profileHealthSummary").innerHTML = `
+        • 工程模式：<strong style="color:#38bdf8">⚔️ 原版角色技能 Mod (Slot ${state.proj.vanilla_slot} · ${vi.name_zh || ""})</strong><br/>
+        • 技能挂载：<strong>${smode.toUpperCase()}</strong> · 原版动作 <strong>${Object.keys(state.proj.animations || {}).length}</strong> 套 · 判定槽 <strong>${(state.proj.hitboxes || []).length}</strong> 个<br/>
+        • 合规状态：<strong style="color:#34d399">✅ 零原版素材落盘</strong>（原版帧图/头像/配音全部运行时直读玩家本地官方 ROM）<br/>
+        • 专属 Z80 语音库：${voiceHtml}
+      `;
+    } else {
+      $("profileHealthSummary").innerHTML = `
+        • 工程目录 ID：<code>character_studio/projects/${state.pid}/</code><br/>
+        • 唯一精灵帧数：<strong>${state.framesInfo.length}</strong> 帧 · 总占用 <strong>${state.totalTiles} / 4096</strong> tiles (${(state.totalTiles * 32 / 1024).toFixed(1)} KB / 128 KB)<br/>
+        • 单帧最高瓦片：<strong>${maxT} / 56</strong> tiles · 超标帧：<strong>${overSafe}</strong> · 贴边帧：<strong>${clipped}</strong><br/>
+        • 专属 Z80 语音库：${voiceHtml}
+      `;
+    }
   }
 
   // ===========================================================================
@@ -1724,18 +3925,27 @@
     const warnStr = (r.warnings && r.warnings.length)
       ? "\n⚠️ 警告:\n  - " + r.warnings.join("\n  - ")
       : "\n✅ 0 警告 · 0 裁剪 · 100% 硬件合规 · 硬盘 0 字节改版 ROM！";
+    const isVanRep = r.project_kind === "vanilla_mod";
+    const nmp = r.native_move_patches || {};
+    const nmSummary = isVanRep
+      ? `原版招式热改: SP=${nmp.sp_patches || 0}, 红血门槛=${nmp.hp_patches || 0}, 速度=${nmp.vel_patches || 0}, 投射物伤害=${nmp.fx_dmg_patches || 0}`
+      : "";
+    const modeDesc = isVanRep
+      ? `原版角色技能 Mod [Slot ${r.vanilla_slot} · ${r.vanilla_name_zh || ""} · 模式=${String(r.vanilla_skill_mode || "hybrid").toUpperCase()} · 活跃新招=${r.custom_skills_active ?? 0}]（0 字节原版图片/ROM）`
+      : `纯内存软补丁（原版 ROM 只读，不落盘任何改版 .md 文件）`;
     panel.textContent =
 `✅ Mod 合规校验通过 (${r.elapsed_ms} ms) — ${r.verified_at || r.built_at || ""}
-运行模式   : 纯内存软补丁（原版 ROM 只读，不落盘任何改版 .md 文件）
+运行模式   : ${modeDesc}${nmSummary ? `\n原版招式改 : ${nmSummary}` : ""}
 基准官方ROM: ${r.base_rom_label || "官方认证 ROM"} (CRC32: ${r.base_rom_crc32 || "-"})
 内存补丁包 : ${(r.patch_bytes || 0).toLocaleString()} B (${r.patch_chunks || 0} 个差分块, 运行时校验和 ${r.checksum})
-精灵瓦片库 : ${r.total_tiles} / ${r.max_bank_tiles} tiles (${r.bank_kb} KB / 128 KB), 单帧峰值 ${r.max_frame_tiles}t
+精灵瓦片库 : ${isVanRep ? "直读本机官方 ROM 原版精灵 (0 字节导出)" : `${r.total_tiles} / ${r.max_bank_tiles} tiles (${r.bank_kb} KB / 128 KB), 单帧峰值 ${r.max_frame_tiles}t`}
 Meta 表    : ${r.meta_bytes} B @ ${r.meta_addr || "0x002B8000"}
 动画脚本表 : ${r.anim_bytes} B @ ${r.anim_addr || "0x002BC000"}
-碰撞判定表 : ${r.hbox_bytes} B @ ${r.hbox_addr || "0x002BF000"} (已重定向 0x012840)
-68000 引擎 : ${r.engine_bytes} B @ ${r.engine_addr || "0x002C1000"} (参数化运行时挂载)
-FX 特效库  : ${r.fx_tiles} / 2048 tiles @ ${r.fx_bank_addr || "0x002C8000"}
-Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x002E0000"} (${(r.voice_bank_bytes || 0).toLocaleString()} / 32,768 B)` : "原版默认"}${warnStr}`;
+碰撞判定表 : ${r.hbox_bytes} B @ ${r.hbox_addr || "0x002BF000"}
+68000 引擎 : ${r.engine_bytes} B @ ${r.engine_addr || "0x00000000"}
+搓招引擎   : ${r.cmd_engine_bytes || 0} B @ ${r.cmd_engine_addr || "0x00000000"}
+FX 特效库  : ${r.fx_tiles} / 2048 tiles @ ${r.fx_bank_addr || "0x00240000"}
+Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x002E0000"} (${(r.voice_bank_bytes || 0).toLocaleString()} / 32,768 B)` : "原版角色原生语音"}${warnStr}`;
   }
 
   async function doVerifyMod() {
@@ -1746,6 +3956,10 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       state.lastBuild = rep;
       renderBuildReport();
       toast(`✅ Mod 校验通过！内存补丁 ${(rep.patch_bytes / 1024).toFixed(1)} KB (${rep.elapsed_ms}ms)`);
+      const qa = await refreshQualityAudit(false);
+      if (qa) {
+        $("buildReportPanel").textContent += "\n\n" + formatQualitySummaryText(qa);
+      }
       return rep;
     } catch (e) {
       toast("Mod 校验失败: " + e.message, "err");
@@ -1769,19 +3983,74 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     }
   }
 
+  async function refreshSkillLint() {
+    if (!state.pid) return;
+    try {
+      const rep = await apiGet(`/api/v1/projects/${encodeURIComponent(state.pid)}/skills/lint`);
+      state.skillLintIssues = rep.issues || [];
+      renderSkillLintBanner();
+    } catch {
+      state.skillLintIssues = [];
+      renderSkillLintBanner();
+    }
+  }
+
+  function renderSkillLintBanner() {
+    const lb = $("skillLintBanner");
+    if (!lb) return;
+    const issues = state.skillLintIssues || [];
+    if (!issues.length) {
+      lb.classList.add("hidden");
+      lb.innerHTML = "";
+      return;
+    }
+    const errs = issues.filter((i) => i.severity === "error").length;
+    lb.classList.remove("hidden");
+    lb.innerHTML =
+      `<strong>🛡️ Skill-Forge 68000 硬件静态体检：${errs ? `${errs} 项致命阻断 + ` : ""}${issues.length - errs} 项警告</strong><br/>` +
+      issues.map((i) => `• [${i.severity === "error" ? "阻断" : "提示"} · ${i.skill_key}] ${i.message}`).join("<br/>");
+  }
+
+  async function doRecordShowcase() {
+    if (!state.pid) return;
+    try {
+      if (state.dirty || state.pixDirty) await saveProject();
+      const oppMod = $("selPlaytestOppMod")?.value || "";
+      toast(oppMod ? `🎬 正在纯内存录制双 Mod (${state.pid} vs ${oppMod}) 60fps 高清 MP4...` : "🎬 正在纯内存驱动 MD 核心录制 60fps 立体声展示 MP4...", "ok");
+      const payload = { scale: 4, draw_hitboxes: false };
+      if (oppMod) payload.opponent_mod_id = oppMod;
+      const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/record-showcase`, payload);
+      const mb = ((res.size_bytes || 0) / (1024 * 1024)).toFixed(2);
+      toast(`✅ 录屏完成 (${res.duration_sec}s · ${mb}MB · 用时 ${res.elapsed_sec}s)，正在下载 MP4！`);
+      if (res.download_url) {
+        const a = document.createElement("a");
+        a.href = res.download_url;
+        a.download = `${state.pid}_showcase.mp4`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+    } catch (e) {
+      toast("录屏失败: " + e.message, "err");
+    }
+  }
+
   async function doPlaytest(mode) {
     try {
       if (state.dirty || state.pixDirty) {
         await saveProject();
       }
-      toast("正在基于已认证官方 ROM 准备纯内存 Mod 热加载...", "ok");
-      const res = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/playtest`, { mode });
+      const oppMod = $("selPlaytestOppMod")?.value || "";
+      toast(oppMod ? `正在准备双 Mod (${state.pid} vs ${oppMod}) 纯内存热加载...` : "正在基于已认证官方 ROM 准备纯内存 Mod 热加载...", "ok");
+      const payload = { mode };
+      if (oppMod) payload.opponent_mod_id = oppMod;
+      const res = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/playtest`, payload);
       const labels = {
         training: "BizHawk 内存练功房 (不改 ROM · 按 H 显示判定框)",
         hd_client: "L3 高清 HD-2D 内存试玩 (yyh_hd.dll)",
         vs_ai: "官方主启动器 (--char-mod 模式)",
       };
-      toast(`已启动 ${labels[mode] || mode} (PID ${res.pid})`);
+      toast(`已启动 ${labels[res.mode || mode] || mode} (PID ${res.pid})`);
     } catch (e) {
       toast("启动试玩失败: " + e.message, "err");
     }
@@ -1803,7 +4072,18 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
         if (btn.dataset.tab === "palettes") renderPal4PPreviews();
         if (btn.dataset.tab === "voices") loadVoicesReport();
         if (btn.dataset.tab === "profile") renderProfileTab();
-        if (btn.dataset.tab === "skills") drawTrajectoryPreview();
+        if (btn.dataset.tab === "skills") {
+          loadFxReport();
+          if (isVanillaMod()) {
+            renderVanillaSkillPanel();
+            ensureNativeMoveFrames(state.activeNativeMoveId);
+            preloadNativeFxImages();
+            drawNativeSkillStage();
+          } else {
+            ensureSkillAnimFrames(state.activeSkillKey);
+            drawSkillStage();
+          }
+        }
       };
     });
 
@@ -1821,7 +4101,24 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     $("btnSave").onclick = () => saveProject().catch((e) => toast(e.message, "err"));
     $("btnExportTop").onclick = () => doExportMod().catch((e) => toast(e.message, "err"));
     $("btnVerifyMod").onclick = () => doVerifyMod();
+    if ($("btnQualityAudit")) {
+      $("btnQualityAudit").onclick = async () => {
+        if (state.dirty || state.pixDirty) await saveProject();
+        const rep = await refreshQualityAudit(true);
+        if (rep) {
+          toast(`🏅 五维质量体检完成：${rep.score}/100 (${rep.grade} 级)`, rep.ok ? "ok" : "err");
+        }
+      };
+    }
+    if ($("qualityPill")) {
+      $("qualityPill").onclick = async () => {
+        const buildBtn = document.querySelector('.dock-btn[data-tab="build"]');
+        if (buildBtn) buildBtn.click();
+        await refreshQualityAudit(true);
+      };
+    }
     $("btnInstallMod").onclick = () => doInstallModToLauncher();
+    if ($("btnRecordShowcase")) $("btnRecordShowcase").onclick = () => doRecordShowcase();
     $("btnQuickPlay").onclick = () => doPlaytest("training");
     document.querySelectorAll("[data-play]").forEach((b) => {
       b.onclick = () => doPlaytest(b.dataset.play);
@@ -1850,7 +4147,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     if (btnCopyPrompt) {
       btnCopyPrompt.onclick = async () => {
         const base = window.location.origin;
-        const txt = `请先访问 ${base}/api/v1/agent-guide 和 ${base}/api/v1/openapi.json 阅读 YYH Character Studio 纯 Mod 合规规范（或直接 import character_studio.studio_client.StudioClient("${base}")）。帮我基于原创模板 azure_fang 创建一个新角色，导入/生成我的动作精灵帧并自动对齐脚底基线与 ≤56t 瓦片预算，调整普攻判定框、必杀技参数与 8 轨 /voices 配音，最后依次调用 /validate、/render-sheet、/verify-mod、/smoke-test 与 /install-mod 安装为 .yyhchar Mod（不改写原版 ROM）！`;
+        const txt = `请先访问 ${base}/api/v1/agent-guide 和 ${base}/api/v1/openapi.json 阅读 YYH Character Studio v1.5 纯 Mod 合规与质量门禁规范（或直接 import character_studio.studio_client.StudioClient("${base}")）。帮我基于原创模板 azure_fang 创建一个新角色，导入/生成我的动作精灵帧，务必调用 /frames/normalize-batch 统一各帧体型比例与中轴线 X=56、调用 /hitboxes/auto-fit 全自动像素贴合 181 槽判定框，再调整必杀技参数与 8 轨 /voices 配音，最后依次通过 /quality-audit（≥85分 A/S级）、/validate（0 errors）、/render-sheet 视觉检查、/verify-mod、/smoke-test 与 /install-mod 安装为 .yyhchar Mod（不改写原版 ROM）！`;
         try {
           await navigator.clipboard.writeText(txt);
           toast("已复制 AI Agent 接入提示词到剪贴板！");
@@ -1880,26 +4177,192 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       e.target.value = "";
     };
 
-    // New Project modal
-    $("btnNewProject").onclick = () => $("modalNewProj").classList.remove("hidden");
+    // New Project modal (Original Character OR Vanilla Fighter Skill Mod)
+    const populateVanillaFighterSelect = () => {
+      const sel = $("newVanillaSlot");
+      if (!sel) return;
+      const list = state.meta?.vanilla_fighters || [];
+      sel.innerHTML = "";
+      for (const f of list) {
+        const opt = document.createElement("option");
+        opt.value = String(f.slot);
+        opt.textContent = `Slot ${f.slot} · ${f.name_zh} (${f.name_en})${f.n_hitboxes ? ` — ${f.n_meta}帧 / ${f.n_hitboxes}判定槽` : ""}`;
+        sel.appendChild(opt);
+      }
+      if (!sel.value && list.length) sel.value = "3"; // default Yusuke
+    };
+    const autoFillVanillaDefaults = () => {
+      const list = state.meta?.vanilla_fighters || [];
+      const sl = parseInt($("newVanillaSlot")?.value || "3", 10);
+      const f = list.find((x) => x.slot === sl);
+      const mode = $("newVanillaMode")?.value || "hybrid";
+      const modeLbl = { hybrid: "技能扩展", vanilla: "平衡改版", replace: "招式重制" }[mode] || "技能扩展";
+      if (f) {
+        $("newProjId").value = `mod_${f.name_en.toLowerCase().replace(/[^a-z0-9]+/g, "_")}_${mode}`;
+        $("newProjName").value = `${f.name_zh}·${modeLbl}`;
+      }
+    };
+    const setNewProjMode = (mode) => {
+      state.newProjMode = mode === "vanilla" ? "vanilla" : "original";
+      const isVan = state.newProjMode === "vanilla";
+      if ($("btnModeOriginal")) $("btnModeOriginal").classList.toggle("active", !isVan);
+      if ($("btnModeVanilla")) $("btnModeVanilla").classList.toggle("active", isVan);
+      if ($("newProjVanillaFields")) $("newProjVanillaFields").classList.toggle("hidden", !isVan);
+      if ($("newProjOriginalFields")) $("newProjOriginalFields").classList.toggle("hidden", isVan);
+      if ($("newProjModalTitle")) {
+        $("newProjModalTitle").textContent = isVan ? "⚔️ 从本机 ROM 载入原版角色技能 Mod" : "＋ 新建原创角色工程";
+      }
+      if (isVan) {
+        populateVanillaFighterSelect();
+        autoFillVanillaDefaults();
+      } else {
+        $("newProjId").value = "";
+        $("newProjName").value = "";
+      }
+    };
+    const openNewModal = (mode = "original") => {
+      setNewProjMode(mode);
+      $("modalNewProj").classList.remove("hidden");
+    };
+    $("btnNewProject").onclick = () => openNewModal("original");
+    if ($("btnNewVanillaMod")) $("btnNewVanillaMod").onclick = () => openNewModal("vanilla");
+    if ($("btnModeOriginal")) $("btnModeOriginal").onclick = () => setNewProjMode("original");
+    if ($("btnModeVanilla")) $("btnModeVanilla").onclick = () => setNewProjMode("vanilla");
+    if ($("newVanillaSlot")) $("newVanillaSlot").onchange = autoFillVanillaDefaults;
+    if ($("newVanillaMode")) $("newVanillaMode").onchange = autoFillVanillaDefaults;
     $("btnCancelNewProj").onclick = () => $("modalNewProj").classList.add("hidden");
     $("btnConfirmNewProj").onclick = async () => {
       try {
-        const res = await apiPost("/api/projects/create", {
-          id: $("newProjId").value,
-          name: $("newProjName").value || "新角色",
-          kanji: $("newProjKanji").value || "新角",
-          title: $("newProjTitle").value || "社区原创斗士",
-          clone_from: $("newProjTemplate").value,
-        });
+        let res;
+        if (state.newProjMode === "vanilla") {
+          const sl = parseInt($("newVanillaSlot").value, 10);
+          res = await apiPost("/api/projects/from-vanilla", {
+            id: $("newProjId").value,
+            vanilla_slot: sl,
+            name: $("newProjName").value || "",
+            skill_mode: $("newVanillaMode").value || "hybrid",
+          });
+        } else {
+          res = await apiPost("/api/projects/create", {
+            id: $("newProjId").value,
+            name: $("newProjName").value || "新角色",
+            kanji: $("newProjKanji").value || "新角",
+            title: $("newProjTitle").value || "社区原创斗士",
+            clone_from: $("newProjTemplate").value,
+          });
+        }
         $("modalNewProj").classList.add("hidden");
         await refreshProjectList();
         await loadProject(res.project_id);
-        toast(`已创建新角色工程：${res.project_id}`);
+        toast(state.newProjMode === "vanilla"
+          ? `⚔️ 已从本机 ROM 实时还原原版角色工程：${res.project_id}（零原版素材落盘）`
+          : `已创建新角色工程：${res.project_id}`);
       } catch (e) {
         toast("创建失败: " + e.message, "err");
       }
     };
+
+    // Vanilla Skill Mode, View Switcher, Native Stage & Physics Controls (Tab 4)
+    if ($("btnViewNativeMoves")) {
+      $("btnViewNativeMoves").onclick = () => {
+        if (!isVanillaMod()) return;
+        state.vanillaSkillView = "native";
+        renderVanillaSkillPanel();
+      };
+    }
+    if ($("btnViewBonusSkills")) {
+      $("btnViewBonusSkills").onclick = () => {
+        if (!isVanillaMod()) return;
+        state.vanillaSkillView = "bonus";
+        renderVanillaSkillPanel();
+        ensureSkillAnimFrames(state.activeSkillKey);
+      };
+    }
+    if ($("btnNativeStageReplay")) {
+      $("btnNativeStageReplay").onclick = () => {
+        state.nativeSimTick = 0;
+        state.nativeSimPaused = false;
+        if ($("btnNativeStagePause")) $("btnNativeStagePause").textContent = "⏸ 暂停";
+      };
+    }
+    if ($("btnNativeStagePause")) {
+      $("btnNativeStagePause").onclick = () => {
+        state.nativeSimPaused = !state.nativeSimPaused;
+        $("btnNativeStagePause").textContent = state.nativeSimPaused ? "▶ 播放" : "⏸ 暂停";
+      };
+    }
+    if ($("btnResetAllNativeMoves")) {
+      $("btnResetAllNativeMoves").onclick = async () => {
+        if (!isVanillaMod() || !state.pid) return;
+        try {
+          const res = await fetch(`/api/v1/projects/${encodeURIComponent(state.pid)}/native-moves`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reset: true }),
+          }).then((r) => r.json());
+          if (!res.ok) throw new Error(res.error || "还原失败");
+          state.proj.native_move_overrides = { moves: {}, fx_hitboxes: {} };
+          if (res.native_moves_full && state.vanillaInfo) state.vanillaInfo.native_moves_full = res.native_moves_full;
+          renderNativeSkillSection();
+          toast("已将全部原版必杀参数恢复为官方默认！");
+        } catch (err) {
+          toast("还原失败: " + err.message, "err");
+        }
+      };
+    }
+    if ($("selVanillaSkillMode")) {
+      $("selVanillaSkillMode").onchange = (e) => {
+        if (!isVanillaMod()) return;
+        const m = e.target.value;
+        state.proj.vanilla_skill_mode = m;
+        if (m === "vanilla") {
+          for (const k of Object.keys(state.proj.skills || {})) state.proj.skills[k].enabled = false;
+          state.vanillaSkillView = "native";
+        } else if (m === "replace") {
+          for (const k of Object.keys(state.proj.skills || {})) state.proj.skills[k].enabled = true;
+          state.vanillaSkillView = "bonus";
+        } else {
+          state.vanillaSkillView = "native";
+        }
+        markDirty(true);
+        renderVanillaSkillPanel();
+        renderSkillsTab();
+        toast(`已切换原版技能挂载模式为：${m.toUpperCase()}`);
+      };
+    }
+    const bindPhysNum = (elId, key, isInt = false) => {
+      const el = $(elId);
+      if (!el) return;
+      el.oninput = () => {
+        if (!state.proj) return;
+        const phys = state.proj.physics || (state.proj.physics = {});
+        const val = isInt ? parseInt(el.value, 10) : parseFloat(el.value);
+        if (Number.isNaN(val)) return;
+        phys[key] = val;
+        if (key === "dizzy_threshold") {
+          state.proj.profile.dizzy_threshold = val;
+          if ($("profDizzy")) $("profDizzy").value = val;
+        }
+        markDirty(true);
+      };
+    };
+    bindPhysNum("inpPhysWalk", "walk_speed", false);
+    bindPhysNum("inpPhysJump", "jump_velocity", false);
+    bindPhysNum("inpPhysGrav", "gravity", false);
+    bindPhysNum("inpPhysAir", "air_speed", false);
+    bindPhysNum("inpPhysDash", "dash_impulse", false);
+    bindPhysNum("inpPhysDizzy", "dizzy_threshold", true);
+    bindPhysNum("inpPhysWeight", "weight", true);
+    if ($("btnResetVanillaPhysics")) {
+      $("btnResetVanillaPhysics").onclick = () => {
+        if (!isVanillaMod() || !state.vanillaInfo?.default_physics) return;
+        state.proj.physics = { ...state.vanillaInfo.default_physics };
+        state.proj.profile.dizzy_threshold = state.proj.physics.dizzy_threshold;
+        markDirty(true);
+        renderVanillaSkillPanel();
+        toast("已还原该角色原版移动与战斗物理参数");
+      };
+    }
 
     // Animation controls
     $("animSearch").oninput = renderAnimList;
@@ -1925,6 +4388,15 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     $("animSpeed").onchange = (e) => { state.animSpeed = parseFloat(e.target.value); };
     $("animZoom").onchange = (e) => { state.animZoom = parseInt(e.target.value, 10); drawAnimCanvas(); };
     $("animPalSel").onchange = (e) => { state.animPal = e.target.value; renderKeyframeStrip(); drawAnimCanvas(); };
+    const syncPhysRuler = (val) => {
+      state.physiqueRuler = val || "";
+      if ($("selAnimRuler")) $("selAnimRuler").value = state.physiqueRuler;
+      if ($("selPixRuler")) $("selPixRuler").value = state.physiqueRuler;
+      drawAnimCanvas();
+      drawPixelCanvas();
+    };
+    if ($("selAnimRuler")) $("selAnimRuler").onchange = (e) => syncPhysRuler(e.target.value);
+    if ($("selPixRuler")) $("selPixRuler").onchange = (e) => syncPhysRuler(e.target.value);
     ["chkBoxAtk", "chkBoxGrd", "chkBoxHrt", "chkBoxPsh", "chkAnimOnion", "chkAnimFlip"].forEach((id) => {
       $(id).onchange = drawAnimCanvas;
     });
@@ -1939,6 +4411,30 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       markDirty(true);
       renderFrameMeter(); renderKeyframeStrip(); syncKeyframeInspector(); drawAnimCanvas();
     };
+    if ($("btnAnimDoubleAll")) {
+      $("btnAnimDoubleAll").onclick = () => {
+        const list = currentAnimFrames();
+        if (!list.length) return;
+        for (const f of list) {
+          if (f.dur < 255) f.dur = Math.min(254, Math.max(1, Math.round(f.dur * 2)));
+        }
+        markDirty(true);
+        renderFrameMeter(); renderKeyframeStrip(); syncKeyframeInspector();
+        toast("已将本动画全部关键帧时长 ×2！");
+      };
+    }
+    if ($("btnAnimFaster")) {
+      $("btnAnimFaster").onclick = () => {
+        const list = currentAnimFrames();
+        if (!list.length) return;
+        for (const f of list) {
+          if (f.dur < 255) f.dur = Math.max(1, Math.round(f.dur * 0.75));
+        }
+        markDirty(true);
+        renderFrameMeter(); renderKeyframeStrip(); syncKeyframeInspector();
+        toast("已将本动画全部关键帧提速 25%！");
+      };
+    }
     $("btnKfDel").onclick = () => {
       const list = currentAnimFrames();
       if (list.length <= 1) return toast("至少保留 1 个关键帧", "err");
@@ -1975,7 +4471,15 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       };
     };
     bindKfNum("inpKfDur", "dur", 1, 255);
-    bindKfNum("inpKfHbSlot", "hb_slot", 0, 180);
+    $("inpKfHbSlot").oninput = async () => {
+      const kf = currentKf();
+      if (!kf) return;
+      const maxHb = Math.max(180, (state.proj?.hitboxes?.length || 181) - 1);
+      kf.hb_slot = Math.max(0, Math.min(maxHb, parseInt($("inpKfHbSlot").value, 10) || 0));
+      markDirty(true);
+      await ensureFramePixels(frameNameForHbSlot(kf.hb_slot));
+      renderFrameMeter(); renderKeyframeStrip(); syncKeyframeInspector(); drawAnimCanvas();
+    };
     bindKfNum("inpKfDx", "dx", -64, 64);
     bindKfNum("inpKfDy", "dy", -80, 40);
     ["inpKfB2", "inpKfB3", "inpKfB4"].forEach((id, i) => {
@@ -2001,7 +4505,8 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     $("inpHbMetaSlot").oninput = async () => {
       const hb = currentHb();
       if (!hb) return;
-      hb.meta_slot = Math.max(0, Math.min(155, parseInt($("inpHbMetaSlot").value, 10) || 0));
+      const maxMeta = Math.max(155, (state.vanillaInfo?.n_meta || 156) - 1);
+      hb.meta_slot = Math.max(0, Math.min(maxMeta, parseInt($("inpHbMetaSlot").value, 10) || 0));
       await ensureFramePixels(frameNameForHbSlot(currentKf().hb_slot));
       markDirty(true);
       renderKeyframeStrip(); drawAnimCanvas();
@@ -2056,6 +4561,52 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       markDirty(true);
       renderBoxList(); renderFrameMeter(); renderKeyframeStrip(); drawAnimCanvas();
     };
+
+    // Quick frame scale/align & Smart Hitbox Auto-Fit inside Tab 1 (Animation & Hitbox Studio)
+    const getCurAnimFrame = () => {
+      const kf = currentKf();
+      return kf ? frameNameForHbSlot(kf.hb_slot) : null;
+    };
+    const getRefIdleHeight = () => {
+      const fi = state.framesInfo.find((x) => x.name === "idle_2") || state.framesInfo.find((x) => x.name === "idle_1");
+      return (fi && fi.bbox) ? (fi.bbox[3] - fi.bbox[1] + 1) : 64;
+    };
+    if ($("btnAnimScaleDown")) {
+      $("btnAnimScaleDown").onclick = () => {
+        const fn = getCurAnimFrame();
+        if (fn) applyFrameTransform(fn, { scale: 0.90, align: "keep_anchor" }).catch((e) => toast(e.message, "err"));
+      };
+    }
+    if ($("btnAnimScaleUp")) {
+      $("btnAnimScaleUp").onclick = () => {
+        const fn = getCurAnimFrame();
+        if (fn) applyFrameTransform(fn, { scale: 1.11, align: "keep_anchor" }).catch((e) => toast(e.message, "err"));
+      };
+    }
+    if ($("btnAnimCenterGround")) {
+      $("btnAnimCenterGround").onclick = () => {
+        const fn = getCurAnimFrame();
+        if (fn) applyFrameTransform(fn, { scale: 1.0, align: "center_ground" }).catch((e) => toast(e.message, "err"));
+      };
+    }
+    if ($("btnAnimMatchIdle")) {
+      $("btnAnimMatchIdle").onclick = () => {
+        const fn = getCurAnimFrame();
+        if (fn) {
+          const refH = getRefIdleHeight();
+          applyFrameTransform(fn, { target_height: refH, align: "center_ground" }, `✅ ${fn} 已匹配待机身高 (~${refH}px) 并居中贴地`).catch((e) => toast(e.message, "err"));
+        }
+      };
+    }
+    if ($("btnAutoFitHbOne")) {
+      $("btnAutoFitHbOne").onclick = () => {
+        const kf = currentKf();
+        if (kf) runAutoFitHitboxes(kf.hb_slot).catch((e) => toast("自动贴合失败: " + e.message, "err"));
+      };
+    }
+    if ($("btnAutoFitHbAll")) {
+      $("btnAutoFitHbAll").onclick = () => runAutoFitHitboxes(null).catch((e) => toast("全量自动贴合失败: " + e.message, "err"));
+    }
 
     [["inpBoxCx", "cx"], ["inpBoxCy", "cy"], ["inpBoxHw", "hw"], ["inpBoxHh", "hh"]].forEach(([id, prop]) => {
       $(id).oninput = () => {
@@ -2115,6 +4666,51 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       updatePixelFrameInfo(); drawPixelCanvas();
     };
     $("btnSaveFrame").onclick = () => saveActiveFramePixels().catch((e) => toast(e.message, "err"));
+    if ($("btnPixCenterGround")) {
+      $("btnPixCenterGround").onclick = () => {
+        if (state.activeFrame) applyFrameTransform(state.activeFrame, { scale: 1.0, align: "center_ground" }).catch((e) => toast(e.message, "err"));
+      };
+    }
+    if ($("btnPixScaleDown")) {
+      $("btnPixScaleDown").onclick = () => {
+        if (state.activeFrame) applyFrameTransform(state.activeFrame, { scale: 0.90, align: "keep_anchor" }).catch((e) => toast(e.message, "err"));
+      };
+    }
+    if ($("btnPixScaleUp")) {
+      $("btnPixScaleUp").onclick = () => {
+        if (state.activeFrame) applyFrameTransform(state.activeFrame, { scale: 1.11, align: "keep_anchor" }).catch((e) => toast(e.message, "err"));
+      };
+    }
+    if ($("btnPixScaleApply")) {
+      $("btnPixScaleApply").onclick = () => {
+        const pct = Math.max(40, Math.min(250, parseFloat($("inpPixScalePct")?.value) || 100));
+        if (state.activeFrame) applyFrameTransform(state.activeFrame, { scale: pct / 100.0, align: "keep_anchor" }).catch((e) => toast(e.message, "err"));
+      };
+    }
+    if ($("btnScaleAllFrames")) {
+      $("btnScaleAllFrames").onclick = async () => {
+        if (isVanillaMod()) return;
+        const raw = window.prompt("输入目标站姿高度 (px)：\n参照原版：浦饭=63px · 桑原=71px · 仙水=80px\n将自动等比缩放全部帧并重算 181 个判定框！", "71");
+        if (!raw) return;
+        const th = parseInt(raw, 10);
+        if (!Number.isFinite(th) || th < 40 || th > 96) return toast("请输入 40~96 之间的目标像素高度", "err");
+        try {
+          if (state.dirty || state.pixDirty) await saveProject();
+          toast(`正在等比缩放全角色帧至 ${th}px 并重算 181 个判定框...`, "ok");
+          const rep = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/frames/scale-all`, {
+            target_stand_height: th,
+            also_autofit_hitboxes: true,
+          });
+          await loadProject(state.pid);
+          toast(`✅ 已将全角色等比缩放 ×${rep.requested_scale}（${rep.old_stand_height}→${rep.new_stand_height}px · ${rep.frames_scaled} 帧 + 181 框重算）！`);
+        } catch (err) {
+          toast("全角色缩放失败: " + err.message, "err");
+        }
+      };
+    }
+    if ($("btnPixNormalizeAll")) {
+      $("btnPixNormalizeAll").onclick = () => runBatchNormalizeFrames().catch((e) => toast("批量归一化失败: " + e.message, "err"));
+    }
 
     const pCanvas = $("pixelCanvas");
     pCanvas.addEventListener("mousedown", (ev) => {
@@ -2156,6 +4752,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
             target_height: parseInt($("impTargetH").value, 10) || 68,
             strip_greenscreen: $("impStripGreen").checked,
             auto_fit: $("impAutoFit").checked,
+            preset: $("impAiPreset")?.checked ? "ai_concept" : "standard",
           });
           state.pixelCache.set(fname, b64ToUint8(res.pixels_b64));
           const existing = state.framesInfo.find((x) => x.name === fname);
@@ -2194,6 +4791,106 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
         toast(e.message, "err");
       }
     };
+
+    // Skill Stage & FX Sprite Workshop bindings
+    if ($("btnStageReplay")) {
+      $("btnStageReplay").onclick = () => {
+        state.skillSimTick = 0;
+        state.skillSimPaused = false;
+        if ($("btnStagePause")) $("btnStagePause").textContent = "⏸ 暂停";
+      };
+    }
+    if ($("btnStagePause")) {
+      $("btnStagePause").onclick = () => {
+        state.skillSimPaused = !state.skillSimPaused;
+        $("btnStagePause").textContent = state.skillSimPaused ? "▶ 继续" : "⏸ 暂停";
+      };
+    }
+    document.querySelectorAll(".fx-tool-btn").forEach((b) => {
+      b.onclick = () => setFxTool(b.dataset.fxtool);
+    });
+    if ($("selFxSlotStyle")) {
+      $("selFxSlotStyle").onchange = async (e) => {
+        try {
+          const rep = await apiPatch(`/api/projects/${encodeURIComponent(state.pid)}/fx`, {
+            slot_styles: { [state.activeFxKey]: e.target.value },
+          });
+          state.fxReport = rep;
+          if (state.proj) state.proj.fx_config = rep.fx_config;
+          state.fxPixelCache.delete(state.activeFxKey);
+          await ensureFxPixels(state.activeFxKey);
+          renderFxWorkshop();
+          toast(`已切换特效「${state.activeFxKey}」风格`);
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+    if ($("selFxSlotSym")) {
+      $("selFxSlotSym").onchange = async (e) => {
+        try {
+          const rep = await apiPatch(`/api/projects/${encodeURIComponent(state.pid)}/fx`, {
+            slot_symmetry: { [state.activeFxKey]: e.target.value },
+          });
+          state.fxReport = rep;
+          if (state.proj) state.proj.fx_config = rep.fx_config;
+          renderFxWorkshop();
+          toast(`已设置特效「${state.activeFxKey}」硬件镜像模式：${e.target.value}`);
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+    if ($("btnFxSave")) {
+      $("btnFxSave").onclick = () => saveActiveFxPixels().catch((e) => toast(e.message, "err"));
+    }
+    if ($("btnFxReset")) {
+      $("btnFxReset").onclick = async () => {
+        try {
+          const rep = await apiDelete(`/api/projects/${encodeURIComponent(state.pid)}/fx/${encodeURIComponent(state.activeFxKey)}`);
+          state.fxReport = rep;
+          state.fxDirty = false;
+          state.fxPixelCache.delete(state.activeFxKey);
+          await ensureFxPixels(state.activeFxKey);
+          renderFxWorkshop();
+          toast(`已重置「${state.activeFxKey}」为风格自动生成`);
+        } catch (err) { toast(err.message, "err"); }
+      };
+    }
+    if ($("btnFxImportPng")) {
+      $("btnFxImportPng").onclick = () => $("fileFxPng").click();
+    }
+    if ($("fileFxPng")) {
+      $("fileFxPng").onchange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = async () => {
+          try {
+            const rep = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/fx/${encodeURIComponent(state.activeFxKey)}/import`, {
+              png_b64: reader.result,
+              strip_greenscreen: Boolean($("chkFxGreen")?.checked),
+            });
+            state.fxReport = rep;
+            state.fxDirty = false;
+            state.fxPixelCache.delete(state.activeFxKey);
+            await ensureFxPixels(state.activeFxKey);
+            renderFxWorkshop();
+            toast(`✨ 已导入 PNG 替换特效「${state.activeFxKey}」！`);
+          } catch (err) { toast("导入特效图失败: " + err.message, "err"); }
+        };
+        reader.readAsDataURL(file);
+        e.target.value = "";
+      };
+    }
+    const fxCanvas = $("fxEditorCanvas");
+    if (fxCanvas) {
+      fxCanvas.addEventListener("contextmenu", (e) => e.preventDefault());
+      fxCanvas.addEventListener("mousedown", (e) => {
+        state.fxDrawing = true;
+        paintFxCanvasAt(e, e.button === 2);
+      });
+      fxCanvas.addEventListener("mousemove", (e) => {
+        if (state.fxDrawing) paintFxCanvasAt(e, (e.buttons & 2) !== 0);
+      });
+      window.addEventListener("mouseup", () => { state.fxDrawing = false; });
+    }
 
     // Voices & SFX tab
     $("btnVoiceSynthAll").onclick = async () => {

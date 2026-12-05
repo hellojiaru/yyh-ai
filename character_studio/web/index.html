@@ -12,15 +12,16 @@
     <div class="brand">
       <div class="brand-logo">霊</div>
       <div>
-        <div class="brand-title">YYH Character Studio <span class="badge-ver">v1.3</span></div>
-        <div class="brand-sub">魔强统一战 · 纯 Mod 角色与配音工坊</div>
+        <div class="brand-title">YYH Character Studio <span class="badge-ver">v2.0</span></div>
+        <div class="brand-sub">魔强统一战 · 原创角色 &amp; 原版技能 Mod 统一工坊</div>
       </div>
     </div>
 
     <div class="project-bar">
-      <label class="muted-label">当前角色</label>
+      <label class="muted-label">当前工程</label>
       <select id="projectSelect" class="select-ctrl"></select>
-      <button id="btnNewProject" class="btn btn-ghost" title="新建或克隆角色工程">＋ 新建</button>
+      <button id="btnNewProject" class="btn btn-ghost" title="新建原创角色工程">＋ 新建原创</button>
+      <button id="btnNewVanillaMod" class="btn btn-secondary" title="从本机认证官方 ROM 实时还原 11 名原版角色修改技能、判定、帧数与物理（零原版素材导出）">⚔️ 改原版技能</button>
       <button id="btnImportPkg" class="btn btn-ghost" title="导入社区分享的 .yyhchar 模组包">📥 导入 .yyhchar</button>
       <input id="fileImportPkg" type="file" accept=".yyhchar,.zip" hidden />
     </div>
@@ -33,10 +34,16 @@
       <div class="meter-track"><div id="bankMeterFill" class="meter-fill" style="width:0%"></div></div>
     </div>
 
+    <button id="qualityPill" class="quality-pill" title="点击查看五维质量体检报告（瓦片预算 / 居中对齐 / 帧间比例 / 判定框贴合 / 技能配音）">🏅 体检 --</button>
+
     <div class="top-actions">
       <button id="btnSave" class="btn btn-secondary">💾 保存 <span id="dirtyDot" class="dirty-dot hidden">●</span></button>
       <button id="btnExportTop" class="btn btn-primary" title="导出纯原创无版权 .yyhchar 角色 Mod 包（绝不修改原版 ROM）">📦 导出 Mod</button>
-      <button id="btnQuickPlay" class="btn btn-accent" title="基于已认证官方 ROM 纯内存热加载试玩">▶ 内存试玩</button>
+      <select id="selPlaytestOppMod" class="select-xs" style="max-width:136px" title="可选：选择 P2 对手 Mod，实现双 Mod 同屏试玩与 60fps 演示录屏">
+        <option value="">P2: 原版电脑</option>
+      </select>
+      <button id="btnRecordShowcase" class="btn btn-secondary" title="纯内存驱动原生 MD 核心录制 60fps 立体声 4x 高清展示 MP4（零 ROM 落盘）">🎬 录屏</button>
+      <button id="btnQuickPlay" class="btn btn-accent" title="基于已认证官方 ROM 纯内存热加载试玩（支持上方选择的双 Mod 对战）">▶ 内存试玩</button>
     </div>
   </header>
 
@@ -58,7 +65,7 @@
       </button>
       <button class="dock-btn" data-tab="skills">
         <span class="dock-icon">⚡</span>
-        <span class="dock-lbl">必杀技积木</span>
+        <span class="dock-lbl">技能与特效</span>
       </button>
       <button class="dock-btn" data-tab="voices">
         <span class="dock-icon">🎙️</span>
@@ -128,6 +135,12 @@
                   <option value="p3">3P 配色</option>
                   <option value="p4">4P 配色</option>
                 </select>
+                <select id="selAnimRuler" class="select-xs" title="叠加原版角色体型参照线（对比身高/肩宽，防止角色缩水或偏矮）">
+                  <option value="">体型标尺: 无</option>
+                  <option value="yusuke">标尺: 浦饭 63px</option>
+                  <option value="kuwabara">标尺: 桑原 71px</option>
+                  <option value="sensui">标尺: 仙水 80px</option>
+                </select>
               </div>
               <div class="tb-group">
                 <label class="chk-pill red"><input type="checkbox" id="chkBoxAtk" checked /> 攻击框</label>
@@ -153,6 +166,8 @@
                 <span>关键帧时间轴 (8B/帧)</span>
                 <div class="tb-group">
                   <button id="btnKfAdd" class="btn btn-xs btn-ghost">＋ 复制当前帧</button>
+                  <button id="btnAnimDoubleAll" class="btn btn-xs btn-ghost" title="将本动画全部关键帧的持续帧数 ×2（如双倍百裂拳/慢放招式）">×2 帧长</button>
+                  <button id="btnAnimFaster" class="btn btn-xs btn-ghost" title="将本动画全部关键帧提速约 25%（不低于 1 帧）">⚡提速</button>
                   <button id="btnKfLeft" class="btn btn-xs btn-ghost">← 左移</button>
                   <button id="btnKfRight" class="btn btn-xs btn-ghost">右移 →</button>
                   <button id="btnKfDel" class="btn btn-xs btn-danger">🗑 删除帧</button>
@@ -177,6 +192,29 @@
               <div class="field-row compact">
                 <label>关联 Meta 精灵槽</label>
                 <input id="inpHbMetaSlot" type="number" min="0" max="155" class="input-xs" />
+              </div>
+
+              <div class="quick-tool-card">
+                <div class="qt-head">
+                  <span>📐 当前帧缩放与对齐</span>
+                  <span id="lblAnimFrameDim" class="mono muted-xs">-</span>
+                </div>
+                <div class="qt-btn-row">
+                  <button id="btnAnimScaleDown" class="btn btn-xxs btn-ghost" title="将当前精灵帧等比缩小 10%">-10%</button>
+                  <button id="btnAnimScaleUp" class="btn btn-xxs btn-ghost" title="将当前精灵帧等比放大 10%">+10%</button>
+                  <button id="btnAnimCenterGround" class="btn btn-xxs btn-ghost" title="躯干居中至 X=56 并贴齐脚底 Y=78">⊕ 居中贴地</button>
+                  <button id="btnAnimMatchIdle" class="btn btn-xxs btn-secondary" title="自动匹配待机帧站立比例并居中">匹配待机</button>
+                </div>
+              </div>
+
+              <div class="quick-tool-card autofit">
+                <div class="qt-head">
+                  <span>✨ 像素驱动判定框自动贴合</span>
+                </div>
+                <div class="qt-btn-row">
+                  <button id="btnAutoFitHbOne" class="btn btn-xxs btn-primary" title="根据本帧实际像素自动贴合推挤/受击/攻击/防御框">✨ 贴合本帧</button>
+                  <button id="btnAutoFitHbAll" class="btn btn-xxs btn-accent" title="一键对全部 181 个判定框槽位执行像素级自动贴合">✨ 贴合全 181 槽</button>
+                </div>
               </div>
 
               <div class="section-divider">攻击判定属性 (Flag 0x40)</div>
@@ -241,6 +279,10 @@
            TAB 2: SPRITES & MD VDP PIXEL STUDIO
            ================================================================ -->
       <section id="tab-sprites" class="tab-panel">
+        <div id="vanillaSpritesBanner" class="vanilla-readonly-banner hidden">
+          <strong>🔒 零原版素材保护（原版角色技能 Mod 只读预览模式）</strong>
+          <span>以下精灵帧均从你本机已认证官方 ROM 实时解码到内存预览，本地目录与导出的 <code>.yyhchar</code> 均保持 <strong>0 字节原版图片</strong>。请前往「🎬 动画与判定」「🌈 4P 调色板」「⚡ 技能与特效」进行招式、帧数、判定框与物理改造；如需重绘角色外观请新建「原创角色」。</span>
+        </div>
         <div class="split-3col">
           <!-- Left: Sprite Frame Library -->
           <aside class="pane pane-list">
@@ -271,7 +313,8 @@
                 <button id="btnNudgeU" class="btn btn-xs btn-ghost" title="上移 1px">▲</button>
                 <button id="btnNudgeD" class="btn btn-xs btn-ghost" title="下移 1px">▼</button>
                 <button id="btnNudgeR" class="btn btn-xs btn-ghost" title="右移 1px">▶</button>
-                <button id="btnAutoGround" class="btn btn-xs btn-ghost" title="自动脚底贴齐地面线 y=78">⬇ 脚底对齐</button>
+                <button id="btnAutoGround" class="btn btn-xs btn-ghost" title="自动脚底贴齐地面线 y=78">⬇ 脚底</button>
+                <button id="btnPixCenterGround" class="btn btn-xs btn-ghost" title="躯干自动居中 X=56 并贴齐脚底 Y=78">⊕ 居中贴地</button>
                 <button id="btnFlipH" class="btn btn-xs btn-ghost" title="水平翻转">⇄ 翻转</button>
                 <button id="btnSaveFrame" class="btn btn-xs btn-primary">💾 保存本帧</button>
               </div>
@@ -279,12 +322,25 @@
 
             <div class="canvas-toolbar sub">
               <div class="tb-group">
-                <label class="chk-pill"><input type="checkbox" id="chkVdpGrid" checked /> 8×8 VRAM 瓦片网格</label>
-                <label class="chk-pill"><input type="checkbox" id="chkGroundLine" checked /> 脚底/中心轴</label>
-                <label class="chk-pill"><input type="checkbox" id="chkPixOnion" /> 洋葱皮参考:</label>
-                <select id="selOnionFrame" class="select-xs"></select>
+                <span class="muted-label" style="font-size:11px">缩放</span>
+                <button id="btnPixScaleDown" class="btn btn-xs btn-ghost" title="像素画等比缩小 10%">-10%</button>
+                <button id="btnPixScaleUp" class="btn btn-xs btn-ghost" title="像素画等比放大 10%">+10%</button>
+                <input id="inpPixScalePct" type="number" min="40" max="250" step="5" value="110" class="input-xs" style="width:52px" title="精确缩放百分比 (%)" />
+                <button id="btnPixScaleApply" class="btn btn-xs btn-secondary" title="按输入百分比无损像素缩放本帧">应用%</button>
+                <button id="btnScaleAllFrames" class="btn btn-xs btn-secondary" title="按目标站姿高度（如 63/71/80px）等比缩放全角色所有帧，并自动重算全部 181 个判定框">📏 全角等比缩放</button>
+                <button id="btnPixNormalizeAll" class="btn btn-xs btn-accent" title="一键批量归一化全角色帧的体型比例、居中轴 X=56 与脚底线 Y=78">📐 全帧归一化</button>
               </div>
               <div class="tb-group">
+                <label class="chk-pill"><input type="checkbox" id="chkVdpGrid" checked /> 8×8 网格</label>
+                <label class="chk-pill"><input type="checkbox" id="chkGroundLine" checked /> 基线</label>
+                <select id="selPixRuler" class="select-xs" title="叠加原版角色体型参照线">
+                  <option value="">标尺: 无</option>
+                  <option value="yusuke">浦饭 63px</option>
+                  <option value="kuwabara">桑原 71px</option>
+                  <option value="sensui">仙水 80px</option>
+                </select>
+                <label class="chk-pill"><input type="checkbox" id="chkPixOnion" /> 洋葱皮</label>
+                <select id="selOnionFrame" class="select-xs" style="max-width:96px"></select>
                 <select id="pixPalSel" class="select-xs">
                   <option value="p1">1P</option><option value="p2">2P</option><option value="p3">3P</option><option value="p4">4P</option>
                 </select>
@@ -349,17 +405,163 @@
       </section>
 
       <!-- ================================================================
-           TAB 4: DATA-DRIVEN SPECIAL MOVES STUDIO (ZERO 68000 ASSEMBLY)
+           TAB 4: COMPLETE MODULAR SKILL & FX DESIGN STUDIO (LAYER 1 + 2)
            ================================================================ -->
       <section id="tab-skills" class="tab-panel">
         <div class="skills-header">
           <div>
-            <h2>⚡ 参数化必杀技工坊（零 68000 汇编）</h2>
-            <p class="muted-text">所有滑块与开关在运行时按需打包为内存 68000 参数差分，改完点击右上角「▶ 内存试玩」即可在官方原版 ROM 之上动态热挂载验手感。</p>
+            <h2 id="skillsTabTitle">⚡ 技能与特效设计工坊（9 大模块化技能原型 · 8 槽自定义特效 · 24 种搓招）</h2>
+            <p id="skillsTabSubtitle" class="muted-text">点击下方任意技能卡即可在演武舞台 60fps 实时预览「人物出招动作 + 真实 16 色特效 + 弹道/判定」；可自由切换技能原型、自定义搓招/灵力/伤害/受击/绑定动作，并在右侧手绘或导入 PNG 替换技能特效贴图。</p>
           </div>
-          <canvas id="trajPreviewCanvas" width="260" height="120" title="空中弹幕角度实时轨迹预览"></canvas>
         </div>
-        <div id="skillsGrid" class="skills-grid"></div>
+
+        <!-- Vanilla Fighter Skill Mode + Physics + View Switcher (shown only for vanilla_mod projects!) -->
+        <div id="vanillaSkillPanel" class="vanilla-skill-panel hidden">
+          <div class="vsp-top">
+            <div>
+              <strong id="vspTitle">⚔️ 原版角色技能改造控制中心</strong>
+              <span id="vspSubtitle" class="muted-text" style="margin-left:8px"></span>
+            </div>
+            <div class="tb-group">
+              <label class="muted-label">技能挂载模式：</label>
+              <select id="selVanillaSkillMode" class="select-ctrl" style="min-width:290px"></select>
+            </div>
+          </div>
+
+          <!-- Primary View Switcher: Authentic Native ROM Moves vs Optional Extra Modular Bonus Slots -->
+          <div id="vspViewSwitch" class="vsp-view-switch">
+            <button id="btnViewNativeMoves" type="button" class="vsp-view-btn active">📜 本角色原版固有必杀技（直读本机官方 ROM）</button>
+            <button id="btnViewBonusSkills" type="button" class="vsp-view-btn">➕ 额外叠加自创必杀 &amp; 原创特效（可选扩展槽）</button>
+          </div>
+
+          <div id="vspNativeMovesRow" class="vsp-native-row hidden"></div>
+
+          <div class="vsp-physics-bar">
+            <div class="vsp-phys-head">
+              <strong>🏃 战斗与移动物理参数（原生 30B <code>tbl90</code> · 实时重定位）</strong>
+              <button id="btnResetVanillaPhysics" class="btn btn-xxs btn-ghost">↺ 还原该角色原版物理</button>
+            </div>
+            <div class="vsp-phys-grid">
+              <label class="mini-field"><span>步行速度</span><input id="inpPhysWalk" type="number" step="0.0625" min="0.4" max="5.0" class="input-xs" /></label>
+              <label class="mini-field"><span>跳跃初速</span><input id="inpPhysJump" type="number" step="0.125" min="2.5" max="10.0" class="input-xs" /></label>
+              <label class="mini-field"><span>重力系数</span><input id="inpPhysGrav" type="number" step="0.01" min="0.08" max="0.75" class="input-xs" /></label>
+              <label class="mini-field"><span>空中横移</span><input id="inpPhysAir" type="number" step="0.0625" min="0.5" max="5.0" class="input-xs" /></label>
+              <label class="mini-field"><span>冲刺爆发</span><input id="inpPhysDash" type="number" step="0.0625" min="0.2" max="4.0" class="input-xs" /></label>
+              <label class="mini-field"><span>眩晕耐力</span><input id="inpPhysDizzy" type="number" step="1" min="16" max="120" class="input-xs" /></label>
+              <label class="mini-field"><span>角色体重</span><input id="inpPhysWeight" type="number" step="1" min="1" max="20" class="input-xs" /></label>
+            </div>
+          </div>
+        </div>
+
+        <!-- ================================================================
+             NATIVE ROM SPECIAL MOVES WORKBENCH (DEFAULT FOR VANILLA MODS!)
+             100% REAL 1994 FIGHTER MOVES + REAL 1994 ROM FX DECODED IN RAM
+             ================================================================ -->
+        <div id="nativeSkillSection" class="hidden">
+          <div class="skills-workbench">
+            <!-- Left: 60fps Authentic Native Move Stage -->
+            <div class="skill-stage-card">
+              <div class="stage-head">
+                <strong id="nativeStageTitle">🎬 60fps 原版必杀实时演武舞台（直读本机官方 ROM）</strong>
+                <div class="tb-group">
+                  <label class="chk-inline"><input type="checkbox" id="chkNativeStageHitbox" checked /> 判定框</label>
+                  <button id="btnNativeStageReplay" class="btn btn-xs btn-secondary">↻ 重播</button>
+                  <button id="btnNativeStagePause" class="btn btn-xs btn-ghost">⏸ 暂停</button>
+                </div>
+              </div>
+              <div id="nativeStagePills" class="stage-pills"></div>
+              <div class="stage-canvas-wrap">
+                <canvas id="nativeStageCanvas" width="540" height="206"></canvas>
+              </div>
+              <div id="nativeStageMeta" class="stage-meta">选择上方或下方任意原版必杀技，实时预览角色本体动作、原版判定框与 68000 机制解析；复杂多对象特效与弹道请使用右上角「▶ 内存试玩」实机查看。</div>
+            </div>
+
+            <!-- Right: Authentic 1994 ROM FX Gallery & Projectile Damage Editor (Zero Disk Assets!) -->
+            <div class="fx-workshop-card">
+              <div class="stage-head">
+                <strong>✨ 本角色原版 ROM 特效与投射物伤害（内存直读）</strong>
+                <button id="btnResetAllNativeMoves" class="btn btn-xxs btn-ghost" title="将全部原版必杀的 SP 消耗、红血门槛、速度与投射物伤害恢复官方默认">↺ 全部还原原版</button>
+              </div>
+              <div id="nativeFxGallery" class="native-fx-gallery"></div>
+              <div id="nativeFxInspector" class="native-fx-inspector"></div>
+            </div>
+          </div>
+
+          <div id="nativeMovesGrid" class="native-moves-grid"></div>
+        </div>
+
+        <!-- ================================================================
+             MODULAR SKILL & CUSTOM FX SECTION (Original Fighters + Optional Bonus Slots)
+             ================================================================ -->
+        <div id="modularSkillSection">
+          <div id="bonusSectionBanner" class="bonus-section-banner hidden">
+            <strong>🧩 拓展必杀 &amp; Skill-Forge 68000 脚本魔改区（新增招式 / 接管原版招式）</strong>
+            <span>以下 7 槽既可以绑定<strong>新搓招</strong>叠加额外必杀（如幻海「灵光镜反冲」<code>→↓↘+A/B</code>），也可以绑定与原版招式<strong>相同的搓招</strong>（如仙水<code>↓↘→+A/B/C</code>）并用 <strong>Skill-Forge 脚本</strong>彻底改写该原版招式的机制（如踢出 3 颗独立红球波），其余未拦截的原版招式 100% 完整保留！</span>
+          </div>
+          <div class="skills-workbench">
+            <!-- Left: 60fps Live Skill Preview Stage (ALL 7 skills & ALL 9 archetypes!) -->
+            <div class="skill-stage-card">
+              <div class="stage-head">
+                <strong>🎬 60fps 实时演武预览舞台</strong>
+                <div class="tb-group">
+                  <label class="chk-inline"><input type="checkbox" id="chkStageHitbox" checked /> 判定框</label>
+                  <button id="btnStageReplay" class="btn btn-xs btn-secondary">↻ 重播</button>
+                  <button id="btnStagePause" class="btn btn-xs btn-ghost">⏸ 暂停</button>
+                </div>
+              </div>
+              <div id="skillStagePills" class="stage-pills"></div>
+              <div class="stage-canvas-wrap">
+                <canvas id="skillStageCanvas" width="540" height="206"></canvas>
+              </div>
+              <div id="skillStageMeta" class="stage-meta">点击下方任意技能卡片实时演武预览...</div>
+            </div>
+
+            <!-- Right: Interactive 8-Slot Skill FX Sprite & Style Workshop -->
+            <div class="fx-workshop-card">
+              <div class="stage-head">
+                <strong>✨ 技能特效工坊（8 槽可编辑 MD 像素特效）</strong>
+                <span class="muted-label">全局风格一键换装：</span>
+              </div>
+              <div id="fxStyleBar" class="fx-style-bar"></div>
+              <div id="fxSlotGrid" class="fx-slot-grid"></div>
+              <div class="fx-editor-row">
+                <div class="fx-canvas-col">
+                  <canvas id="fxEditorCanvas" width="160" height="160" title="左键绘制像素，右键擦除"></canvas>
+                  <div id="fxEditorInfo" class="fx-editor-info">气功弹 32×32</div>
+                </div>
+                <div class="fx-ctrl-col">
+                  <div class="fx-ctrl-head">
+                    <strong id="fxActiveName">气功弹 / 波动炮</strong>
+                    <span id="fxActiveBadge" class="mono-badge">风格生成</span>
+                  </div>
+                  <div class="tb-group">
+                    <button class="fx-tool-btn active" data-fxtool="pencil">✏️ 画笔</button>
+                    <button class="fx-tool-btn" data-fxtool="eraser">🧽 橡皮</button>
+                    <button class="fx-tool-btn" data-fxtool="picker">💧 吸管</button>
+                    <select id="selFxSlotStyle" class="select-xs" title="单槽特效风格"></select>
+                    <select id="selFxSlotSym" class="select-xs" title="MD 硬件精灵镜像打包（节省大量 VDP 瓦片预算）">
+                      <option value="none">无镜像</option>
+                      <option value="h_mirror">左右镜像 (-50%)</option>
+                      <option value="hv_quad">四象限镜像 (-75%)</option>
+                    </select>
+                  </div>
+                  <div id="fxPaletteStrip" class="fx-pal-strip"></div>
+                  <div class="tb-group">
+                    <button id="btnFxImportPng" class="btn btn-xs btn-secondary">📂 导入 PNG</button>
+                    <label class="chk-inline"><input type="checkbox" id="chkFxGreen" /> 去绿幕</label>
+                    <button id="btnFxReset" class="btn btn-xs btn-ghost" title="恢复风格自动生成">↺ 重置</button>
+                    <button id="btnFxSave" class="btn btn-xs btn-primary">💾 保存特效</button>
+                  </div>
+                </div>
+              </div>
+              <input id="fileFxPng" type="file" accept="image/png,image/*" hidden />
+            </div>
+          </div>
+
+          <div id="skillsConflictBanner" class="skills-conflict-banner hidden"></div>
+          <div id="skillLintBanner" class="skills-conflict-banner hidden" style="margin-top:6px"></div>
+          <div id="skillsGrid" class="skills-grid"></div>
+        </div>
       </section>
 
       <!-- ================================================================
@@ -457,6 +659,7 @@
             <p class="muted-text">在不改动本地原版 ROM 的前提下，验证精灵瓦片预算、重定位碰撞表 (<code>0x002BF000</code>)、参数化 68000 引擎与 <strong>32KB Z80 语音银行 (<code>0x002E0000</code>)</strong> 的纯内存差分完整性。</p>
             <div class="btn-row-lg">
               <button id="btnVerifyMod" class="btn btn-primary">🔍 运行 Mod 合规校验</button>
+              <button id="btnQualityAudit" class="btn btn-accent">🏅 五维质量体检</button>
               <button id="btnSmokeTest" class="btn btn-secondary">🧪 运行纯内存实机冒烟校验 (95帧)</button>
             </div>
             <div id="buildReportPanel" class="report-panel">点击上方「🔍 运行 Mod 合规校验」检查硬件预算与内存补丁完整性（绝不改写任何 ROM 文件）。</div>
@@ -504,21 +707,46 @@
     </main>
   </div>
 
-  <!-- MODAL: NEW PROJECT -->
+  <!-- MODAL: NEW PROJECT (Original Character OR Vanilla Fighter Skill Mod) -->
   <div id="modalNewProj" class="modal-backdrop hidden">
-    <div class="modal-card">
-      <h3>＋ 新建原创角色工程</h3>
-      <div class="form-stack">
-        <label class="field-label"><span>工程 ID (英文/数字，如 flame_blade / iron_monk)</span><input id="newProjId" class="input-ctrl" placeholder="flame_blade" /></label>
-        <label class="field-label"><span>角色名称</span><input id="newProjName" class="input-ctrl" placeholder="炎刃 (Flame Blade)" /></label>
-        <label class="field-label"><span>HUD 汉字名 (1~4 字)</span><input id="newProjKanji" class="input-ctrl" maxlength="4" placeholder="炎刃" /></label>
-        <label class="field-label"><span>称号</span><input id="newProjTitle" class="input-ctrl" placeholder="烈焰武斗家" /></label>
-        <label class="field-label"><span>初始化模板</span>
-          <select id="newProjTemplate" class="input-ctrl">
-            <option value="azure_fang">基于原创 Demo「苍锋」克隆（推荐：含完整 77 帧与 181 碰撞框框架）</option>
-            <option value="">全新极简空白角色模板（从 1 张占位精灵起步）</option>
+    <div class="modal-card modal-wide">
+      <h3 id="newProjModalTitle">＋ 新建 Mod 工程</h3>
+      <div class="mode-switch-bar">
+        <button id="btnModeOriginal" type="button" class="mode-tab active">🎨 原创角色模式 (Original)</button>
+        <button id="btnModeVanilla" type="button" class="mode-tab">⚔️ 原版角色技能魔改 (Vanilla Skill Mod)</button>
+      </div>
+
+      <div id="newProjVanillaFields" class="form-stack hidden">
+        <div class="vanilla-modal-note">
+          🔒 <strong>零版权资产架构</strong>：工坊直接从你本机已认证官方 ROM 实时还原所选原版角色的动作、帧图、判定框与物理参数；<strong>本地目录与导出的 <code>.yyhchar</code> 绝不包含任何原版图像、语音或 ROM 字节</strong>，仅存纯 JSON 技能/平衡配方与你的原创特效！
+        </div>
+        <label class="field-label">
+          <span>选择要改造的原版角色（全 11 人支持）</span>
+          <select id="newVanillaSlot" class="input-ctrl"></select>
+        </label>
+        <label class="field-label">
+          <span>技能改造模式</span>
+          <select id="newVanillaMode" class="input-ctrl">
+            <option value="hybrid">⚔️ 原版技能 + 叠加新必杀 (Hybrid · 推荐：保留原版全部必杀，额外叠加新技能)</option>
+            <option value="vanilla">⚖️ 仅改数值 / 帧数 / 判定 / 物理 (Vanilla：100% 保留原版招式机制)</option>
+            <option value="replace">🔥 全量替换为 7 槽自定义必杀 (Replace：用 9 大技能原型彻底重铸 7 招)</option>
           </select>
         </label>
+      </div>
+
+      <div class="form-stack" style="margin-top:10px">
+        <label class="field-label"><span>工程 ID (英文/数字，如 flame_blade / hiei_awakened)</span><input id="newProjId" class="input-ctrl" placeholder="flame_blade" /></label>
+        <label class="field-label"><span>显示名称</span><input id="newProjName" class="input-ctrl" placeholder="炎刃 (Flame Blade)" /></label>
+        <div id="newProjOriginalFields" class="form-stack">
+          <label class="field-label"><span>HUD 汉字名 (1~4 字)</span><input id="newProjKanji" class="input-ctrl" maxlength="4" placeholder="炎刃" /></label>
+          <label class="field-label"><span>称号</span><input id="newProjTitle" class="input-ctrl" placeholder="烈焰武斗家" /></label>
+          <label class="field-label"><span>初始化模板</span>
+            <select id="newProjTemplate" class="input-ctrl">
+              <option value="azure_fang">基于原创 Demo「苍锋」克隆（推荐：含完整 77 帧与 181 碰撞框框架）</option>
+              <option value="">全新极简空白角色模板（从 1 张占位精灵起步）</option>
+            </select>
+          </label>
+        </div>
       </div>
       <div class="modal-actions">
         <button id="btnCancelNewProj" class="btn btn-ghost">取消</button>
@@ -543,6 +771,7 @@
           </label>
           <label class="field-label"><span>目标角色高度 (px)</span><input id="impTargetH" type="number" value="68" min="24" max="90" class="input-ctrl" /></label>
         </div>
+        <label class="chk-inline"><input type="checkbox" id="impAiPreset" /> ✨ AI 原画一键转 MD 精灵（自动抠底 + 去绿边 + 15色 CRAM + ≤56t）</label>
         <label class="chk-inline"><input type="checkbox" id="impStripGreen" /> 自动扣除纯绿幕背景 (#00FF00)</label>
         <label class="chk-inline"><input type="checkbox" id="impAutoFit" checked /> 自动缩放至 MD 比例并保证 ≤56 Tiles 安全上限</label>
       </div>

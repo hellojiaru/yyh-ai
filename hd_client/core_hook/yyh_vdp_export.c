@@ -1,4 +1,7 @@
-/* Minimal read-only VDP & M68K RAM live export hook for Genesis Plus GX HD rendering.
+/* Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+ * Licensed under the Genesis Plus GX Non-Commercial Open-Source License (see THIRD_PARTY_LICENSES.md).
+ *
+ * Minimal read-only VDP & M68K RAM live export hook for Genesis Plus GX HD rendering.
  * Snapshots VDP buffers atomically at active scanline 192 (after the top HUD window and well
  * before Treasure's bottom-letterbox H-INT disables display & begins mutating SAT/VRAM for the
  * next frame), keeping HD sprites, parallax H/V-scroll, and CRAM 100% phase-locked and flicker-free! */

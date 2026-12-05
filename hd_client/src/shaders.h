@@ -1,3 +1,7 @@
+/* Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+ * Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+ * See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+ * third-party platform/lobby integration, and rebranded redistribution are prohibited. */
 /* Embedded GLSL 330 Core shaders for Yu Yu Hakusho MD L3 Hybrid HD-2D Real-Time Client. */
 #ifndef YYH_SHADERS_H
 #define YYH_SHADERS_H
@@ -305,7 +309,7 @@ static const char *FS_STAGE =
 "        }\n"
 "    }\n"
 "\n"
-"    /* Ground-locked feathered soft shadows (zero 60Hz flicker!) */\n"
+"    /* Ground-locked 2-layer arcade contact shadows (tight dark core under shoes + soft penumbra!) */\n"
 "    if (uShadowEnable != 0) {\n"
 "        vec2 p = vUV * vec2(1280.0, 768.0);\n"
 "        for (int i = 0; i < 4; ++i) {\n"
@@ -313,10 +317,11 @@ static const char *FS_STAGE =
 "            vec4 s = uShadows[i];\n"
 "            vec2 d = (p - s.xy) / max(s.zw, vec2(1.0));\n"
 "            float d2 = dot(d, d);\n"
-"            if (d2 < 2.2) {\n"
-"                float fall = exp(-2.15 * d2) * clamp(1.30 - 0.62 * d2, 0.0, 1.0);\n"
-"                float al = clamp(fall * uShadowStr[i], 0.0, 0.82);\n"
-"                col *= (1.0 - al * vec3(0.92, 0.96, 0.82));\n"
+"            if (d2 < 2.6) {\n"
+"                float core = smoothstep(1.05, 0.16, d2) * 0.62;\n"
+"                float soft = exp(-1.45 * d2) * clamp(1.25 - 0.50 * d2, 0.0, 1.0) * 0.52;\n"
+"                float al = clamp((core + soft) * uShadowStr[i], 0.0, 0.80);\n"
+"                col *= (1.0 - al * vec3(0.96, 0.96, 0.92));\n"
 "            }\n"
 "        }\n"
 "    }\n"
@@ -472,10 +477,11 @@ static const char *FS_STAGE_PROC =
 "            vec4 s = uShadows[i];\n"
 "            vec2 d = (sp - s.xy) / max(s.zw, vec2(1.0));\n"
 "            float d2 = dot(d, d);\n"
-"            if (d2 < 2.2) {\n"
-"                float fall = exp(-2.15 * d2) * clamp(1.30 - 0.62 * d2, 0.0, 1.0);\n"
-"                float al = clamp(fall * uShadowStr[i], 0.0, 0.82);\n"
-"                col *= (1.0 - al * vec3(0.92, 0.96, 0.82));\n"
+"            if (d2 < 2.6) {\n"
+"                float core = smoothstep(1.05, 0.16, d2) * 0.62;\n"
+"                float soft = exp(-1.45 * d2) * clamp(1.25 - 0.50 * d2, 0.0, 1.0) * 0.52;\n"
+"                float al = clamp((core + soft) * uShadowStr[i], 0.0, 0.80);\n"
+"                col *= (1.0 - al * vec3(0.96, 0.96, 0.92));\n"
 "            }\n"
 "        }\n"
 "    }\n"

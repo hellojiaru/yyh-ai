@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Comprehensive End-to-End Automated Verification for YYH Character Studio v1.3 (Compliant Mod-Only).
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
+"""Comprehensive End-to-End Automated Verification for YYH Character Studio v1.4 (Compliant Mod-Only).
 
 Verifies:
   1. Treasure Hitbox Table (181 entries) bit-exact round-trip + Z80 4-bit DPCM codec round-trip
@@ -49,7 +53,7 @@ from character_studio.voice_bank import (
 
 
 def main() -> None:
-    # 1. Hitbox table round-trip + Z80 4-bit DPCM codec check
+    # 1. Hitbox table round-trip + Z80 4-bit DPCM codec + MD VDP zero-DMA & borrowed-slot anim safety guard
     rom = resolve_base_rom().read_bytes()
     hb1 = parse_fighter_hitbox_table(rom)
     ser = serialize_fighter_hitbox_table(hb1)
@@ -62,6 +66,17 @@ def main() -> None:
         or a["attack_hdr"] != b["attack_hdr"]
     )
     assert diffs == 0
+    # Guard against Mega Drive VDP DMA_LEN=0 (128KB VRAM wraparound nuke) & empty borrowed-slot anims (#135 etc.)
+    import numpy as _np, struct as _st
+    from character_studio.md_vdp import pack_frame_to_treasure_vdp
+    from character_studio.treasure_tables import build_anim_table_bytes
+    _tb, _db, _nt = pack_frame_to_treasure_vdp(_np.zeros((112, 112), dtype=_np.uint8), 0)
+    assert _nt >= 1 and _st.unpack_from(">H", _db, 2)[0] >= 1, "Empty frame emitted unsafe 0-tile VDP DMA!"
+    _ab = build_anim_table_bytes(rom, {})
+    _na = _st.unpack_from(">H", _ab, 0)[0] // 2
+    for _aid in range(_na):
+        _ao = _st.unpack_from(">H", _ab, _aid * 2)[0]
+        assert _ab[_ao] >= 1 and _ab[_ao + 1] >= 1, f"Empty anim #{_aid} (dur={_ab[_ao]}, hb={_ab[_ao+1]})!"
     wav0 = synthesize_original_slot_wav(0)
     mono0, sr0 = decode_audio_bytes_to_mono_f32(wav0)
     dpcm0, _ = encode_dpcm_4bit(mono0[:2000])
@@ -109,8 +124,12 @@ def main() -> None:
         assert rstat["ok"] and rstat["crc32"] in ("71CEAC6F", "FE3FB8EE", "3AFFA6CC")
         assert oas["openapi"] == "3.1.0" and "/api/v1/projects/{pid}/verify-mod" in oas["paths"]
         assert "/api/v1/projects/{pid}/install-mod" in oas["paths"]
+        assert "/api/v1/projects/{pid}/quality-audit" in oas["paths"]
+        assert "/api/v1/projects/{pid}/frames/{name}/transform" in oas["paths"]
+        assert "/api/v1/projects/{pid}/frames/normalize-batch" in oas["paths"]
+        assert "/api/v1/projects/{pid}/hitboxes/auto-fit" in oas["paths"]
         assert guide["compliance_policy"]["zero_modified_roms_on_disk"] is True
-        print(f"[3/6] Agent API v1.3 Discovery + Official ROM Status OK (CRC32={rstat['crc32']}, {len(oas['paths'])} paths)")
+        print(f"[3/6] Agent API v1.5 Discovery + Official ROM Status OK (CRC32={rstat['crc32']}, {len(oas['paths'])} paths)")
 
         # Validate + Verify Mod (ZERO `.md` ROM written!) + BizHawk In-RAM Smoke on BOTH JP & BR Official ROMs!
         val = api.validate("azure_fang")
@@ -222,10 +241,49 @@ def main() -> None:
             sh_res = api.import_sprite_sheet(tmp_pid, sheet_p, cols=2, rows=1, names=["agent_pose_a", "agent_pose_b"], strip_greenscreen=True)
             assert sh_res["imported_count"] == 2 and sh_res["frames"][0]["diag"]["tiles"] > 0
 
+            # v1.5 Frame Transform + Batch Normalize + 181-slot Hitbox Auto-Fit + Quality Audit
+            tf_res = api.transform_frame(tmp_pid, "agent_pose_a", scale=1.10, align="center_ground")
+            assert tf_res["ok"] and tf_res["diag"]["tiles"] > 0
+            nm_res = api.normalize_frames(tmp_pid)
+            assert nm_res["ok"] and nm_res["frames_total"] >= 2
+            af_res = api.autofit_hitboxes(tmp_pid)
+            assert af_res["ok"] and af_res["fitted_entries"] > 100
+            hb_list = api.list_hitboxes(tmp_pid)
+            assert len(hb_list) == 181
+            qa_res = api.quality_audit(tmp_pid)
+            assert qa_res["ok"] and qa_res["score"] >= 85, f"E2E quality audit too low: {qa_res}"
+
             hb44 = api.get_hitbox(tmp_pid, 44)
             hb44["attack_hdr"]["damage"] = 30
             api.update_hitbox(tmp_pid, 44, **hb44)
-            api.update_skills(tmp_pid, {"rush_combo": {"dash_speed": 4.25, "wave_damage": 9}})
+            sk_res = api.update_skills(tmp_pid, {
+                "rush_combo": {"cmd_motion": "226", "cmd_button": "B", "dash_speed": 4.25, "damage": 9},
+                "ground_projectile": {"cmd_motion": "632", "cmd_button": "A", "shot_count": 3},
+                "air_barrage": {"cmd_motion": "214", "cmd_button": "B"},
+                "sky_strike": {"behavior": "nova_burst", "sp_cost": 24, "damage": 20, "hit_effect": "launch", "box_scale": "huge"},
+            })
+            assert sk_res["skills"]["ground_projectile"]["cmd_motion"] == "632"
+            assert sk_res["skills"]["ground_projectile"]["cmd_button"] == "A"
+            assert sk_res["skills"]["air_barrage"]["cmd_motion"] == "214"
+            assert sk_res["skills"]["sky_strike"]["behavior"] == "nova_burst"
+            assert sk_res["skills"]["sky_strike"]["hit_effect"] == "launch"
+            assert sk_res["command_conflicts"] == []
+
+            # FX Workshop CRUD: 6 styles + 8 slots + custom green-screen PNG import!
+            meta = api.meta()
+            assert len(meta["fx_styles"]) == 6 and len(meta["skill_behaviors"]) >= 10 and len(meta["fx_specs"]) == 8
+            fx_list = api.list_fx(tmp_pid)
+            assert fx_list["ok"] and len(fx_list["slots"]) == 8
+            fx_st = api.update_fx_style(tmp_pid, global_style="flame")
+            assert fx_st["fx_config"]["global_style"] == "flame"
+            fx_png = Path(td) / "custom_orb.png"
+            im_fx = Image.new("RGBA", (32, 32), (0, 255, 0, 255))
+            dr_fx = ImageDraw.Draw(im_fx)
+            dr_fx.ellipse([4, 4, 27, 27], fill=(238, 102, 0, 255), outline=(238, 238, 238, 255))
+            dr_fx.ellipse([10, 10, 21, 21], fill=(238, 238, 238, 255))
+            im_fx.save(fx_png)
+            fx_imp = api.import_fx_png(tmp_pid, "proj_orb", fx_png, strip_greenscreen=True)
+            assert any(s["key"] == "proj_orb" and s["is_custom"] for s in fx_imp["slots"])
 
             # Voices CRUD + WAV streaming preview
             vlist = api.list_voices(tmp_pid)
@@ -247,6 +305,7 @@ def main() -> None:
             with zipfile.ZipFile(pkg_p, "r") as zf:
                 names_in_zip = set(zf.namelist())
                 assert "voice_bank.bin" in names_in_zip and "voices/02_proj.wav" in names_in_zip
+                assert "fx_frames/proj_orb.png" in names_in_zip, f"Missing custom FX in .yyhchar: {sorted(names_in_zip)}"
                 assert not any(n.endswith(".md") for n in names_in_zip)
             # Verify runtime delta generation directly from standalone `.yyhchar` ZIP!
             pbytes, zrep = build_runtime_mod_patch_from_yyhchar(pkg_p)
@@ -255,9 +314,15 @@ def main() -> None:
             api.import_yyhchar(pkg_p, override_id=tmp_pid2)
             vlist2 = api.list_voices(tmp_pid2)
             assert vlist2["has_bank"] and vlist2["slots"][2]["pitch_semitones"] == -2.0
+            sk2 = api.get_skills(tmp_pid2)
+            assert sk2["ground_projectile"]["cmd_motion"] == "632" and sk2["ground_projectile"]["cmd_button"] == "A"
+            assert sk2["sky_strike"]["behavior"] == "nova_burst" and sk2["sky_strike"]["hit_effect"] == "launch"
+            fx2 = api.list_fx(tmp_pid2)
+            assert fx2["fx_config"]["global_style"] == "flame"
+            assert any(s["key"] == "proj_orb" and s["is_custom"] for s in fx2["slots"])
 
             rep2 = api.verify_mod(tmp_pid)
-            assert rep2["ok"] and rep2["zero_rom_modified_on_disk"] is True
+            assert rep2["ok"] and rep2["zero_rom_modified_on_disk"] is True and rep2.get("cmd_engine_bytes", 0) > 200
         api.delete_project(tmp_pid)
         api.delete_project(tmp_pid2)
         remove_char_mod(tmp_pid, permanent=True)
@@ -302,12 +367,57 @@ def main() -> None:
 
             pg.set_viewport_size({"width": 1440, "height": 900})
             pg.wait_for_timeout(200)
+            # v1.5 Quality Pill + Quick Scale/Align + Auto-Fit UI controls check
+            assert "体检" in pg.locator("#qualityPill").inner_text() and "/100" in pg.locator("#qualityPill").inner_text()
+            assert pg.locator("#btnAnimScaleUp").is_visible() and pg.locator("#btnAutoFitHbAll").is_visible()
+            pg.screenshot(path=str(out_dir / "studio_v15_anim_hitbox_tools.png"))
             for tab in ("anim", "sprites", "palettes", "skills", "voices", "profile", "build"):
                 pg.click(f'.dock-btn[data-tab="{tab}"]')
                 pg.wait_for_timeout(250)
-                if tab == "build":
+                if tab == "sprites":
+                    assert pg.locator("#btnPixScaleUp").is_visible() and pg.locator("#btnPixNormalizeAll").is_visible()
+                    pg.screenshot(path=str(out_dir / "studio_v15_sprite_scale_tools.png"))
+                elif tab == "build":
                     assert "已认证官方 ROM" in pg.locator("#romStatusBadge").inner_text()
+                    assert pg.locator("#btnQualityAudit").is_visible()
+                    pg.locator("#btnQualityAudit").click()
+                    pg.wait_for_timeout(300)
+                    assert "五维质量体检" in pg.locator("#buildReportPanel").inner_text()
                     pg.screenshot(path=str(out_dir / "studio_v13_mod_export.png"))
+                elif tab == "skills":
+                    pg.wait_for_timeout(300)
+                    # Layer 1: 60fps Full-Skill Live Stage + 8-Slot FX Workshop
+                    st_box = pg.locator("#skillStageCanvas").bounding_box()
+                    fx_box = pg.locator("#fxEditorCanvas").bounding_box()
+                    assert st_box and st_box["width"] >= 300 and st_box["height"] >= 150, f"Bad skillStageCanvas box: {st_box}"
+                    assert fx_box and fx_box["width"] >= 100 and fx_box["height"] >= 60, f"Bad fxEditorCanvas box: {fx_box}"
+                    assert pg.locator("#skillStagePills .stage-pill").count() == 7
+                    assert pg.locator("#fxStyleBar .fx-style-btn").count() == 6
+                    assert pg.locator("#fxSlotGrid .fx-slot-tile").count() == 8
+                    # Layer 2: 7 Modular Skill Cards (archetype + custom command + hit/box/anim/fx)
+                    assert pg.locator("#skillsGrid .skill-behavior-sel").count() == 7
+                    assert pg.locator("#skillsGrid .skill-cmd-motion").count() == 7
+                    assert pg.locator("#skillsGrid .skill-cmd-btn").count() == 7
+                    assert pg.locator("#skillsConflictBanner.hidden").count() == 1
+                    # Capture clean v1.4 Skills & FX Workshop screenshot!
+                    pg.locator("#skillStagePills .stage-pill").nth(1).click()
+                    pg.wait_for_timeout(350)
+                    pg.screenshot(path=str(out_dir / "studio_v14_skills_fx_workshop.png"))
+                    # Interactive test: switch stage pills, trigger & clear conflict, switch archetype & restore
+                    pg.locator("#skillStagePills .stage-pill").nth(3).click()
+                    pg.wait_for_timeout(150)
+                    pg.locator("#fxSlotGrid .fx-slot-tile").nth(4).click()
+                    pg.wait_for_timeout(150)
+                    pg.locator("#skillsGrid .skill-card").nth(1).locator(".skill-cmd-btn").select_option("A")
+                    pg.wait_for_timeout(120)
+                    assert pg.locator("#skillsConflictBanner.hidden").count() == 0
+                    pg.locator("#skillsGrid .skill-card").nth(1).locator(".skill-cmd-btn").select_option("B")
+                    pg.wait_for_timeout(120)
+                    assert pg.locator("#skillsConflictBanner.hidden").count() == 1
+                    pg.locator("#skillsGrid .skill-card").nth(3).locator(".skill-behavior-sel").select_option("nova_burst")
+                    pg.wait_for_timeout(150)
+                    pg.locator("#skillsGrid .skill-card").nth(3).locator(".skill-behavior-sel").select_option("sky_pillar")
+                    pg.wait_for_timeout(150)
                 elif tab == "voices":
                     assert pg.locator("#voicesGrid .voice-card").count() == 8
             b.close()

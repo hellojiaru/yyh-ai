@@ -1,0 +1,2464 @@
+# Copyright (c) 2026 hellojiaru (暴走的回车 | Runaway Enter Key)
+# Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
+# See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
+# third-party platform/lobby integration, and rebranded redistribution are prohibited.
+"""Programmable 68000 Skill-Forge Primitive Compiler & Preset Library (v1.8).
+
+Architecture (Zero-Copyright, Pure-Logic 68000 Compiler):
+  - Separates visual data editing (Web IDE) from hardcore 1994 combat mechanics (API + Agent Skill).
+  - Any of the 7 modular skill slots (in Original Characters OR Vanilla Hybrid/Replace Mods) can set
+    `behavior = "custom_script"` with a pure-JSON declarative `script` payload stored in `character.json`
+    and exported cleanly inside `.yyhchar` (ZERO ROM bytes, ZERO copyrighted sprites!).
+  - Compiles directly into native Motorola 68000 machine code inside the fighter's isolated 12KB
+    `arena["engine"]`, sharing verified Treasure 1994 RAM conventions from
+    `docs/ROM_SKILLS_AND_MECHANICS_ATLAS.md`.
+
+Fighter Scratch Bytes Used Safely During State 0x21 / 0x22 (`a5`):
+  - `$4C(a5)` : Custom skill slot tag (`0x80 | slot_idx` in Hybrid mode, `slot_idx` in Original/Replace)
+  - `$4D(a5)` : 8-bit Skill-Forge scratch flags (`once_flag` / `set_flag` / `on_flag`, auto-cleared on enter)
+  - `$4E(a5)` : Round-robin sub-object slot cursor (`0..2 -> +$100 / +$200 / +$300`, auto-cleared on enter)
+  - `$4F(a5)` : Elapsed frame counter inside the current cast (`0..255`, auto-cleared on enter)
+"""
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+from .fx_builder import (
+    FX_ANIM_CLONE_CAST,
+    FX_ANIM_IMPACT_BURST,
+    FX_ANIM_OVERCHARGE_LV9,
+    FX_ANIM_OVERCHARGE_LV10,
+    FX_ANIM_OVERCHARGE_LV11,
+    FX_ANIM_SKILL_BASE,
+    FX_SPEC_BY_KEY,
+)
+
+SKILL_FORGE_VERSION = 1
+
+# Verified 1994 Official ROM Global FX Tables (read by ROM at runtime; ZERO bytes copied into .yyhchar!)
+ROM_NATIVE_FX_META = 0x000D8F1A
+ROM_NATIVE_FX_BANK = 0x00240000
+ROM_NATIVE_FX_ANIM = 0x000D92CA
+ROM_NATIVE_FX_HBOX = 0x000D9A3A
+
+# Verified Treasure 1994 Particle / Flash Subroutines
+FN_FX_HIT_SPARK   = 0x0001FDBE  # d5.w=x, d6.w=y (allocates from global pool!)
+FN_FX_MEGA_BLAST  = 0x0001FE36  # d5.w=x, d6.w=y (massive Lv7/Lv8 Spirit Gun explosion!)
+FN_FIGHTER_KO_SFX = 0x0001FA70  # a4=defeated fighter (KO scream + $F558=0xA0 slow-mo!)
+FN_FX_DASH_DUST   = 0x00020202  # a5=fighter
+FN_FX_GROUND_DUST = 0x00020250  # a5=fighter
+FN_FX_BLACK_FLAME = 0x0002029E  # a5=fighter
+FN_FIGHTER_EXIT   = 0x00015AFC
+FN_TO_NEUTRAL     = 0x00018440
+FN_FX_ANIM_TICK   = 0x00019C96
+FN_DRAW_SPRITE    = 0x0001EB40
+FN_CHECK_COLLIDE  = 0x000156F0
+FN_OBJ_RENDER_RET = 0x00001580
+FN_OBJ_DESTROY    = 0x00003556
+
+# Curated ROM Native FX Animation IDs (0x000D92CA) for `spawn_projectile(fx_source="rom_native")`
+ROM_NATIVE_FX_CATALOG: list[dict[str, Any]] = [
+    {"id": 0,  "name": "灵丸 Lv1",         "cram_line": 2, "dmg": 6},
+    {"id": 1,  "name": "灵丸 Lv2",         "cram_line": 2, "dmg": 8},
+    {"id": 2,  "name": "灵丸 Lv3",         "cram_line": 2, "dmg": 12},
+    {"id": 3,  "name": "灵丸 Lv4",         "cram_line": 2, "dmg": 16},
+    {"id": 4,  "name": "灵丸 Lv5",         "cram_line": 2, "dmg": 24},
+    {"id": 5,  "name": "灵丸 Lv6",         "cram_line": 2, "dmg": 32},
+    {"id": 6,  "name": "灵丸 Lv7",         "cram_line": 2, "dmg": 48},
+    {"id": 7,  "name": "灵丸 Lv8 (满蓄力)", "cram_line": 2, "dmg": 64},
+    {"id": 8,  "name": "幻海灵光弹弹珠",    "cram_line": 2, "dmg": 6},
+    {"id": 10, "name": "藏马蔷薇投掷",      "cram_line": 1, "dmg": 4},
+    {"id": 11, "name": "藏马蔷薇花瓣",      "cram_line": 1, "dmg": 8},
+    {"id": 12, "name": "桑原次元地裂斩",    "cram_line": 2, "dmg": 8},
+    {"id": 13, "name": "桑原灵力手里剑",    "cram_line": 1, "dmg": 8},
+    {"id": 16, "name": "黑龙波龙头(直行)",  "cram_line": 2, "dmg": 88},
+    {"id": 20, "name": "仙水裂蹴红球波(轻)", "cram_line": 1, "dmg": 12},
+    {"id": 21, "name": "仙水裂蹴红球波(中)", "cram_line": 1, "dmg": 12},
+    {"id": 22, "name": "仙水裂蹴红球波(重)", "cram_line": 1, "dmg": 12},
+    {"id": 25, "name": "仙水圣光气弹",      "cram_line": 1, "dmg": 64},
+    {"id": 33, "name": "酎妖气炼成弹 Lv1",  "cram_line": 1, "dmg": 8},
+    {"id": 34, "name": "酎妖气炼成弹 Lv2",  "cram_line": 1, "dmg": 12},
+    {"id": 35, "name": "酎妖气炼成弹 Lv3",  "cram_line": 1, "dmg": 16},
+]
+
+# Self-describing catalog exposed via REST `/api/v1/skill-forge/catalog` & `/api/v1/meta`
+SKILL_FORGE_CONDITIONS: list[dict[str, Any]] = [
+    {"type": "always",          "params": [],                                 "desc": "状态内每一帧都执行"},
+    {"type": "on_enter",        "params": [],                                 "desc": "出招首帧 (kf==0 && tick==0)"},
+    {"type": "at_kf",           "params": ["kf", "tick?"],                    "desc": "指定动画关键帧与帧内计数触发"},
+    {"type": "kf_range",        "params": ["min_kf", "max_kf", "every_n?"],   "desc": "在关键帧区间 [min_kf..max_kf] 内持续触发"},
+    {"type": "on_hit_confirm",  "params": [],                                 "desc": "近身/突进攻击命中对手 ($89 bit 0)"},
+    {"type": "on_guard_or_hit", "params": [],                                 "desc": "攻击命中或被对手防御 ($89 bit 0/3)"},
+    {"type": "on_got_hit",      "params": [],                                 "desc": "架势期间受到敌方攻击 ($89 bit 2，当身核心)"},
+    {"type": "on_button_press", "params": ["buttons"],                        "desc": "出招中按下按键 (A/B/C/A_OR_B/ANY，$72 边沿)"},
+    {"type": "on_dir_held",     "params": ["dir"],                            "desc": "出招中按住方向 (U/D/L/R/F/B，$71 按住，F/B 自动随朝向翻转)"},
+    {"type": "on_flag",         "params": ["flag", "value?"],                 "desc": "检测 $4D(a5) 内部状态标志位 (0..7) 是否为 1/0"},
+]
+
+SKILL_FORGE_PRIMITIVES: list[dict[str, Any]] = [
+    {
+        "op": "reflect_projectiles",
+        "title": "🪞 飞行道具反冲 (灵光镜核心)",
+        "desc": "扫描全屏 12 个子对象槽位，将进入反冲窗口的敌方移动飞行道具原地改写归属 ($6E/$70)、翻转朝向 ($61)、取反并加速速度 ($10/$14)、重置命中掩码 ($94=0xFFFFFFFF) 反弹回去！",
+        "params": ["front_range", "back_range", "range_y", "speed_boost", "negate_vy", "sp_gain", "flash", "set_flag"],
+    },
+    {
+        "op": "spawn_projectile",
+        "title": "⚡ 自定义 / 原版飞行道具发射",
+        "desc": "发射自定义 16 色特效弹或 1994 原版 ROM 特效弹（支持多发轮转槽位、重力抛物线、Y 轴追踪、穿透属性与真实 CRAM Line 1/2/3）",
+        "params": ["dx", "dy", "vx", "vy", "slot", "fx_source", "rom_fx_anim", "cram_line", "gravity", "homing_y", "pierce", "die_on_anim_end"],
+    },
+    {
+        "op": "spawn_fx_burst",
+        "title": "✨ 瞬态特效 / 原版粒子爆发",
+        "desc": "在指定偏移播放一次特效贴图或调用 Treasure 原版粒子（hit_spark / dash_dust / ground_dust / black_flame）",
+        "params": ["kind", "dx", "dy", "slot"],
+    },
+    {
+        "op": "time_stop_enemies",
+        "title": "⏱️ 全屏敌方时停冻结 (树超杀机制)",
+        "desc": "向场上全部敌方角色写入 $69 冻帧计时器 (1..255 帧)",
+        "params": ["frames"],
+    },
+    {
+        "op": "counter_strike",
+        "title": "⚔️ 当身受击免疫与反制 (仙水机制)",
+        "desc": "清除受击标志 $89、返还血量并可选冻结攻击者，常与 on_got_hit + teleport/jump_kf 组合",
+        "params": ["refund_hp", "freeze_enemy", "clear_hit_flags"],
+    },
+    {
+        "op": "set_velocity",
+        "title": "💨 瞬时速度与位移控制",
+        "desc": "按当前朝向设置或叠加水平/垂直速度并立即推进坐标（安全钳制场地边界与地面）",
+        "params": ["vx", "vy", "mode", "apply_now"],
+    },
+    {
+        "op": "steer_velocity",
+        "title": "🎮 十字键实时操控移动 (黑龙/浮空剑机制)",
+        "desc": "每帧读取 $71 方向键实时控制水平与垂直位移",
+        "params": ["speed_x", "speed_y", "allow_x", "allow_y"],
+    },
+    {
+        "op": "teleport",
+        "title": "🌀 瞬移定位 / 绕背 (树/户愚吕兄机制)",
+        "desc": "瞬间传送到敌方身后/身前或自身前方/后方指定像素，自动场地钳制与转身",
+        "params": ["mode", "dist", "auto_face"],
+    },
+    {
+        "op": "spawn_clone_decoy",
+        "title": "👥 幻影分身诱饵 / 延迟射箭",
+        "desc": "生成 1:1 角色幻影分身，延迟结束后消失或转化为高速飞行道具",
+        "params": ["dx", "dy", "vx", "vy", "delay", "slot", "action", "fire_vx", "fire_vy"],
+    },
+    {
+        "op": "modify_vitals",
+        "title": "💚 生命 / 灵力 / 吸蓝调控",
+        "desc": "增减自身 HP/SP 或扣除全场敌方 SP（自动钳制 0..223）",
+        "params": ["self_hp", "self_sp", "enemy_sp"],
+    },
+    {
+        "op": "buff_aura",
+        "title": "🔥 霸体与攻倍黑炎护体 (吃黑龙机制)",
+        "desc": "开启 $64 bit 4 护体霸体、强化攻击倍率并可选喷发原版黑炎粒子",
+        "params": ["set_armor", "atk_mult", "black_flame"],
+    },
+    {
+        "op": "flow_control",
+        "title": "🎛️ 状态机流控 (play_voice / jump_kf / set_anim / set_flag / lane_shift / end_move)",
+        "desc": "触发 Z80 语音、跳转关键帧（实现连打延长或命中确认派生）、切换动作、写标志位、切线位移或提前收招",
+        "params": ["op-specific"],
+    },
+    {
+        "op": "overcharge_spirit_gun",
+        "title": "🔵 超极限蓄力灵丸 / 三连发 / 格挡推进 / 户愚吕弟硬抗对波",
+        "desc": "轻按发射 3 连发灵丸；按住蓄力可突破原版 Lv8 上限将 SP 从满耗至空，凝结 80x80/96x96/128x128 超巨大灵丸！命中格挡持续推进削血不瞬爆，对撞户愚吕弟 100% 霸气爆发触发硬抗对波名场面直到空血 KO！",
+        "params": ["sp_drain_per_frame", "triple_normal_shots", "cram_line", "guard_grind", "toguro_beam_clash", "max_grind_ticks"],
+    },
+]
+
+# 6 Zero-Asset Ready-to-Use Hardcore Mechanic Presets!
+SKILL_FORGE_PRESETS: dict[str, dict[str, Any]] = {
+    "spirit_mirror_reflect": {
+        "id": "spirit_mirror_reflect",
+        "name": "灵光镜反冲",
+        "recommended_motion": "632",
+        "recommended_button": "A/B",
+        "recommended_sp": 16,
+        "recommended_anim_id": 165,
+        "recommended_fx_sprite": "impact_burst",
+        "desc": "社区呼声最高的幻海招牌机制！摆出灵光镜反冲架势，将进入前方 60px 内的敌方灵丸/灵光弹/手里剑/红球波原地反转归属并以 1.5x 速度反弹回去，同时返还 20 SP 并爆出反冲闪光！",
+        "script": {
+            "version": 1,
+            "preset": "spirit_mirror_reflect",
+            "desc": "灵光镜反冲：反冲窗口内反弹任意敌方飞行道具（1.5x 加速 + 反冲闪光 + 返还 20 SP）",
+            "rules": [
+                {
+                    "when": {"type": "on_enter"},
+                    "actions": [
+                        {"op": "play_voice", "voice_slot": 2},
+                        {"op": "spawn_fx_burst", "kind": "custom_burst", "dx": 20, "dy": -28, "slot": 3},
+                    ],
+                },
+                {
+                    "when": {"type": "kf_range", "min_kf": 0, "max_kf": 12},
+                    "actions": [
+                        {
+                            "op": "reflect_projectiles",
+                            "front_range": 62,
+                            "back_range": 24,
+                            "range_y": 68,
+                            "speed_boost": "1.5x",
+                            "negate_vy": True,
+                            "sp_gain": 20,
+                            "flash": True,
+                            "set_flag": 0,
+                        }
+                    ],
+                },
+            ],
+        },
+    },
+    "dual_reigun": {
+        "id": "dual_reigun",
+        "name": "双发灵丸连射",
+        "recommended_motion": "626",
+        "recommended_button": "B",
+        "recommended_sp": 28,
+        "recommended_anim_id": 164,
+        "recommended_fx_sprite": "proj_orb",
+        "desc": "分帧连续发射 2 发原版 CRAM Line 2 蓝青色强力灵丸（第 1 发 Lv4 牵制 + 第 2 发 Lv6 追击）！",
+        "script": {
+            "version": 1,
+            "preset": "dual_reigun",
+            "desc": "双发灵丸：关键帧 1 与关键帧 2 连续发射 2 发原版 CRAM Line 2 灵丸",
+            "rules": [
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0},
+                    "actions": [
+                        {"op": "play_voice", "voice_slot": 2},
+                        {
+                            "op": "spawn_projectile",
+                            "dx": 28, "dy": -34, "vx": 6.5, "vy": 0.0,
+                            "slot": 1, "fx_source": "rom_native", "rom_fx_anim": 3, "cram_line": 2,
+                        },
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 2, "tick": 0},
+                    "actions": [
+                        {
+                            "op": "spawn_projectile",
+                            "dx": 32, "dy": -34, "vx": 8.0, "vy": 0.0,
+                            "slot": 2, "fx_source": "rom_native", "rom_fx_anim": 5, "cram_line": 2,
+                        },
+                    ],
+                },
+            ],
+        },
+    },
+    "mega_spirit_wave_9": {
+        "id": "mega_spirit_wave_9",
+        "name": "九连扇形灵光弹",
+        "recommended_motion": "226",
+        "recommended_button": "B",
+        "recommended_sp": 36,
+        "recommended_anim_id": 167,
+        "recommended_fx_sprite": "proj_orb",
+        "desc": "超越原版 6 发上限！分 3 波齐射共 9 发原版蓝青灵光弹珠，广角扇形封锁全屏幕。",
+        "script": {
+            "version": 1,
+            "preset": "mega_spirit_wave_9",
+            "desc": "3 波 × 3 向 = 9 发扇形原版灵光弹（CRAM Line 2）",
+            "rules": [
+                {
+                    "when": {"type": "on_enter"},
+                    "actions": [{"op": "play_voice", "voice_slot": 2}],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0},
+                    "actions": [
+                        {"op": "spawn_projectile", "dx": 24, "dy": -32, "vx": 8.0, "vy": 0.0,  "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                        {"op": "spawn_projectile", "dx": 24, "dy": -32, "vx": 7.5, "vy": -2.5, "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                        {"op": "spawn_projectile", "dx": 24, "dy": -32, "vx": 7.5, "vy": 2.5,  "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 3, "tick": 0},
+                    "actions": [
+                        {"op": "spawn_projectile", "dx": 26, "dy": -32, "vx": 8.5, "vy": -1.25, "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                        {"op": "spawn_projectile", "dx": 26, "dy": -32, "vx": 8.5, "vy": 1.25,  "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                        {"op": "spawn_projectile", "dx": 26, "dy": -32, "vx": 7.0, "vy": -4.0,  "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 5, "tick": 0},
+                    "actions": [
+                        {"op": "spawn_projectile", "dx": 28, "dy": -32, "vx": 9.0, "vy": 0.0,  "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                        {"op": "spawn_projectile", "dx": 28, "dy": -32, "vx": 7.0, "vy": -5.0, "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                        {"op": "spawn_projectile", "dx": 28, "dy": -32, "vx": 7.0, "vy": 4.0,  "slot": "auto", "fx_source": "rom_native", "rom_fx_anim": 8, "cram_line": 2},
+                    ],
+                },
+            ],
+        },
+    },
+    "counter_flash_stance": {
+        "id": "counter_flash_stance",
+        "name": "气钢当身瞬杀",
+        "recommended_motion": "632",
+        "recommended_button": "C",
+        "recommended_sp": 20,
+        "recommended_anim_id": 165,
+        "recommended_fx_sprite": "impact_burst",
+        "desc": "仙水式当身反击架势：受击瞬间抵消伤害、冻结攻击者 28 帧、瞬移至其背后并释放近身爆裂反击！",
+        "script": {
+            "version": 1,
+            "preset": "counter_flash_stance",
+            "desc": "当身反击：受击瞬间回血+冻敌+绕背+爆裂反击",
+            "rules": [
+                {
+                    "when": {"type": "on_got_hit", "once_flag": 0},
+                    "actions": [
+                        {"op": "counter_strike", "refund_hp": 18, "freeze_enemy": 28, "clear_hit_flags": True},
+                        {"op": "play_voice", "voice_slot": 4},
+                        {"op": "teleport", "mode": "behind_enemy", "dist": 44, "auto_face": True},
+                        {"op": "spawn_projectile", "dx": 18, "dy": -30, "vx": 5.5, "vy": 0.0, "slot": 1, "fx_source": "custom"},
+                        {"op": "spawn_fx_burst", "kind": "hit_spark", "dx": 16, "dy": -32},
+                    ],
+                }
+            ],
+        },
+    },
+    "time_stop_barrage": {
+        "id": "time_stop_barrage",
+        "name": "亚空间时停绝杀",
+        "recommended_motion": "2626",
+        "recommended_button": "A",
+        "recommended_sp": 120,
+        "recommended_anim_id": 170,
+        "recommended_fx_sprite": "proj_orb",
+        "desc": "树式全屏时停 + 追踪弹幕超杀：瞬间冻结所有敌方 90 帧并放出两枚 Y 轴追踪灵弹与残影分身！",
+        "script": {
+            "version": 1,
+            "preset": "time_stop_barrage",
+            "desc": "全屏 90 帧时停 + 双追踪弹 + 残影夹击",
+            "rules": [
+                {
+                    "when": {"type": "on_enter"},
+                    "actions": [
+                        {"op": "play_voice", "voice_slot": 7},
+                        {"op": "time_stop_enemies", "frames": 90},
+                        {"op": "spawn_fx_burst", "kind": "black_flame"},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0},
+                    "actions": [
+                        {"op": "spawn_projectile", "dx": 26, "dy": -44, "vx": 5.5, "vy": -1.0, "slot": 1, "fx_source": "custom", "homing_y": 0.25},
+                        {"op": "spawn_projectile", "dx": 26, "dy": -18, "vx": 5.5, "vy": 1.0,  "slot": 2, "fx_source": "custom", "homing_y": 0.25},
+                    ],
+                },
+            ],
+        },
+    },
+    "triple_red_sphere": {
+        "id": "triple_red_sphere",
+        "name": "裂蹴三连红球波",
+        "recommended_motion": "236",
+        "recommended_button": "A/B/C",
+        "recommended_sp": 16,
+        "recommended_anim_id": 160,
+        "recommended_fx_sprite": "proj_orb",
+        "desc": "仙水裂蹴红球波硬核魔改！单次出脚踢出 3 颗独立分离的原版 CRAM Line 1 红球波（高速中路 + 抛物线上弧 + 低空扫荡），互不重叠、3 槽独立 VRAM、最高可连击 3 段！",
+        "script": {
+            "version": 1,
+            "preset": "triple_red_sphere",
+            "desc": "仙水裂蹴三连红球波：在踢脚帧错落踢出 3 颗空间完全分离的原版红球波（中路直冲 + 上弧抛物线 + 下路低飞）",
+            "rules": [
+                {
+                    "when": {"type": "on_enter"},
+                    "actions": [
+                        {"op": "spawn_fx_burst", "kind": "dash_dust"},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 1},
+                    "actions": [
+                        {"op": "play_voice", "voice_slot": 2},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 3, "tick": 0},
+                    "actions": [
+                        {"op": "spawn_fx_burst", "kind": "hit_spark", "dx": 30, "dy": -46},
+                        {"op": "spawn_projectile", "dx": 42, "dy": -34, "vx": 7.75, "vy": 0.0,   "slot": 1, "fx_source": "rom_native", "rom_fx_anim": 20, "cram_line": 1},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 3, "tick": 3},
+                    "actions": [
+                        {"op": "spawn_projectile", "dx": 28, "dy": -52, "vx": 6.5,  "vy": -1.25, "gravity": 0.06, "slot": 2, "fx_source": "rom_native", "rom_fx_anim": 21, "cram_line": 1},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 3, "tick": 6},
+                    "actions": [
+                        {"op": "spawn_projectile", "dx": 20, "dy": -12, "vx": 5.5,  "vy": 0.0,   "slot": 3, "fx_source": "rom_native", "rom_fx_anim": 22, "cram_line": 1},
+                    ],
+                },
+            ],
+        },
+    },
+    "overcharge_reigun_triple": {
+        "id": "overcharge_reigun_triple",
+        "name": "超极限蓄力大灵丸 & 三连灵丸",
+        "recommended_motion": "236",
+        "recommended_button": "A/B/C",
+        "recommended_sp": 4,
+        "recommended_anim_id": 164,
+        "recommended_fx_sprite": "proj_orb",
+        "desc": "浦饭幽助暗黑武术会觉醒版灵丸！轻按 ↓↘→+A/B 瞬发 3 发蓝青灵丸连射；长按可将灵力从满耗至空、突破原版 Lv8 上限蓄出 128×128 巨型灵丸，命中格挡持续推进掉血不瞬爆，与户愚吕弟 100% 终极必杀对撞时触发硬抗掉血至空血 KO 经典名场面！",
+        "script": {
+            "version": 1,
+            "preset": "overcharge_reigun_triple",
+            "desc": "轻按三发灵丸 + 满气耗空超极限巨型灵丸 + 格挡持续推进掉血 + 户愚吕弟 100% 终极必杀硬抗至空血",
+            "rules": [
+                {
+                    "when": {"type": "always"},
+                    "actions": [
+                        {
+                            "op": "overcharge_spirit_gun",
+                            "sp_drain_per_frame": 2,
+                            "triple_normal_shots": True,
+                            "cram_line": 2,
+                            "guard_grind": True,
+                            "toguro_beam_clash": True,
+                            "max_grind_ticks": 46,
+                        }
+                    ],
+                }
+            ],
+        },
+    },
+}
+
+
+def _f1616(val: float) -> int:
+    clamped = max(-16.0, min(16.0, float(val)))
+    return int(round(clamped * 65536.0)) & 0xFFFFFFFF
+
+
+def _clamp_int(val: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        return max(lo, min(hi, int(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
+    try:
+        return max(lo, min(hi, float(val)))
+    except (TypeError, ValueError):
+        return default
+
+
+VALID_WHEN_TYPES = {c["type"] for c in SKILL_FORGE_CONDITIONS}
+VALID_ACTION_OPS = {
+    "reflect_projectiles",
+    "spawn_projectile",
+    "spawn_fx_burst",
+    "time_stop_enemies",
+    "counter_strike",
+    "set_velocity",
+    "steer_velocity",
+    "teleport",
+    "spawn_clone_decoy",
+    "modify_vitals",
+    "buff_aura",
+    "lane_shift",
+    "play_voice",
+    "jump_kf",
+    "set_anim",
+    "set_flag",
+    "end_move",
+    "overcharge_spirit_gun",
+    "hold_charge_beam",
+}
+
+
+def validate_and_normalize_skill_script(script: dict[str, Any] | None) -> dict[str, Any]:
+    """Validate and sanitize a declarative `custom_script` JSON payload so unsafe 68000 code is impossible."""
+    if not isinstance(script, dict):
+        return copy.deepcopy(SKILL_FORGE_PRESETS["spirit_mirror_reflect"]["script"])
+
+    preset_id = str(script.get("preset") or "").strip()
+    if preset_id in SKILL_FORGE_PRESETS and not script.get("rules"):
+        return copy.deepcopy(SKILL_FORGE_PRESETS[preset_id]["script"])
+
+    raw_rules = script.get("rules")
+    if not isinstance(raw_rules, list):
+        raise ValueError("custom_script.rules 必须为规则列表")
+    if len(raw_rules) > 16:
+        raise ValueError(f"单个 custom_script 最多支持 16 条规则（当前 {len(raw_rules)} 条）")
+
+    norm_rules: list[dict[str, Any]] = []
+    for ri, rr in enumerate(raw_rules):
+        if not isinstance(rr, dict):
+            raise ValueError(f"规则 #{ri} 必须为对象")
+        when = rr.get("when")
+        if not isinstance(when, dict):
+            when = {"type": "always"}
+        wtype = str(when.get("type", "always")).strip()
+        if wtype not in VALID_WHEN_TYPES:
+            raise ValueError(f"规则 #{ri} 未知条件类型 when.type={wtype!r} (支持: {sorted(VALID_WHEN_TYPES)})")
+
+        nw: dict[str, Any] = {"type": wtype}
+        if "once_flag" in when and when["once_flag"] is not None:
+            nw["once_flag"] = _clamp_int(when["once_flag"], 0, 7, 0)
+        if wtype == "at_kf":
+            nw["kf"] = _clamp_int(when.get("kf"), 0, 63, 0)
+            nw["tick"] = _clamp_int(when.get("tick"), 0, 63, 0)
+        elif wtype == "kf_range":
+            lo = _clamp_int(when.get("min_kf"), 0, 63, 0)
+            hi = _clamp_int(when.get("max_kf"), lo, 63, max(lo, 6))
+            nw["min_kf"] = lo
+            nw["max_kf"] = hi
+            if when.get("every_n") is not None:
+                nw["every_n"] = _clamp_int(when.get("every_n"), 1, 32, 1)
+        elif wtype == "on_button_press":
+            btn = str(when.get("buttons", "A_OR_B")).strip().upper()
+            if btn == "A/B":
+                btn = "A_OR_B"
+            if btn not in ("A", "B", "C", "A_OR_B", "ANY"):
+                btn = "A_OR_B"
+            nw["buttons"] = btn
+        elif wtype == "on_dir_held":
+            dr = str(when.get("dir", "F")).strip().upper()
+            if dr not in ("U", "D", "L", "R", "F", "B"):
+                dr = "F"
+            nw["dir"] = dr
+        elif wtype == "on_flag":
+            nw["flag"] = _clamp_int(when.get("flag"), 0, 7, 0)
+            nw["value"] = 1 if _clamp_int(when.get("value"), 0, 1, 1) else 0
+
+        raw_acts = rr.get("actions")
+        if not isinstance(raw_acts, list) or not raw_acts:
+            raise ValueError(f"规则 #{ri} 必须至少包含 1 个 action")
+        if len(raw_acts) > 8:
+            raise ValueError(f"规则 #{ri} 最多支持 8 个 actions（当前 {len(raw_acts)} 个）")
+
+        norm_acts: list[dict[str, Any]] = []
+        for ai, ra in enumerate(raw_acts):
+            if not isinstance(ra, dict):
+                raise ValueError(f"规则 #{ri} action #{ai} 必须为对象")
+            op = str(ra.get("op", "")).strip()
+            if op not in VALID_ACTION_OPS:
+                raise ValueError(f"规则 #{ri} action #{ai} 未知原语 op={op!r} (支持: {sorted(VALID_ACTION_OPS)})")
+
+            na: dict[str, Any] = {"op": op}
+            if op == "reflect_projectiles":
+                na["front_range"] = _clamp_int(ra.get("front_range"), 8, 160, 62)
+                na["back_range"] = _clamp_int(ra.get("back_range"), 0, 120, 24)
+                na["range_y"] = _clamp_int(ra.get("range_y"), 16, 160, 68)
+                sb = str(ra.get("speed_boost", "1.5x")).strip().lower()
+                if sb not in ("1.0x", "1.25x", "1.5x", "2.0x"):
+                    sb = "1.5x"
+                na["speed_boost"] = sb
+                na["negate_vy"] = bool(ra.get("negate_vy", True))
+                na["sp_gain"] = _clamp_int(ra.get("sp_gain"), 0, 223, 20)
+                na["flash"] = bool(ra.get("flash", True))
+                if ra.get("set_flag") is not None:
+                    na["set_flag"] = _clamp_int(ra.get("set_flag"), 0, 7, 0)
+            elif op == "spawn_projectile":
+                na["dx"] = _clamp_int(ra.get("dx"), -160, 160, 24)
+                na["dy"] = _clamp_int(ra.get("dy"), -140, 80, -32)
+                na["vx"] = _clamp_float(ra.get("vx"), -16.0, 16.0, 6.5)
+                na["vy"] = _clamp_float(ra.get("vy"), -16.0, 16.0, 0.0)
+                sl = ra.get("slot", "auto")
+                na["slot"] = "auto" if str(sl).lower() == "auto" else _clamp_int(sl, 1, 3, 1)
+                fxs = str(ra.get("fx_source", "custom")).strip().lower()
+                na["fx_source"] = "rom_native" if fxs == "rom_native" else "custom"
+                na["rom_fx_anim"] = _clamp_int(ra.get("rom_fx_anim"), 0, 35, 3)
+                na["cram_line"] = _clamp_int(ra.get("cram_line"), 1, 3, 2)
+                na["gravity"] = _clamp_float(ra.get("gravity"), -2.0, 2.0, 0.0)
+                na["homing_y"] = _clamp_float(ra.get("homing_y"), 0.0, 1.5, 0.0)
+                na["pierce"] = bool(ra.get("pierce", False))
+                na["die_on_anim_end"] = bool(ra.get("die_on_anim_end", False))
+            elif op == "spawn_fx_burst":
+                kd = str(ra.get("kind", "custom_burst")).strip().lower()
+                if kd not in ("custom_burst", "hit_spark", "dash_dust", "ground_dust", "black_flame"):
+                    kd = "custom_burst"
+                na["kind"] = kd
+                na["dx"] = _clamp_int(ra.get("dx"), -160, 160, 20)
+                na["dy"] = _clamp_int(ra.get("dy"), -140, 80, -28)
+                na["slot"] = _clamp_int(ra.get("slot"), 1, 3, 3)
+            elif op == "time_stop_enemies":
+                na["frames"] = _clamp_int(ra.get("frames"), 1, 255, 60)
+            elif op == "counter_strike":
+                na["refund_hp"] = _clamp_int(ra.get("refund_hp"), 0, 120, 16)
+                na["freeze_enemy"] = _clamp_int(ra.get("freeze_enemy"), 0, 255, 24)
+                na["clear_hit_flags"] = bool(ra.get("clear_hit_flags", True))
+            elif op == "set_velocity":
+                na["vx"] = _clamp_float(ra.get("vx"), -16.0, 16.0, 3.0)
+                na["vy"] = _clamp_float(ra.get("vy"), -16.0, 16.0, 0.0)
+                na["mode"] = "add" if str(ra.get("mode", "set")).lower() == "add" else "set"
+                na["apply_now"] = bool(ra.get("apply_now", True))
+            elif op == "steer_velocity":
+                na["speed_x"] = _clamp_float(ra.get("speed_x"), 0.0, 10.0, 2.5)
+                na["speed_y"] = _clamp_float(ra.get("speed_y"), 0.0, 10.0, 2.0)
+                na["allow_x"] = bool(ra.get("allow_x", True))
+                na["allow_y"] = bool(ra.get("allow_y", True))
+            elif op == "teleport":
+                md = str(ra.get("mode", "behind_enemy")).strip().lower()
+                if md not in ("behind_enemy", "front_of_enemy", "forward", "back"):
+                    md = "behind_enemy"
+                na["mode"] = md
+                na["dist"] = _clamp_int(ra.get("dist"), 8, 220, 48)
+                na["auto_face"] = bool(ra.get("auto_face", True))
+            elif op == "spawn_clone_decoy":
+                na["dx"] = _clamp_int(ra.get("dx"), -140, 140, 0)
+                na["dy"] = _clamp_int(ra.get("dy"), -120, 40, 0)
+                na["vx"] = _clamp_float(ra.get("vx"), -10.0, 10.0, -1.5)
+                na["vy"] = _clamp_float(ra.get("vy"), -10.0, 10.0, 0.0)
+                na["delay"] = _clamp_int(ra.get("delay"), 4, 60, 16)
+                na["slot"] = _clamp_int(ra.get("slot"), 1, 2, 1)
+                na["action"] = "fire" if str(ra.get("action", "vanish")).lower() == "fire" else "vanish"
+                na["fire_vx"] = _clamp_float(ra.get("fire_vx"), -14.0, 14.0, 6.5)
+                na["fire_vy"] = _clamp_float(ra.get("fire_vy"), -14.0, 14.0, 0.0)
+            elif op == "modify_vitals":
+                na["self_hp"] = _clamp_int(ra.get("self_hp"), -223, 223, 0)
+                na["self_sp"] = _clamp_int(ra.get("self_sp"), -223, 223, 0)
+                na["enemy_sp"] = _clamp_int(ra.get("enemy_sp"), -223, 223, 0)
+            elif op == "buff_aura":
+                na["set_armor"] = bool(ra.get("set_armor", True))
+                na["atk_mult"] = _clamp_int(ra.get("atk_mult"), 1, 2, 1)
+                na["black_flame"] = bool(ra.get("black_flame", False))
+            elif op == "lane_shift":
+                na["delta"] = _clamp_int(ra.get("delta"), -32, 32, -8)
+            elif op == "play_voice":
+                na["voice_slot"] = _clamp_int(ra.get("voice_slot"), 0, 7, 2)
+            elif op == "jump_kf":
+                na["kf"] = _clamp_int(ra.get("kf"), 0, 63, 0)
+            elif op == "set_anim":
+                na["anim_id"] = _clamp_int(ra.get("anim_id"), 0, 190, 160)
+            elif op == "set_flag":
+                na["flag"] = _clamp_int(ra.get("flag"), 0, 7, 0)
+                na["value"] = 1 if _clamp_int(ra.get("value"), 0, 1, 1) else 0
+            elif op == "end_move":
+                pass
+            elif op in ("overcharge_spirit_gun", "hold_charge_beam"):
+                # Generic character-agnostic hold-to-charge + guard-grind + beam-clash primitive
+                # (`overcharge_spirit_gun` kept 100% backward-compatible with `mod_yusuke_awakened`!)
+                na["op"] = "overcharge_spirit_gun"
+                na["sp_drain_per_frame"] = _clamp_int(ra.get("sp_drain_per_frame"), 1, 6, 2)
+                na["triple_normal_shots"] = bool(ra.get("triple_normal_shots", ra.get("tap_triple_shots", True)))
+                na["cram_line"] = _clamp_int(ra.get("cram_line"), 1, 3, 2)
+                na["guard_grind"] = bool(ra.get("guard_grind", True))
+                na["toguro_beam_clash"] = bool(ra.get("toguro_beam_clash", ra.get("beam_clash", True)))
+                na["max_grind_ticks"] = _clamp_int(ra.get("max_grind_ticks"), 12, 64, 46)
+            norm_acts.append(na)
+
+        norm_rules.append({"when": nw, "actions": norm_acts})
+
+    return {
+        "version": SKILL_FORGE_VERSION,
+        "preset": preset_id,
+        "desc": str(script.get("desc") or "").strip()[:240],
+        "rules": norm_rules,
+    }
+
+
+# Estimated VRAM tile footprint of each custom FX slot (slot 1: 0x40..0x57 = 24t; slot 2: 0x58..0x6F = 24t; slot 3: 0x70.. = 48t+)
+_FX_EST_TILES: dict[str, int] = {
+    k: (sp["w"] // 8) * (sp["h"] // 8) for k, sp in FX_SPEC_BY_KEY.items()
+}
+
+
+def lint_skill_script(
+    skill_key: str,
+    sk: dict[str, Any],
+    *,
+    animations: dict[str, list[dict[str, Any]]] | None = None,
+    fx_config: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Static Mega Drive 68000/VDP hardware safety linter for any skill slot (especially `custom_script`).
+
+    Catches 5 real battle-tested hardware traps BEFORE booting BizHawk:
+      1. Ground skill bound to `214` (4P free-turnaround blocks ground 214 -> suggests `632`).
+      2. `on_enter` running BOTH `play_voice` + `spawn_fx_burst` (native SFX clobbers `$A030` muting voice!).
+      3. Multi-slot VRAM overlap (`slot=1`/`slot=2` each have 24 tiles `0x40..0x57` / `0x58..0x6F`; big >24t FX belongs in `slot=3`).
+      4. `on_hit_confirm` spawning a projectile with `dx > 36` (spawns behind close enemy -> `0 dmg`).
+      5. `at_kf(kf, tick)` unreachable because `kf >= len(kfs)` or `tick >= kfs[kf]["dur"]`.
+    """
+    issues: list[dict[str, Any]] = []
+    if not isinstance(sk, dict) or not sk.get("enabled", True):
+        return issues
+
+    sk_name = str(sk.get("name") or skill_key)
+    mot = str(sk.get("cmd_motion") or "")
+    is_air = (skill_key == "air_barrage")
+
+    # Trap 1: Ground `214` silently fails under 4P free-turnaround!
+    if (not is_air) and mot == "214":
+        issues.append({
+            "code": "ground_214_blocked",
+            "severity": "error",
+            "skill_key": skill_key,
+            "message": f"「{sk_name}」地面招式绑定了 214 (↓↙←)，在幽白 4P 自由转身机制下拉后即转身会导致搓招静默失效！请改用 632 (→↘↓) 或 226/22。",
+        })
+
+    if sk.get("behavior") != "custom_script":
+        return issues
+
+    try:
+        sc = validate_and_normalize_skill_script(sk.get("script"))
+    except Exception as exc:
+        issues.append({"code": "script_invalid", "severity": "error", "skill_key": skill_key, "message": f"「{sk_name}」脚本语法错误: {exc}"})
+        return issues
+
+    rules = sc.get("rules") or []
+    aid = str(sk.get("anim_id", 160))
+    kfs = (animations or {}).get(aid) if isinstance(animations, dict) else None
+
+    fx_key = str(sk.get("fx_sprite") or "proj_orb")
+    sym = ((fx_config or {}).get("slot_symmetry") or {}).get(fx_key, "none")
+    base_fx_tiles = _FX_EST_TILES.get(fx_key, 16)
+    if sym == "hv_quad":
+        base_fx_tiles = max(4, base_fx_tiles // 4)
+    elif sym == "h_mirror":
+        base_fx_tiles = max(4, base_fx_tiles // 2)
+
+    slots_used: set[int] = set()
+    big_slot_uses: list[tuple[int, int]] = []
+
+    for ri, r in enumerate(rules):
+        w = r.get("when") or {}
+        wtype = w.get("type", "always")
+        acts = r.get("actions") or []
+        ops = [a.get("op") for a in acts]
+
+        # Trap 2: on_enter voice + native FX burst clobbers $A030
+        if wtype == "on_enter" and "play_voice" in ops and "spawn_fx_burst" in ops:
+            burst_kinds = [a.get("kind") for a in acts if a.get("op") == "spawn_fx_burst"]
+            if any(k in ("hit_spark", "dash_dust", "ground_dust", "black_flame") for k in burst_kinds):
+                issues.append({
+                    "code": "on_enter_voice_sfx_clobber",
+                    "severity": "warning",
+                    "skill_key": skill_key,
+                    "rule_index": ri,
+                    "message": f"「{sk_name}」规则 #{ri} 在 on_enter 同时调用 play_voice 与原版粒子 {burst_kinds}，原版粒子音效会覆盖 $A030 导致语音哑火！建议把 play_voice 移到 at_kf(kf=0, tick=1)。",
+                })
+
+        # Trap 5: at_kf(kf, tick) out-of-bounds against bound animation keyframes
+        if wtype == "at_kf" and isinstance(kfs, list) and kfs:
+            kf_i = int(w.get("kf", 0))
+            tk_i = int(w.get("tick", 0))
+            if kf_i >= len(kfs):
+                issues.append({
+                    "code": "at_kf_unreachable",
+                    "severity": "error",
+                    "skill_key": skill_key,
+                    "rule_index": ri,
+                    "message": f"「{sk_name}」规则 #{ri} 引用了 at_kf(kf={kf_i})，但动作 #{aid} 仅有 {len(kfs)} 个关键帧 (0..{len(kfs)-1})，该规则永不触发！",
+                })
+            else:
+                dur = int(kfs[kf_i].get("dur", 1))
+                if dur != 255 and tk_i >= dur:
+                    issues.append({
+                        "code": "at_kf_tick_unreachable",
+                        "severity": "error",
+                        "skill_key": skill_key,
+                        "rule_index": ri,
+                        "message": f"「{sk_name}」规则 #{ri} 设置了 at_kf(kf={kf_i}, tick={tk_i})，但动作 #{aid} 第 {kf_i} 帧时长仅 dur={dur} (有效 tick: 0..{max(0, dur-1)})，该规则永不触发！",
+                    })
+
+        for a in acts:
+            op = a.get("op")
+            if op == "spawn_projectile":
+                if wtype in ("on_hit_confirm", "on_guard_or_hit") and int(a.get("dx", 28)) > 36:
+                    issues.append({
+                        "code": "hit_confirm_dx_too_far",
+                        "severity": "warning",
+                        "skill_key": skill_key,
+                        "rule_index": ri,
+                        "message": f"「{sk_name}」规则 #{ri} 在 {wtype} 贴身命中确认时发射投射物且 dx={a.get('dx')} > 36px，可能导致子弹刷在对手身后造成 0 伤害！建议 dx ≤ 28。",
+                    })
+                sl = a.get("slot", "auto")
+                if sl in (1, 2, 3):
+                    slots_used.add(int(sl))
+                    est_t = 16 if a.get("fx_source") == "rom_native" else base_fx_tiles
+                    if int(sl) in (1, 2) and est_t > 24:
+                        big_slot_uses.append((int(sl), est_t))
+                elif sl == "auto":
+                    slots_used.update((1, 2, 3))
+            elif op == "spawn_clone_decoy":
+                sl = int(a.get("slot", 1))
+                slots_used.add(sl)
+                if sl in (1, 2):
+                    big_slot_uses.append((sl, 44))
+
+    # Trap 3: Multi-slot VRAM overlap (>24t FX on slot 1/2 while another slot is active)
+    if len(slots_used) >= 2 and big_slot_uses:
+        for sl, est_t in big_slot_uses:
+            issues.append({
+                "code": "vram_slot_overlap",
+                "severity": "warning",
+                "skill_key": skill_key,
+                "message": f"「{sk_name}」多槽并发时在 slot={sl} 挂载了约 {est_t} tiles 的大特效（slot 1/2 独立 VRAM 区间上限为 24 tiles），可能踩穿相邻槽位导致花图！建议将大特效放到 slot=3，或在 fx_config 开启 symmetry='hv_quad'/'h_mirror'。",
+            })
+            break
+
+    return issues
+
+
+def lint_project_skills(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Run static hardware linter across ALL enabled skills in a project."""
+    if data.get("project_kind") == "vanilla_mod" and data.get("vanilla_skill_mode") == "vanilla":
+        return []
+    skills = data.get("skills") or {}
+    anims = data.get("animations") or {}
+    fxc = data.get("fx_config") or {}
+    out: list[dict[str, Any]] = []
+    for k, sk in skills.items():
+        if isinstance(sk, dict):
+            out.extend(lint_skill_script(k, sk, animations=anims, fx_config=fxc))
+    return out
+
+
+def _emit_play_voice_local(a: Any, voice_slot: int, voice_codes: list[int] | None) -> None:
+    idx = max(0, min(7, int(voice_slot)))
+    vcode = int(voice_codes[idx]) & 0xFF if (voice_codes is not None and idx < len(voice_codes)) else ((0x06 + idx) & 0xFF)
+    a.emit(0x11FC, vcode, 0xA030)  # move.b #vcode, $a030.w
+
+
+def _skills_use_overcharge(skills: dict[str, Any] | None) -> bool:
+    if not isinstance(skills, dict):
+        return False
+    for sk in skills.values():
+        if not isinstance(sk, dict) or not sk.get("enabled", True):
+            continue
+        if sk.get("behavior") != "custom_script":
+            continue
+        sc = sk.get("script")
+        if not isinstance(sc, dict):
+            continue
+        for r in sc.get("rules") or []:
+            for act in r.get("actions") or []:
+                if isinstance(act, dict) and act.get("op") in ("overcharge_spirit_gun", "hold_charge_beam"):
+                    return True
+    return False
+
+
+def emit_overcharge_spirit_gun_helpers(a: Any) -> None:
+    """Emit 68000 runtime helpers for `overcharge_spirit_gun` (~1.2KB total):
+      - `sub_obj_mega_charge`: Live 11-tier growing fingertip charge orb (Lv1..Lv8 -> 80x80 -> 96x96 -> 128x128!)
+      - `sub_obj_mega_reigun`: Colossal Overcharge Giant Spirit Gun with:
+          * Younger Toguro 100% Ultimate (`State 0x49`) hard-tank beam struggle draining HP to 0 -> KO!
+          * Guard-Grind continuous pushback + corner-pin + continuous chip damage + chip-KO breakthrough!
+          * Devastating clean unblocked impact damage + `0x01FE36` mega detonation!
+      - `forge_overcharge_tick`: Per-frame caster controller (SP drain 223->0, back/C cancel, tap=3-shot Rei-Gun,
+          mid-charge=Lv2..Lv8 ROM Rei-Gun, overcharge=Lv9/10/11 Giant Rei-Gun!)
+    """
+    # =========================================================================
+    # A. sub_obj_mega_charge (Slot 2 +$200: live growing fingertip charge orb)
+    # =========================================================================
+    a.label("sub_obj_mega_charge")
+    a.emit_hex("4A 38 F5 50")           # tst.b $f550.w
+    a.bmi("mgc_draw")
+    a.emit_hex("4A 38 F5 5A")           # tst.b $f55a.w
+    a.bne("mgc_draw")
+
+    a.emit_hex("22 4D")                 # movea.l a5, a1
+    a.emit_hex("93 FC 00 00 02 00")     # suba.l #$200, a1 (owner fighter)
+    a.emit_hex("4A 69 00 04")           # tst.w $4(a1)
+    a.beq("mgc_kill")
+    a.emit_hex("0C 29 00 21 00 5D")     # cmpi.b #$21, $5D(a1)
+    a.bne("mgc_kill")
+    a.emit_hex("0C 29 00 04 00 59")     # cmpi.b #$04, $59(a1)
+    a.bne("mgc_kill")
+
+    a.emit_hex("52 2D 00 4F")           # addq.b #1, $4F(a5) (pulse counter)
+    a.emit_hex("30 29 00 7C")           # move.w $7C(a1), d0 (charge 0..223)
+
+    # Select (d0=meta_slot, d1=dx, d2=dy, d3=jitter) from $7C
+    a.emit(0x0C40, 190)                 # cmpi.w #190, d0
+    a.blt("mgc_chk10")
+    a.move_w_imm_d(86, 0)               # Lv11 MAX (128x128: meta 86/87)
+    a.move_w_imm_d(52, 1)
+    a.move_w_imm_d(60, 2)
+    a.move_w_imm_d(2, 3)
+    a.bra("mgc_pulse_ov")
+
+    a.label("mgc_chk10")
+    a.emit(0x0C40, 155)                 # cmpi.w #155, d0
+    a.blt("mgc_chk9")
+    a.move_w_imm_d(84, 0)               # Lv10 (96x96: meta 84/85)
+    a.move_w_imm_d(44, 1)
+    a.move_w_imm_d(54, 2)
+    a.move_w_imm_d(2, 3)
+    a.bra("mgc_pulse_ov")
+
+    a.label("mgc_chk9")
+    a.emit(0x0C40, 125)                 # cmpi.w #125, d0
+    a.blt("mgc_vanilla")
+    a.move_w_imm_d(82, 0)               # Lv9 (80x80: meta 82/83)
+    a.move_w_imm_d(36, 1)
+    a.move_w_imm_d(48, 2)
+    a.move_w_imm_d(1, 3)
+
+    a.label("mgc_pulse_ov")
+    a.btst_b_a5(1, 0x4F)                # alternate frame every 2 ticks
+    a.beq("mgc_set_pos")
+    a.emit_hex("52 40")                 # addq.w #1, d0
+    a.bra("mgc_set_pos")
+
+    a.label("mgc_vanilla")
+    a.emit_hex("E8 48")                 # lsr.w #4, d0 (0..7)
+    a.emit(0x0C40, 7)
+    a.ble("mgc_vok")
+    a.move_w_imm_d(7, 0)
+    a.label("mgc_vok")
+    a.emit(0x0640, 14)                  # meta 14..21 (Lv1..Lv8)
+    a.move_w_imm_d(28, 1)
+    a.move_w_imm_d(42, 2)
+    a.move_w_imm_d(0, 3)
+
+    a.label("mgc_set_pos")
+    a.emit_hex("D0 40")                 # add.w d0, d0
+    a.emit_hex("3B 40 00 3C")           # move.w d0, $3C(a5)
+    a.emit_hex("2B 69 00 40 00 40")     # move.l $40(a1), $40(a5)
+    a.emit_hex("2B 69 00 44 00 44")     # move.l $44(a1), $44(a5)
+    a.emit_hex("95 6D 00 44")           # sub.w d2, $44(a5)
+    a.emit_hex("4A 29 00 61")           # tst.b $61(a1)
+    a.bne("mgc_left")
+    a.emit_hex("D3 6D 00 40")           # add.w d1, $40(a5)
+    a.bra("mgc_jit")
+    a.label("mgc_left")
+    a.emit_hex("93 6D 00 40")           # sub.w d1, $40(a5)
+    a.label("mgc_jit")
+    a.emit_hex("4A 43")                 # tst.w d3
+    a.beq("mgc_draw")
+    a.btst_b_a5(0, 0x4F)
+    a.beq("mgc_jpos")
+    a.emit_hex("44 43")                 # neg.w d3
+    a.label("mgc_jpos")
+    a.emit_hex("3B 43 00 54")           # move.w d3, $54(a5)
+
+    a.label("mgc_draw")
+    a.jsr_abs(FN_CHECK_COLLIDE)         # 0x0156F0 screen coords
+    a.jmp_abs(FN_OBJ_RENDER_RET)        # 0x001580 draw (no attack box!)
+
+    a.label("mgc_kill")
+    a.jmp_abs(FN_OBJ_DESTROY)
+
+    # =========================================================================
+    # B. Helper: mgr_find_closest_enemy -> a2 (active opposing fighter on same lane, or 0)
+    # =========================================================================
+    a.label("mgr_find_closest_enemy")
+    a.movem_save(0x7000)                # save d1-d3
+    a.movea_l_imm(2, 0)                 # best a2 = 0
+    a.move_w_imm_d(0x7FFF, 3)           # best |dx| = 32767
+    a.movea_l_imm(0, 0x00FF8400)
+    a.emit_hex("72 03")                 # moveq #3, d1
+    a.label("mfce_loop")
+    a.emit_hex("4A 68 00 04")           # tst.w $4(a0)
+    a.beq("mfce_next")
+    a.emit_hex("14 2D 00 6E")           # move.b $6E(a5), d2
+    a.emit_hex("B4 28 00 6E")           # cmp.b $6E(a0), d2
+    a.beq("mfce_next")
+    a.emit_hex("34 2D 00 9C")           # move.w $9C(a5), d2
+    a.emit_hex("B4 68 00 9C")           # cmp.w $9C(a0), d2
+    a.bne("mfce_next")
+    a.emit_hex("4A 68 00 78")           # tst.w $78(a0)
+    a.bmi("mfce_next")
+    a.emit_hex("34 28 00 40")           # move.w $40(a0), d2
+    a.emit_hex("94 6D 00 40")           # sub.w $40(a5), d2
+    a.bge("mfce_abs")
+    a.emit_hex("44 42")                 # neg.w d2
+    a.label("mfce_abs")
+    a.emit_hex("B4 43")                 # cmp.w d3, d2
+    a.bge("mfce_next")
+    a.emit_hex("36 02")                 # move.w d2, d3
+    a.emit_hex("24 48")                 # movea.l a0, a2
+    a.label("mfce_next")
+    a.emit_hex("D1 FC 00 00 04 00")     # adda.l #$400, a0
+    a._branch(0x51C9, "mfce_loop")      # dbra d1, mfce_loop
+    a.movem_rest(0x000E)                # restore d1-d3
+    a.rts()
+
+    # =========================================================================
+    # C. sub_obj_mega_reigun (Slot 1 +$100: Colossal Overcharge Giant Spirit Gun)
+    # =========================================================================
+    a.label("sub_obj_mega_reigun")
+    a.emit_hex("4A 38 F5 50")           # tst.b $f550.w
+    a.bmi("mgr_draw_only")
+    a.emit_hex("4A 38 F5 5A")           # tst.b $f55a.w
+    a.bne("mgr_draw_only")
+
+    a.clr_b_a5(0x69)                    # immune to clash hitstop freeze!
+    a.clr_b_a5(0x6A)
+    a.jsr_abs(FN_FX_ANIM_TICK)
+    a.cmpi_b_a5(1, 0x60)
+    a.bne("mgr_anim_ok")
+    a.clr_b_a5(0x60)
+    a.clr_b_a5(0x59)
+    a.label("mgr_anim_ok")
+
+    # Periodic ground shockwave dust beneath the giant sphere (every 16f — strictly <= 320px/scanline VDP safe!)
+    a.emit_hex("52 2D 00 4F")           # addq.b #1, $4F(a5)
+    a.emit_hex("10 2D 00 4F 02 00 00 0F")
+    a.bne("mgr_no_dust")
+    a.emit_hex("4A AD 00 94")           # skip extra ground dust while locked in Toguro struggle (already has aura!)
+    a.beq("mgr_no_dust")
+    a.movem_save(0xFFFE)
+    a.jsr_abs(FN_FX_GROUND_DUST)
+    a.movem_rest(0x7FFF)
+    a.label("mgr_no_dust")
+
+    # --- PRIORITY 1: Younger Toguro 100% Ultimate (State 0x49) Hard-Tank Beam Struggle! ---
+    a.btst_b_a5(5, 0x4A)                # bit 5 = toguro_beam_clash enabled
+    a.beq("mgr_normal_flow")
+
+    a.movea_l_imm(2, 0x00FF8400)
+    a.emit_hex("7E 03")                 # moveq #3, d7
+    a.label("mgr_tog_scan")
+    a.emit_hex("4A 6A 00 04")           # tst.w $4(a2)
+    a.beq("mgr_tog_next")
+    a.emit_hex("10 2D 00 6E")           # move.b $6E(a5), d0
+    a.emit_hex("B0 2A 00 6E")           # cmp.b $6E(a2), d0
+    a.beq("mgr_tog_next")
+    a.emit_hex("30 2D 00 9C")           # move.w $9C(a5), d0
+    a.emit_hex("B0 6A 00 9C")           # cmp.w $9C(a2), d0
+    a.bne("mgr_tog_next")
+    a.emit_hex("4A 6A 00 78")           # tst.w $78(a2)
+    a.bmi("mgr_tog_next")
+    a.emit_hex("0C 2A 00 49 00 5D")     # cmpi.b #$49, $5D(a2) (Younger Toguro 100% Super!)
+    a.bne("mgr_tog_next")
+    a.emit_hex("0C 2A 00 02 00 59")     # cmpi.b #2, $59(a2) (muscles flexed / bracing!)
+    a.blt("mgr_tog_next")
+
+    # Signed forward dx = enemy.X - beam.X
+    a.emit_hex("30 2A 00 40")           # move.w $40(a2), d0
+    a.emit_hex("90 6D 00 40")           # sub.w $40(a5), d0
+    a.cmpi_b_a5(0, 0x61)
+    a.beq("mgr_tog_dxok")
+    a.emit_hex("44 40")                 # neg.w d0
+    a.label("mgr_tog_dxok")
+    a.emit(0x0C40, 0xFFD0)              # cmpi.w #-48, d0
+    a.blt("mgr_tog_next")
+    a.emit(0x0C40, 0x0054)              # cmpi.w #84, d0
+    a.bgt("mgr_tog_next")
+
+    # *** TOGURO HARD-TANK BEAM STRUGGLE ENGAGED! ***
+    a.clr_b_a5(0x89)                    # never destroyed by HB#135 clash!
+    a.emit_hex("42 2A 00 69")           # clr.b $69(a2) (smooth live struggle, no 28f freeze!)
+    a.clr_l_a5(0x94)                    # suppress redundant clash hitstop while locked
+
+    # Keep Toguro's 100% straining brace animation looping (kf 4..24) until HP hits 0 or beam ends!
+    a.emit_hex("0C 2A 00 18 00 59")     # cmpi.b #24, $59(a2)
+    a.blt("mgr_tog_kfok")
+    a.emit_hex("15 7C 00 04 00 59")     # move.b #4, $59(a2)
+    a.emit_hex("42 2A 00 5B")           # clr.b $5B(a2)
+    a.emit_hex("42 2A 00 60")           # clr.b $60(a2)
+    a.label("mgr_tog_kfok")
+
+    # Tug-of-war pushback: Toguro charges 4.0 px/f forward; beam counter-pushes 4.625 px/f -> net 0.625 px/f agonizing pushback!
+    a.move_l_imm_d(0x0004A000, 0)
+    a.cmpi_b_a5(0, 0x61)
+    a.bne("mgr_tog_push_l")
+    a.emit_hex("D1 AA 00 40")           # add.l d0, $40(a2) (push right)
+    a.emit_hex("30 38 A0 12 04 40 00 16")  # d0 = right_edge - 22
+    a.emit_hex("B0 6A 00 40")           # cmp.w $40(a2), d0
+    a.bge("mgr_tog_lock")
+    a.emit_hex("35 40 00 40 42 6A 00 42")
+    a.bra("mgr_tog_lock")
+    a.label("mgr_tog_push_l")
+    a.emit_hex("91 AA 00 40")           # sub.l d0, $40(a2) (push left)
+    a.emit_hex("30 38 A0 10 06 40 00 16")  # d0 = left_edge + 22
+    a.emit_hex("B0 6A 00 40")
+    a.ble("mgr_tog_lock")
+    a.emit_hex("35 40 00 40 42 6A 00 42")
+
+    # Lock Giant Spirit Gun flush against Toguro's bracing arms/chest (44/51/58px standoff so Toguro stays clearly visible!)
+    a.label("mgr_tog_lock")
+    a.emit_hex("72 00 12 2D 00 4A 02 01 00 03")  # d1 = tier (0..2)
+    a.emit_hex("C2 FC 00 07")           # mulu.w #7, d1 -> 0 / 7 / 14
+    a.emit(0x0641, 44)                  # lock_off = 44 / 51 / 58
+    a.emit_hex("30 2A 00 40")           # d0 = toguro.X
+    a.cmpi_b_a5(0, 0x61)
+    a.bne("mgr_tog_ll")
+    a.emit_hex("90 41")                 # sub.w d1, d0
+    a.bra("mgr_tog_lset")
+    a.label("mgr_tog_ll")
+    a.emit_hex("D0 41")                 # add.w d1, d0
+    a.label("mgr_tog_lset")
+    a.emit_hex("3B 40 00 40")           # move.w d0, $40(a5)
+    a.clr_w_a5(0x42)
+
+    a.move_w_imm_d(3, 0)
+    a.btst_b_a5(0, 0x4F)
+    a.beq("mgr_tog_jit")
+    a.emit_hex("44 40")                 # neg.w d0
+    a.label("mgr_tog_jit")
+    a.emit_hex("3B 40 00 54")           # beam X jitter +-3
+    a.emit_hex("44 40")
+    a.emit_hex("35 40 00 54")           # Toguro counter-jitter -+3
+    a.emit_hex("31 FC 00 04 F5 68")     # screen shake timer = 4
+    a.emit_hex("31 FC 01 00 F5 6A")     # screen shake amp = 0x100
+
+    # Struggle damage & sparks every 3 frames
+    a.emit_hex("53 2D 00 4E")           # subq.b #1, $4E(a5)
+    a.bgt("mgr_draw_full")
+    a.move_b_imm_a5(3, 0x4E)            # reset 3-frame struggle tick
+
+    # Spawn clash spark throttled (1 every 12f = lcm(3,4), strictly <= 320px/scanline VDP safe!) + clash SFX
+    a.emit_hex("10 2D 00 4F 02 00 00 03")
+    a.bne("mgr_tog_nospk")
+    a.movem_save(0xFFFE)
+    a.emit_hex("3A 2D 00 40")           # move.w $40(a5), d5
+    a.emit_hex("DA 6A 00 40")           # add.w $40(a2), d5
+    a.emit_hex("E2 45")                 # asr.w #1, d5 (midpoint X)
+    a.emit_hex("3C 2A 00 44")           # move.w $44(a2), d6
+    a.emit(0x0446, 36)                  # subi.w #36, d6 (torso Y)
+    a.jsr_abs(FN_FX_HIT_SPARK)
+    a.movem_rest(0x7FFF)
+    a.label("mgr_tog_nospk")
+    a.emit_hex("11 FC 00 77 A0 30")     # clash SFX $77
+
+    # Drain Toguro's HP: Lv9=4, Lv10=5, Lv11=6 per 3f tick!
+    a.emit_hex("70 00 10 2D 00 4A 02 00 00 03")  # d0 = tier (0..2)
+    a.emit_hex("58 40")                 # addq.w #4, d0 -> 4 / 5 / 6
+    a.emit_hex("91 6A 00 78")           # sub.w d0, $78(a2)
+    a.emit_hex("4A 6A 00 78")           # tst.w $78(a2)
+    a.ble("mgr_force_ko")               # HP <= 0 -> ANIME CLIMAX KO!!
+
+    a.emit_hex("53 6D 00 48")           # subq.w #1, $48(a5) (beam energy)
+    a.ble("mgr_explode")
+    a.bra("mgr_draw_full")
+
+    a.label("mgr_tog_next")
+    a.emit_hex("D5 FC 00 00 04 00")     # adda.l #$400, a2
+    a._branch(0x51CF, "mgr_tog_scan")   # dbra d7, mgr_tog_scan
+
+    # --- PRIORITY 2: Guard-Grind Continuous Pushback OR Clean Impact! ---
+    a.label("mgr_normal_flow")
+    # Tick grind cooldown ($4B): counts 6 -> 5 -> ... -> 1 (re-arms $94 at 1 while staying in grind mode!) -> 0
+    a.emit_hex("4A 2D 00 4B")           # tst.b $4B(a5)
+    a.beq("mgr_chk_hit")
+    a.emit_hex("53 2D 00 4B")           # subq.b #1, $4B(a5)
+    a.cmpi_b_a5(1, 0x4B)                # cmpi.b #1, $4B(a5)
+    a.bne("mgr_chk_hit")
+    a.move_l_imm_a5(0xFFFFFFFF, 0x94)   # re-arm multi-hit guard grind without dropping grind speed!
+
+    a.label("mgr_chk_hit")
+    a.btst_b_a5(3, 0x89)                # did 0x01F21E hit/guard a defender?
+    a.beq("mgr_post_hit")
+    a.clr_b_a5(0x89)
+
+    a.bsr("mgr_find_closest_enemy")
+    a.emit_hex("20 0A")                 # move.l a2, d0
+    a.beq("mgr_explode")
+
+    # Is defender GUARDING (State 0x04) AND guard_grind enabled (bit 4 of $4A)?
+    a.btst_b_a5(4, 0x4A)
+    a.beq("mgr_clean_hit")
+    a.emit_hex("0C 2A 00 04 00 5D")     # cmpi.b #4, $5D(a2) (State 0x04 = Guard!)
+    a.bne("mgr_clean_hit")
+
+    # *** GUARD-GRIND CONTINUOUS PUSHBACK (DOES NOT EXPLODE!) ***
+    a.emit_hex("4A 6A 00 78")           # tst.w $78(a2) (guard chip reached 0 HP?)
+    a.ble("mgr_force_ko")               # Chip-KO breakthrough!
+    a.emit_hex("53 6D 00 48")           # subq.w #1, $48(a5) (beam grind energy)
+    a.ble("mgr_explode")
+
+    a.move_b_imm_a5(6, 0x4B)            # next guard chip tick in 5 frames (re-arms at 1, cruises at 0)
+    # Cap defender excessive guard slide ($10(a2)) to 1.75 px/f so they stay pinned to the beam!
+    a.move_l_imm_d(0x0001C000, 0)
+    a.emit_hex("B0 AA 00 10")           # cmp.l $10(a2), d0 (d0 - $10(a2))
+    a.bge("mgr_gspd_ok")
+    a.emit_hex("25 40 00 10")           # move.l d0, $10(a2)
+    a.label("mgr_gspd_ok")
+    # Slow beam to heavy grinding push speed +-1.5 px/f
+    a.move_l_imm_d(0x00018000, 0)
+    a.cmpi_b_a5(0, 0x61)
+    a.beq("mgr_gv_set")
+    a.emit_hex("44 80")                 # neg.l d0
+    a.label("mgr_gv_set")
+    a.emit_hex("2B 40 00 10")           # move.l d0, $10(a5)
+    a.emit_hex("31 FC 00 03 F5 68")     # shake timer = 3
+    a.emit_hex("31 FC 00 80 F5 6A")     # shake amp = 0x80
+    a.bra("mgr_post_hit")
+
+    # *** CLEAN UNBLOCKED HIT: Massive tier bonus damage + Mega Detonation! ***
+    a.label("mgr_clean_hit")
+    a.emit_hex("70 00 10 2D 00 4A 02 00 00 03")  # tier (0..2)
+    a.emit_hex("0C 40 00 00")
+    a.bne("mgr_ch_t1")
+    a.move_w_imm_d(48, 0)               # Lv9 bonus +48 (total 64)
+    a.bra("mgr_ch_app")
+    a.label("mgr_ch_t1")
+    a.emit_hex("0C 40 00 01")
+    a.bne("mgr_ch_t2")
+    a.move_w_imm_d(72, 0)               # Lv10 bonus +72 (total 92)
+    a.bra("mgr_ch_app")
+    a.label("mgr_ch_t2")
+    a.move_w_imm_d(104, 0)              # Lv11 MAX bonus +104 (total 128!)
+    a.label("mgr_ch_app")
+    a.emit_hex("91 6A 00 78")           # sub.w d0, $78(a2)
+    a.emit_hex("4A 6A 00 78")           # tst.w $78(a2)
+    a.blt("mgr_force_ko")
+    a.bra("mgr_explode")
+
+    # Mid-grind smoothing & corner-pin handling
+    a.label("mgr_post_hit")
+    a.clr_b_a5(0x89)                    # ignore weak projectile clashes
+    a.emit_hex("4A 2D 00 4B")           # currently grinding?
+    a.beq("mgr_cruise")
+
+    # Mid-grind: keep capping guarding enemy slide & pin beam if enemy is against corner wall!
+    a.bsr("mgr_find_closest_enemy")
+    a.emit_hex("20 0A")
+    a.beq("mgr_advance")
+    a.emit_hex("0C 2A 00 04 00 5D")     # still guarding?
+    a.bne("mgr_cruise")
+    a.move_l_imm_d(0x0001C000, 0)
+    a.emit_hex("B0 AA 00 10")
+    a.bge("mgr_mg_jit")
+    a.emit_hex("25 40 00 10")
+    a.label("mgr_mg_jit")
+    a.move_w_imm_d(2, 0)
+    a.btst_b_a5(0, 0x4F)
+    a.beq("mgr_mg_jset")
+    a.emit_hex("44 40")
+    a.label("mgr_mg_jset")
+    a.emit_hex("3B 40 00 54")           # vibrate +-2 px during grind!
+    # Guard standoff clamp: keep beam leading edge locked 38px in front of guarding defender (both midscreen & corner!)
+    a.cmpi_b_a5(0, 0x61)
+    a.bne("mgr_pin_l")
+    a.emit_hex("30 2A 00 40 04 40 00 26")  # d0 = enemy.X - 38
+    a.emit_hex("B0 6D 00 40")           # cmp.w beam.X, (enemy.X - 38)
+    a.bgt("mgr_advance")                # beam.X < enemy.X - 38 -> advance right!
+    a.bra("mgr_draw_full")              # hold flush against guarding defender!
+    a.label("mgr_pin_l")
+    a.emit_hex("30 2A 00 40 06 40 00 26")  # d0 = enemy.X + 38
+    a.emit_hex("B0 6D 00 40")           # cmp.w beam.X, (enemy.X + 38)
+    a.blt("mgr_advance")                # beam.X > enemy.X + 38 -> advance left!
+    a.bra("mgr_draw_full")
+
+    a.label("mgr_cruise")
+    a.emit_hex("2B 6D 00 4C 00 10")     # restore full cruise speed $10(a5) = $4C(a5)
+    a.emit_hex("4A AD 00 94")           # if $94 was cleared by Toguro disengage, restore it!
+    a.bne("mgr_advance")
+    a.move_l_imm_a5(0xFFFFFFFF, 0x94)
+
+    a.label("mgr_advance")
+    a.emit_hex("20 2D 00 10 D1 AD 00 40")  # add.l $10(a5), $40(a5)
+    # Offscreen check with generous +-64px margin for 128px sphere
+    a.emit_hex("30 2D 00 40")
+    a.emit_hex("32 38 A0 12")
+    a.emit(0x0641, 0x0040)
+    a.emit_hex("B0 41")
+    a.bgt("mgr_kill")
+    a.emit_hex("32 38 A0 10")
+    a.emit(0x0441, 0x0040)
+    a.emit_hex("B0 41")
+    a.blt("mgr_kill")
+
+    a.label("mgr_draw_full")
+    a.jsr_abs(FN_DRAW_SPRITE)
+    a.jsr_abs(FN_CHECK_COLLIDE)
+    a.jmp_abs(FN_OBJ_RENDER_RET)
+
+    a.label("mgr_draw_only")
+    a.jsr_abs(FN_CHECK_COLLIDE)
+    a.jmp_abs(FN_OBJ_RENDER_RET)
+
+    # Shared authentic slow-mo KO transition for a2 (Toguro Beam Struggle KO / Guard Chip-KO / Clean KO!)
+    a.label("mgr_force_ko")
+    a.emit_hex("35 7C FF FF 00 78")     # move.w #-1, $78(a2) (authentic KO sentinel)
+    a.movem_save(0xFFFE)
+    a.emit_hex("28 4A")                 # movea.l a2, a4
+    a.jsr_abs(FN_FIGHTER_KO_SFX)        # 0x01FA70: fighter KO scream + $F558=0xA0 slow-mo!
+    a.movem_rest(0x7FFF)
+    a.emit_hex("15 7C 00 05 00 5D")     # $5D(a2) = State 0x05 (Knockback launch)
+    a.emit_hex("15 7C 00 25 00 5F")     # $5F(a2) = Anim 0x25 (KO blowback)
+    a.emit_hex("25 7C 00 00 38 00 00 4C")  # gravity
+    a.emit_hex("25 7C FF FA 00 00 00 14")  # upward launch vy = -6.0
+    a.move_l_imm_d(0x00024000, 0)       # blow away from beam at +-2.25 px/f
+    a.cmpi_b_a5(0, 0x61)
+    a.beq("mgr_ko_vx")
+    a.emit_hex("44 80")
+    a.label("mgr_ko_vx")
+    a.emit_hex("25 40 00 10")           # $10(a2) = launch vx
+    a.emit_hex("42 2A 00 59")           # $59 = 0
+    a.emit_hex("15 7C 00 08 00 5A")     # $5A = 8
+    a.emit_hex("15 7C 00 FF 00 5B")     # $5B = 0xFF
+    a.emit_hex("42 2A 00 60")           # $60 = 0
+    a.emit_hex("42 2A 00 64")           # $64 = 0
+    a.emit_hex("42 2A 00 77")           # $77 = 0
+    a.emit_hex("15 7C 00 20 00 6C")     # $6C = 0x20
+    a.emit_hex("15 7C 00 20 00 6D")     # $6D = 0x20
+
+    a.label("mgr_explode")
+    a.movem_save(0xFFFE)
+    a.emit_hex("3A 2D 00 40")           # d5 = beam X
+    a.emit_hex("3C 2D 00 44")           # d6 = beam Y
+    a.jsr_abs(FN_FX_MEGA_BLAST)         # 0x01FE36 massive Spirit Gun explosion!
+    a.movem_rest(0x7FFF)
+
+    a.label("mgr_kill")
+    a.jmp_abs(FN_OBJ_DESTROY)
+
+    # =========================================================================
+    # D. Helper: forge_spawn_rom_bolt (d0=(vhi<<16)|slot, d2=dx, d3=dy, d4=vx_abs, d6_lo=rom_anim, d7=cram_bits)
+    # =========================================================================
+    a.label("forge_spawn_rom_bolt")
+    a.movem_save(0xFFE0)                # save d0-d7, a0-a2
+    a.move_l_lbl_to_d("sub_obj_forge_bolt", 1)
+    # Compute world X = caster.X +- dx, flip vx if facing left
+    a.emit_hex("3A 02")                 # move.w d2, d5 (save dx in d5.w)
+    a.emit_hex("34 2D 00 40")           # d2 = caster.X
+    a.cmpi_b_a5(0, 0x61)
+    a.beq("fsrb_r")
+    a.emit_hex("94 45")                 # sub.w d5, d2
+    a.emit_hex("44 84")                 # neg.l d4 (flip vx)
+    a.bra("fsrb_y")
+    a.label("fsrb_r")
+    a.emit_hex("D4 45")                 # add.w d5, d2
+    a.label("fsrb_y")
+    a.emit_hex("3A 03")                 # d5.w = dy (negative = up)
+    a.emit_hex("36 2D 00 9C")           # d3 = ground Y
+    a.emit_hex("D6 45")                 # add.w d5, d3
+    a.emit_hex("7A 00")                 # vy = 0
+    # d6 = (facing << 8) | (d6 & 0xFF)
+    a.emit_hex("02 46 00 FF")
+    a.emit_hex("3F 06")                 # move.w d6, -(sp)
+    a.emit_hex("7C 00 1C 2D 00 61 E1 4E")  # d6 = facing << 8
+    a.emit_hex("8C 5F")                 # or.w (sp)+, d6
+    a.emit_hex("3F 07")                 # save cram_bits on stack
+    a.emit_hex("7E 00")                 # d7 = 0
+    a.bsr("spawn_mod_obj")              # returns a1
+    a.move_l_imm_a1(ROM_NATIVE_FX_META, 0x1C)
+    a.move_l_imm_a1(ROM_NATIVE_FX_BANK, 0x20)
+    a.move_l_imm_a1(ROM_NATIVE_FX_ANIM, 0x50)
+    a.move_l_imm_a1(ROM_NATIVE_FX_HBOX, 0x8C)
+    a.emit_hex("30 1F")                 # move.w (sp)+, d0 (cram_bits)
+    a.emit(0x0269, 0x9FFF, 0x0024)      # andi.w #$9FFF, $24(a1)
+    a.emit_hex("81 69 00 24")           # or.w d0, $24(a1)
+    a.movem_rest(0x07FF)
+    a.rts()
+
+    # =========================================================================
+    # E. forge_overcharge_tick: main caster controller (d2=sp_drain, d3=cram_bits, d4=flags, d5=max_ticks)
+    # =========================================================================
+    a.label("forge_overcharge_tick")
+    a.movem_save(0xFFE0)                # save d0-d7, a0-a2
+
+    # 1. On kf==0 && tick==0: init $7C=0 & capture button mode (A=fast, B=normal, C=toggle-charge)
+    a.cmpi_b_a5(0, 0x59)
+    a.bne("foc_not_kf0")
+    a.cmpi_b_a5(0, 0x5B)
+    a.bne("foc_done")
+    a.clr_w_a5(0x7C)
+    a.emit_hex("10 2D 00 71 80 2D 00 73")  # d0 = $71 | $73 (held or pressed)
+    a.emit_hex("08 00 00 06")           # btst #6, d0 (A button?)
+    a.beq("foc_chk_b")
+    a.emit(0x08ED, 0x0001, 0x004D)      # bset #1, $4D(a5) (fast_shot = 1)
+    a.bra("foc_done")
+    a.label("foc_chk_b")
+    a.emit_hex("08 00 00 04")           # btst #4, d0 (B button?)
+    a.bne("foc_done")
+    a.emit_hex("08 00 00 05")           # btst #5, d0 (C button?)
+    a.beq("foc_done")
+    a.emit(0x08ED, 0x0000, 0x004D)      # bset #0, $4D(a5) (mode_c = 1)
+    a.bra("foc_done")
+
+    a.label("foc_not_kf0")
+    # 2. If kf == 4 and not yet fired (bit 2 of $4D == 0): CHARGE STANCE!
+    a.cmpi_b_a5(4, 0x59)
+    a.bne("foc_chk_triple")
+    a.btst_b_a5(2, 0x4D)
+    a.bne("foc_done")
+
+    # Keep kf 4 pinned!
+    a.clr_b_a5(0x5B)
+
+    # Check Cancel: Back pressed (dir bit 2 if facing right, bit 3 if facing left) OR C pressed in A/B mode
+    a.btst_b_a5(0, 0x4D)
+    a.bne("foc_chk_c_can")
+    a.btst_b_a5(5, 0x72)                # C newly pressed cancels A/B charge
+    a.bne("foc_cancel")
+    a.bra("foc_chk_back")
+    a.label("foc_chk_c_can")
+    a.cmpi_b_a5(4, 0x4E)                # after 4 frames in C-mode, pressing C again cancels
+    a.blt("foc_chk_back")
+    a.btst_b_a5(5, 0x72)
+    a.bne("foc_cancel")
+    a.label("foc_chk_back")
+    a.cmpi_b_a5(0, 0x61)
+    a.beq("foc_bk_r")
+    a.btst_b_a5(3, 0x72)                # facing left -> Right pressed = cancel
+    a.bne("foc_cancel")
+    a.bra("foc_chk_rel")
+    a.label("foc_bk_r")
+    a.btst_b_a5(2, 0x72)                # facing right -> Left pressed = cancel
+    a.bne("foc_cancel")
+
+    # Check Release / Fire trigger!
+    a.label("foc_chk_rel")
+    a.btst_b_a5(0, 0x4D)                # mode_c?
+    a.bne("foc_rel_cmode")
+    a.emit_hex("10 2D 00 71 02 00 00 50")  # A or B still held?
+    a.beq("foc_fire")                   # Released -> FIRE!
+    a.bra("foc_do_charge")
+    a.label("foc_rel_cmode")
+    a.emit_hex("10 2D 00 72 02 00 00 50")  # A or B newly pressed?
+    a.beq("foc_do_charge")
+    a.btst_b_a5(6, 0x72)                # A pressed -> fast_shot
+    a.beq("foc_fire")
+    a.emit(0x08ED, 0x0001, 0x004D)
+    a.bra("foc_fire")
+
+    # Still charging! Ensure hand charge orb (+$200) is spawned
+    a.label("foc_do_charge")
+    a.emit_hex("22 4D D3 FC 00 00 02 00")  # a1 = a5 + $200
+    a.emit_hex("4A 69 00 04")           # tst.w $4(a1)
+    a.bne("foc_orb_ok")
+    a.movem_save(0xFFE0)
+    a.emit_hex("3F 03")                 # push cram_bits BEFORE overwriting d3 with caster.Y!
+    a.move_l_imm_d(0x00400200, 0)       # Slot 2 +$200, full vhi=0x0040 (up to 64 tiles!)
+    a.move_l_lbl_to_d("sub_obj_mega_charge", 1)
+    a.emit_hex("34 2D 00 40 36 2D 00 44")
+    a.emit_hex("78 00 7A 00")           # vx=0, vy=0
+    a.emit_hex("7C 00 1C 2D 00 61 E1 4E")  # facing << 8
+    a.emit_hex("7E 00")
+    a.bsr("spawn_mod_obj")
+    a.emit_hex("30 1F")                 # pop cram_bits -> d0
+    a.emit(0x0269, 0x9FFF, 0x0024)
+    a.emit_hex("81 69 00 24")           # or.w d0, $24(a1)
+    a.movem_rest(0x07FF)
+    a.label("foc_orb_ok")
+
+    # Increment charge elapsed counter ($4E)
+    a.cmpi_b_a5(0xFF, 0x4E)
+    a.beq("foc_sp_chk")
+    a.emit_hex("52 2D 00 4E")           # addq.b #1, $4E(a5)
+
+    # Drain SP continuously from Full (223) all the way to Empty (0)!
+    a.label("foc_sp_chk")
+    a.emit_hex("30 2D 00 B8")           # d0 = $B8(a5) (SP)
+    a.beq("foc_chg_sfx")                # SP == 0 -> hold max charged orb!
+    a.emit_hex("B0 42")                 # cmp.w d2, d0 (SP vs sp_drain)
+    a.bge("foc_sp_full")
+    a.emit_hex("32 00")                 # d1 = remaining SP (< sp_drain)
+    a.bra("foc_sp_sub")
+    a.label("foc_sp_full")
+    a.emit_hex("32 02")                 # d1 = sp_drain
+    a.label("foc_sp_sub")
+    a.emit_hex("93 6D 00 B8")           # sub.w d1, $B8(a5)
+    a.emit_hex("D3 6D 00 7C")           # add.w d1, $7C(a5)
+    a.cmpi_w_a5(223, 0x7C)
+    a.ble("foc_chg_sfx")
+    a.move_w_imm_a5(223, 0x7C)
+
+    # Charge SFX every 4f + Overcharge ground dust & screen tremble every 8f when $7C >= 125!
+    a.label("foc_chg_sfx")
+    a.emit_hex("10 2D 00 4F 02 00 00 03")
+    a.bne("foc_done")
+    a.emit_hex("11 FC 00 A6 A0 30")     # Rei-Gun charge pulse SFX $A6
+    a.cmpi_w_a5(125, 0x7C)
+    a.blt("foc_done")
+    a.emit_hex("10 2D 00 4F 02 00 00 07")
+    a.bne("foc_done")
+    a.movem_save(0xFFFE)
+    a.jsr_abs(FN_FX_GROUND_DUST)        # arena ground shockwave while overcharging!
+    a.movem_rest(0x7FFF)
+    a.emit_hex("31 FC 00 02 F5 68")
+    a.emit_hex("31 FC 00 80 F5 6A")
+    a.bra("foc_done")
+
+    # Cancel charge cleanly (use real FN_OBJ_DESTROY on +$200 so all 0x100 bytes zero out cleanly!)
+    a.label("foc_cancel")
+    a.emit_hex("4A 6D 02 04")           # tst.w $204(a5)
+    a.beq("foc_can_no_orb")
+    a.movem_save(0xFFFE)
+    a.emit_hex("DB FC 00 00 02 00")     # adda.l #$200, a5
+    a.jsr_abs(FN_OBJ_DESTROY)           # cleanly zeroes all 0x100 bytes of Slot 2!
+    a.movem_rest(0x7FFF)
+    a.label("foc_can_no_orb")
+    a.clr_w_a5(0x7C)
+    a.emit(0x08ED, 0x0002, 0x004D)      # bset #2, $4D(a5) (fired/done)
+    a.move_b_imm_a5(8, 0x59)            # jump to recovery kf 8
+    a.clr_b_a5(0x5B)
+    a.bra("foc_done")
+
+    # =========================================================================
+    # FIRE! Destroy hand orb cleanly via FN_OBJ_DESTROY, advance to kf 5, branch: Triple / Mid / Giant!
+    # =========================================================================
+    a.label("foc_fire")
+    a.emit_hex("4A 6D 02 04")           # tst.w $204(a5)
+    a.beq("foc_fire_no_orb")
+    a.movem_save(0xFFFE)
+    a.emit_hex("DB FC 00 00 02 00")     # adda.l #$200, a5
+    a.jsr_abs(FN_OBJ_DESTROY)           # cleanly zeroes all 0x100 bytes of Slot 2!
+    a.movem_rest(0x7FFF)
+    a.label("foc_fire_no_orb")
+    a.emit(0x08ED, 0x0002, 0x004D)      # bset #2, $4D(a5) (fired_flag = 1)
+    a.move_b_imm_a5(5, 0x59)            # advance to firing kf 5
+    a.clr_b_a5(0x5B)
+
+    a.emit_hex("30 2D 00 7C")           # d0 = charge (0..223)
+    # Branch A: Overcharged Giant Spirit Gun ($7C >= 125)?
+    a.emit(0x0C40, 125)
+    a.bge("foc_fire_giant")
+
+    # Branch B: Quick Tap Normal 3-Shot Rei-Gun ($7C <= 12 and triple enabled)?
+    a.emit_hex("08 04 00 00")           # btst #0, d4 (triple_normal_shots)
+    a.beq("foc_fire_mid")
+    a.emit(0x0C40, 12)
+    a.bgt("foc_fire_mid")
+
+    # *** NORMAL 3-SHOT REI-GUN: Shot 1 now (Slot 1), Shot 2 @ kf5 t4, Shot 3 @ kf6 t2! ***
+    a.emit(0x08ED, 0x0003, 0x004D)      # bset #3, $4D(a5) (triple_mode = 1)
+    a.emit_hex("3E 03")                 # d7 = cram_bits (MUST copy BEFORE overwriting d3 with dy!)
+    a.move_l_imm_d(0x00400100, 0)       # Slot 1 +$100, vhi=0x0040
+    a.move_w_imm_d(30, 2)               # dx = +30
+    a.move_w_imm_d(0xFFDA, 3)           # dy = -38
+    a.move_l_imm_d(_f1616(7.5), 4)
+    a.btst_b_a5(1, 0x4D)                # A (fast) or B (normal)?
+    a.bne("foc_s1_spd")
+    a.move_l_imm_d(_f1616(6.25), 4)
+    a.label("foc_s1_spd")
+    a.move_w_imm_d(1, 6)                # ROM FX_ANIM #1 (Rei-Gun Lv2 crisp bolt)
+    a.bsr("forge_spawn_rom_bolt")
+    a.clr_w_a5(0x7C)
+    a.bra("foc_done")
+
+    # *** MID-CHARGED VANILLA REI-GUN (Lv2..Lv8, 13 <= $7C <= 124) ***
+    a.label("foc_fire_mid")
+    a.emit_hex("E8 48")                 # lsr.w #4, d0 -> 0..7
+    a.emit(0x0C40, 7)
+    a.ble("foc_mid_ok")
+    a.move_w_imm_d(7, 0)
+    a.label("foc_mid_ok")
+    a.emit_hex("3C 00")                 # d6 = rom_fx_anim (0..7)
+    a.emit_hex("3E 03")                 # d7 = cram_bits (MUST copy BEFORE overwriting d3 with dy!)
+    a.move_l_imm_d(0x00400100, 0)       # Slot 1
+    a.move_w_imm_d(30, 2)               # dx = +30
+    a.move_w_imm_d(0xFFDA, 3)           # dy = -38
+    a.move_l_imm_d(_f1616(6.25), 4)
+    a.btst_b_a5(1, 0x4D)
+    a.bne("foc_mid_spd")
+    a.move_l_imm_d(_f1616(4.5), 4)
+    a.label("foc_mid_spd")
+    a.bsr("forge_spawn_rom_bolt")
+    a.clr_w_a5(0x7C)
+    a.bra("foc_done")
+
+    # *** OVERCHARGED COLOSSAL GIANT REI-GUN (Lv9 80x80 / Lv10 96x96 / Lv11 MAX 128x128!) ***
+    a.label("foc_fire_giant")
+    # Save feature flags (d4), cram_bits (d3), max_ticks (d5) before spawning!
+    # Determine tier: d1 = tier (0/1/2), d6 = fx_anim (89/90/91), d7 = energy, a0_lo = dy
+    a.emit(0x0C40, 190)
+    a.blt("foc_g_chk10")
+    # Tier 2: Lv11 MAX (128x128)
+    a.move_w_imm_d(2, 1)                # tier = 2
+    a.move_w_imm_d(FX_ANIM_OVERCHARGE_LV11, 6)
+    a.emit_hex("3E 05")                 # energy = max_grind_ticks (default 46 -> 276 HP Toguro drain!)
+    a.movea_l_imm(0, 58)                # dy_up = 58
+    a.bra("foc_g_spawn")
+
+    a.label("foc_g_chk10")
+    a.emit(0x0C40, 155)
+    a.blt("foc_g_t9")
+    # Tier 1: Lv10 (96x96)
+    a.move_w_imm_d(1, 1)                # tier = 1
+    a.move_w_imm_d(FX_ANIM_OVERCHARGE_LV10, 6)
+    a.emit_hex("3E 05")                 # energy = max_ticks * 5 / 8 (~28)
+    a.emit_hex("E2 4F")                 # lsr.w #1, d7 (0.5x)
+    a.emit(0x0647, 5)                   # + 5 -> ~28
+    a.movea_l_imm(0, 52)                # dy_up = 52
+    a.bra("foc_g_spawn")
+
+    a.label("foc_g_t9")
+    # Tier 0: Lv9 (80x80)
+    a.move_w_imm_d(0, 1)                # tier = 0
+    a.move_w_imm_d(FX_ANIM_OVERCHARGE_LV9, 6)
+    a.emit_hex("3E 05")                 # energy = max_ticks * 3 / 8 (~18)
+    a.emit_hex("E4 4F")                 # lsr.w #2, d7 (0.25x)
+    a.emit(0x0647, 6)                   # + 6 -> ~17
+    a.movea_l_imm(0, 46)                # dy_up = 46
+
+    a.label("foc_g_spawn")
+    # Pack $4A(a1) byte = tier | (d4 & 0x30) (guard_grind bit4, toguro_clash bit5) into stack!
+    a.emit_hex("02 44 00 30")           # d4 &= 0x30
+    a.emit_hex("82 44")                 # or.w d4, d1 -> combined $4A byte!
+    a.emit_hex("3F 01")                 # push combined $4A byte
+    a.emit_hex("3F 03")                 # push cram_bits
+    a.emit_hex("3F 08")                 # push dy_up (move.w a0, -(sp))
+
+    a.move_l_imm_d(0x00400100, 0)       # Slot 1 +$100, full 64-tile VRAM window vhi=0x0040!
+    a.move_l_lbl_to_d("sub_obj_mega_reigun", 1)
+    a.emit_hex("34 2D 00 40")           # d2 = caster.X
+    a.emit_hex("36 2D 00 9C")           # d3 = ground.Y
+    a.emit_hex("96 5F")                 # sub.w (sp)+, d3 (Y = ground.Y - dy_up)
+    a.move_l_imm_d(_f1616(4.25), 4)     # heavy relentless cruise speed (A = 4.25, B = 3.5)
+    a.btst_b_a5(1, 0x4D)
+    a.bne("foc_g_dir")
+    a.move_l_imm_d(_f1616(3.5), 4)
+    a.label("foc_g_dir")
+    a.cmpi_b_a5(0, 0x61)
+    a.beq("foc_g_r")
+    a.emit_hex("44 84")                 # neg.l d4 (facing left)
+    a.emit(0x0442, 46)                  # X -= 46
+    a.bra("foc_g_go")
+    a.label("foc_g_r")
+    a.emit(0x0642, 46)                  # X += 46
+    a.label("foc_g_go")
+    a.emit_hex("7A 00")                 # vy = 0
+    a.emit_hex("3F 06")                 # save fx_anim (89/90/91)
+    a.emit_hex("7C 00 1C 2D 00 61 E1 4E")  # d6 = facing << 8
+    a.emit_hex("8C 5F")                 # d6 |= fx_anim
+    a.bsr("spawn_mod_obj")              # spawns a1 with arena FX tables & $48(a1) = d7 (energy)!
+    # Configure sub_obj_mega_reigun fields on a1:
+    a.emit_hex("23 44 00 4C")           # $4C(a1) = base_vx
+    a.emit_hex("30 1F")                 # pop cram_bits
+    a.emit(0x0269, 0x9FFF, 0x0024)      # set CRAM Line 2!
+    a.emit_hex("81 69 00 24")
+    a.emit_hex("30 1F")                 # pop combined $4A flags+tier
+    a.emit_hex("13 40 00 4A")           # move.b d0, $4A(a1)
+    a.clr_b_a1(0x4B)                    # grind_cd = 0
+    a.move_b_imm_a1(1, 0x4E)            # struggle_cd = 1 (first clash tick hits immediately!)
+    a.clr_b_a1(0x4F)                    # life_tick = 0
+    a.clr_w_a5(0x7C)                    # clear caster charge
+    # Launch shockwave dust + flash + screen shake!
+    a.movem_save(0xFFFE)
+    a.jsr_abs(FN_FX_GROUND_DUST)
+    a.emit_hex("3A 29 00 40 3C 29 00 44")
+    a.jsr_abs(FN_FX_HIT_SPARK)
+    a.movem_rest(0x7FFF)
+    a.emit_hex("31 FC 00 0A F5 68")     # launch screen shake = 10f
+    a.emit_hex("31 FC 02 00 F5 6A")
+    a.bra("foc_done")
+
+    # 3. Staggered Shot 2 (@ kf5, tick 4) & Shot 3 (@ kf6, tick 2) when triple_mode (bit 3 of $4D) is set!
+    a.label("foc_chk_triple")
+    a.btst_b_a5(3, 0x4D)
+    a.beq("foc_done")
+    a.cmpi_b_a5(5, 0x59)
+    a.bne("foc_chk_s3")
+    a.cmpi_b_a5(4, 0x5B)
+    a.bne("foc_done")
+    # Shot 2: Slot 2 +$200 (vhi=0x0058), upper-mid horizontal stream
+    a.emit_hex("3E 03")                 # d7 = cram_bits (BEFORE overwriting d3!)
+    a.move_l_imm_d(0x00580200, 0)
+    a.move_w_imm_d(26, 2)               # dx = +26
+    a.move_w_imm_d(0xFFD0, 3)           # dy = -48
+    a.move_l_imm_d(_f1616(7.0), 4)
+    a.btst_b_a5(1, 0x4D)
+    a.bne("foc_s2_spd")
+    a.move_l_imm_d(_f1616(5.75), 4)
+    a.label("foc_s2_spd")
+    a.move_w_imm_d(1, 6)                # ROM FX_ANIM #1
+    a.bsr("forge_spawn_rom_bolt")
+    a.bra("foc_done")
+
+    a.label("foc_chk_s3")
+    a.cmpi_b_a5(6, 0x59)
+    a.bne("foc_done")
+    a.cmpi_b_a5(2, 0x5B)
+    a.bne("foc_done")
+    # Shot 3: Slot 3 +$300 (vhi=0x0070), lower-mid punchier finisher bolt!
+    a.emit_hex("3E 03")                 # d7 = cram_bits (BEFORE overwriting d3!)
+    a.move_l_imm_d(0x00700300, 0)
+    a.move_w_imm_d(26, 2)               # dx = +26
+    a.move_w_imm_d(0xFFE6, 3)           # dy = -26
+    a.move_l_imm_d(_f1616(6.5), 4)
+    a.btst_b_a5(1, 0x4D)
+    a.bne("foc_s3_spd")
+    a.move_l_imm_d(_f1616(5.25), 4)
+    a.label("foc_s3_spd")
+    a.move_w_imm_d(2, 6)                # ROM FX_ANIM #2 (slightly bigger 3rd shot!)
+    a.bsr("forge_spawn_rom_bolt")
+
+    a.label("foc_done")
+    a.movem_rest(0x07FF)
+    a.rts()
+
+
+def emit_skill_forge_helpers(a: Any, *, skills: dict[str, Any] | None = None) -> None:
+    """Emit shared Skill-Forge 68000 subroutines into `arena['engine']` (only emitted when needed!).
+
+    Subroutines emitted:
+      - `sub_obj_forge_bolt`: Enhanced projectile sub-object supporting custom OR ROM-native FX,
+        optional gravity (`$4C.l`), Y-homing (`$4A bit 1`, `$54.l`), pierce (`$4A bit 0`), and
+        die-on-anim-end (`$4A bit 2`).
+      - `forge_pick_auto_slot`: Advances `$4E(a5)` (0->1->2->0) and returns `0x0100 / 0x0200 / 0x0300` in `d0.w`.
+      - `forge_time_stop`: Writes `d0.b` freeze frames into `$69(a1)` for every active enemy fighter.
+      - `forge_reflect_scan`: Scans all 12 fighter sub-object slots (`$FF8400..$FF9000` + `$100/$200/$300`)
+        and reflects matching enemy projectiles in-place!
+    """
+    # 1. sub_obj_forge_bolt
+    a.label("sub_obj_forge_bolt")
+    a.emit_hex("4A 38 F5 50")           # tst.b $f550.w
+    a.bmi("fgb_draw")
+    a.emit_hex("4A 38 F5 5A")           # tst.b $f55a.w
+    a.bne("fgb_draw")
+    a.clr_b_a5(0x6A)
+    a.jsr_abs(FN_FX_ANIM_TICK)
+
+    a.cmpi_b_a5(1, 0x60)
+    a.bne("fgb_no_end")
+    a.btst_b_a5(2, 0x4B)                # bit 2 = die_on_anim_end
+    a.bne("fgb_kill")
+    a.clr_b_a5(0x60)
+    a.clr_b_a5(0x59)
+    a.label("fgb_no_end")
+
+    a.btst_b_a5(0, 0x4B)                # bit 0 = pierce
+    a.bne("fgb_move")
+    a.emit_hex("10 2D 00 89")           # move.b $89(a5), d0
+    a.emit_hex("02 00 00 19")           # andi.b #$19, d0
+    a.bne("fgb_kill")
+
+    a.label("fgb_move")
+    a.emit_hex("20 2D 00 4C")           # move.l $4C(a5), d0 (gravity)
+    a.beq("fgb_no_grav")
+    a.emit_hex("D1 AD 00 14")           # add.l d0, $14(a5)
+    a.label("fgb_no_grav")
+
+    a.btst_b_a5(1, 0x4B)                # bit 1 = homing_y
+    a.beq("fgb_no_hom")
+    a.movem_save(0xC020)                # save d0, d1, a2
+    a.bsr("find_enemy")
+    a.emit_hex("20 0A")
+    a.beq("fgb_hom_done")
+    a.emit_hex("30 2A 00 44")
+    a.emit(0x0440, 0x001C)              # targetY = enemyY - 28
+    a.emit_hex("22 2D 00 54")           # d1 = homing accel (MUST load BEFORE cmp.w because 68K move sets CCR!)
+    a.emit_hex("B0 6D 00 44")           # cmp.w $44(a5), d0 -> (targetY - myY)
+    a.beq("fgb_hom_done")
+    a.bgt("fgb_hom_down")
+    a.emit_hex("93 AD 00 14")           # targetY < myY -> steer UP (sub accel)
+    a.bra("fgb_hom_done")
+    a.label("fgb_hom_down")
+    a.emit_hex("D3 AD 00 14")           # targetY > myY -> steer DOWN (add accel)
+    a.label("fgb_hom_done")
+    a.movem_rest(0x0403)
+    a.label("fgb_no_hom")
+
+    a.emit_hex("20 2D 00 10 D1 AD 00 40")
+    a.emit_hex("20 2D 00 14 D1 AD 00 44")
+
+    a.emit_hex("4A AD 00 14")
+    a.ble("fgb_chk_x")
+    a.emit_hex("30 2D 00 9C B0 6D 00 44")
+    a.ble("fgb_kill")
+
+    a.label("fgb_chk_x")
+    a.emit_hex("30 2D 00 40")
+    a.emit_hex("32 38 A0 12")
+    a.emit(0x0641, 0x0028)
+    a.emit_hex("B0 41")
+    a.bgt("fgb_kill")
+    a.emit_hex("32 38 A0 10")
+    a.emit(0x0441, 0x0028)
+    a.emit_hex("B0 41")
+    a.blt("fgb_kill")
+
+    a.label("fgb_draw")
+    a.jsr_abs(FN_DRAW_SPRITE)
+    a.jsr_abs(FN_CHECK_COLLIDE)
+    a.jmp_abs(FN_OBJ_RENDER_RET)
+
+    a.label("fgb_kill")
+    a.jmp_abs(FN_OBJ_DESTROY)
+
+    # 2. forge_pick_auto_slot -> d0.l = (disjoint_vhi << 16) | slot_off
+    #    slot 1: 0x0040_0100, slot 2: 0x0058_0200, slot 3: 0x0070_0300 (zero VRAM tile overlap!)
+    a.label("forge_pick_auto_slot")
+    a.emit_hex("70 00 10 2D 00 4E")
+    a.emit_hex("52 00")
+    a.emit_hex("0C 00 00 03")
+    a.blt("fpas_ok")
+    a.emit_hex("70 00")
+    a.label("fpas_ok")
+    a.emit_hex("1B 40 00 4E")
+    a.emit_hex("0C 00 00 00")
+    a.bne("fpas_s2")
+    a.move_l_imm_d(0x00400100, 0)
+    a.rts()
+    a.label("fpas_s2")
+    a.emit_hex("0C 00 00 01")
+    a.bne("fpas_s3")
+    a.move_l_imm_d(0x00580200, 0)
+    a.rts()
+    a.label("fpas_s3")
+    a.move_l_imm_d(0x00700300, 0)
+    a.rts()
+
+    # 3. forge_time_stop: d0.b = freeze frames -> $69(a1) on all active enemies
+    a.label("forge_time_stop")
+    a.movem_save(0xE040)                # save d0-d2, a1
+    a.movea_l_imm(1, 0x00FF8400)
+    a.emit_hex("72 03")                 # moveq #3, d1
+    a.label("fts_loop")
+    a.emit_hex("B3 CD")                 # cmpa.l a5, a1
+    a.beq("fts_next")
+    a.emit_hex("4A 69 00 04")           # tst.w $4(a1)
+    a.beq("fts_next")
+    a.emit_hex("14 2D 00 6E")           # move.b $6E(a5), d2
+    a.emit_hex("B4 29 00 6E")           # cmp.b $6E(a1), d2
+    a.beq("fts_next")
+    a.emit_hex("13 40 00 69")           # move.b d0, $69(a1)
+    a.label("fts_next")
+    a.emit_hex("D3 FC 00 00 04 00")     # adda.l #$400, a1
+    a._branch(0x51C9, "fts_loop")       # dbra d1, fts_loop
+    a.movem_rest(0x0207)                # restore d0-d2, a1
+    a.rts()
+
+    # 4. forge_reflect_scan: Spirit Mirror Reflector!
+    a.label("forge_reflect_scan")
+    a.movem_save(0xFFF0)                # save d0-d7, a0-a3
+    a.movea_l_imm(0, 0x00FF8400)
+    a.emit_hex("2F 3C 00 00 00 03")     # move.l #3, -(sp)
+    a.label("frs_f_loop")
+    a.emit_hex("22 48")                 # movea.l a0, a1
+    a.emit_hex("D3 FC 00 00 01 00")     # adda.l #$100, a1
+    a.emit_hex("2F 3C 00 00 00 02")     # move.l #2, -(sp)
+    a.label("frs_s_loop")
+
+    a.emit_hex("4A 69 00 04")           # tst.w $4(a1)
+    a.beq("frs_s_next")
+    a.emit_hex("10 2D 00 6E")           # move.b $6E(a5), d0
+    a.emit_hex("B0 29 00 6E")           # cmp.b $6E(a1), d0
+    a.beq("frs_s_next")
+    a.emit_hex("30 2D 00 9C")           # move.w $9C(a5), d0
+    a.emit_hex("B0 69 00 9C")           # cmp.w $9C(a1), d0
+    a.bne("frs_s_next")
+    a.emit_hex("4A A9 00 10")           # tst.l $10(a1) (moving projectile)
+    a.beq("frs_s_next")
+
+    a.emit_hex("30 29 00 40")           # d0 = proj.X - caster.X
+    a.emit_hex("90 6D 00 40")
+    a.cmpi_b_a5(0, 0x61)
+    a.beq("frs_dx_ok")
+    a.emit_hex("44 40")                 # neg.w d0
+    a.label("frs_dx_ok")
+    a.emit_hex("B0 42")                 # cmp.w d2, d0 (<= front_range)
+    a.bgt("frs_s_next")
+    a.emit_hex("32 03 44 41")           # d1 = -back_range
+    a.emit_hex("B0 41")
+    a.blt("frs_s_next")
+
+    a.emit_hex("30 29 00 44")           # d0 = |proj.Y - (caster.Y - 24)|
+    a.emit_hex("32 2D 00 44")
+    a.emit(0x0441, 0x0018)
+    a.emit_hex("90 41")
+    a.bge("frs_dy_pos")
+    a.emit_hex("44 40")
+    a.label("frs_dy_pos")
+    a.emit_hex("B0 44")                 # cmp.w d4, d0 (<= range_y)
+    a.bgt("frs_s_next")
+
+    # Reflect!
+    a.emit_hex("13 6D 00 6E 00 6E")     # $6E(a1) = $6E(a5)
+    a.emit_hex("10 2D 00 70 52 00 13 40 00 70")  # $70(a1) = $70(a5) + 1
+    a.emit_hex("20 29 00 10 44 80")     # d0 = -$10(a1)
+    a.emit_hex("32 05 02 41 00 03")     # d1 = d5 & 3
+    a.beq("frs_spd_store")
+    a.emit_hex("0C 41 00 01")
+    a.bne("frs_spd_15")
+    a.emit_hex("22 00 E4 81 D0 81")     # 1.25x
+    a.bra("frs_spd_store")
+    a.label("frs_spd_15")
+    a.emit_hex("0C 41 00 02")
+    a.bne("frs_spd_20")
+    a.emit_hex("22 00 E2 81 D0 81")     # 1.5x
+    a.bra("frs_spd_store")
+    a.label("frs_spd_20")
+    a.emit_hex("D0 80")                 # 2.0x
+    a.label("frs_spd_store")
+    a.emit_hex("23 40 00 10")           # $10(a1) = d0
+
+    a.emit_hex("08 05 00 02")           # btst #2, d5 (negate_vy)
+    a.beq("frs_no_nvy")
+    a.emit_hex("44 A9 00 14")           # neg.l $14(a1)
+    a.label("frs_no_nvy")
+
+    a.emit_hex("0A 29 00 01 00 61")     # eori.b #1, $61(a1)
+    a.move_l_imm_a1(0xFFFFFFFF, 0x94)   # reset hit-target mask
+    a.clr_b_a1(0x89)                    # clear projectile hit flags
+    a.emit_hex("08 AD 00 02 00 89")     # bclr.b #2, $89(a5) (protect caster)
+
+    a.emit_hex("4A 46")                 # tst.w d6 (sp_gain)
+    a.ble("frs_no_sp")
+    a.emit_hex("30 2D 00 B8 D0 46")     # d0 = $B8(a5) + sp_gain
+    a.emit(0x0C40, 0x00DF)
+    a.ble("frs_sp_ok")
+    a.emit(0x303C, 0x00DF)
+    a.label("frs_sp_ok")
+    a.emit_hex("3B 40 00 B8")
+    a.label("frs_no_sp")
+
+    a.emit_hex("4A 47")                 # tst.w d7 (set_flag_bit >= 0?)
+    a.bmi("frs_no_flg")
+    a.emit_hex("30 07")                 # move.w d7, d0
+    a.emit_hex("01 ED 00 4D")           # bset.b d0, $4D(a5)
+    a.label("frs_no_flg")
+
+    a.emit_hex("08 05 00 03")           # btst #3, d5 (flash)
+    a.beq("frs_s_next")
+    a.movem_save(0xFFFE)                # save d0-d7, a0-a6
+    a.emit_hex("3A 29 00 40")           # move.w $40(a1), d5
+    a.emit_hex("3C 29 00 44")           # move.w $44(a1), d6
+    a.jsr_abs(FN_FX_HIT_SPARK)
+    a.movem_rest(0x7FFF)                # restore d0-d7, a0-a6
+
+    a.label("frs_s_next")
+    a.emit_hex("D3 FC 00 00 01 00")
+    a.emit_hex("53 97")                 # subq.l #1, (sp)
+    a.bge("frs_s_loop")
+    a.emit_hex("58 8F")                 # addq.l #4, sp
+
+    a.emit_hex("D1 FC 00 00 04 00")
+    a.emit_hex("53 97")
+    a.bge("frs_f_loop")
+    a.emit_hex("58 8F")
+
+    a.movem_rest(0x0FFF)
+    a.rts()
+
+    if _skills_use_overcharge(skills):
+        emit_overcharge_spirit_gun_helpers(a)
+
+
+def emit_custom_script_handler(
+    a: Any,
+    slot_idx: int,
+    sk: dict[str, Any],
+    *,
+    is_air: bool,
+    exit_lbl: str,
+    voice_codes: list[int] | None = None,
+) -> None:
+    """Compile one `behavior == 'custom_script'` skill into native 68000 machine code!"""
+    script = validate_and_normalize_skill_script(sk.get("script"))
+    uid = f"fg{slot_idx}"
+    fx_anim = FX_ANIM_SKILL_BASE + slot_idx
+    fx_key = sk.get("fx_sprite", "proj_orb")
+    spec = FX_SPEC_BY_KEY.get(fx_key, FX_SPEC_BY_KEY["proj_orb"])
+    vhi = 0x0040 if ((spec["w"] // 8) * (spec["h"] // 8)) > 16 else 0x0070
+
+    # Auto-reset scratch bytes ($4D flags, $4E auto-slot cursor, $4F elapsed ticks) on kf==0 && tick==0!
+    a.cmpi_b_a5(0, 0x59)
+    a.bne(f"{uid}_not_init")
+    a.cmpi_b_a5(0, 0x5B)
+    a.bne(f"{uid}_not_init")
+    a.clr_b_a5(0x4D)
+    a.clr_b_a5(0x4E)
+    a.clr_b_a5(0x4F)
+    a.label(f"{uid}_not_init")
+
+    # Emit each rule sequentially (each rule jumps to next rule label if its `when` gate does not match)
+    for ri, rule in enumerate(script["rules"]):
+        r_lbl = f"{uid}_r{ri}"
+        n_lbl = f"{uid}_r{ri + 1}"
+        when = rule["when"]
+        wtype = when["type"]
+        once_flg = when.get("once_flag")
+
+        a.label(r_lbl)
+        if once_flg is not None:
+            a.btst_b_a5(once_flg, 0x4D)
+            a.bne(n_lbl)
+
+        # --- Condition gate ---
+        if wtype == "on_enter":
+            a.cmpi_b_a5(0, 0x59)
+            a.bne(n_lbl)
+            a.cmpi_b_a5(0, 0x5B)
+            a.bne(n_lbl)
+        elif wtype == "at_kf":
+            a.cmpi_b_a5(when["kf"], 0x59)
+            a.bne(n_lbl)
+            a.cmpi_b_a5(when["tick"], 0x5B)
+            a.bne(n_lbl)
+        elif wtype == "kf_range":
+            a.emit_hex("10 2D 00 59")   # move.b $59(a5), d0
+            if when["min_kf"] > 0:
+                a.emit(0x0C00, when["min_kf"] & 0xFF)
+                a.blt(n_lbl)
+            a.emit(0x0C00, when["max_kf"] & 0xFF)
+            a.bgt(n_lbl)
+            ev = when.get("every_n", 1)
+            if ev > 1:
+                # Check ($4F % ev) == 0 via divu.w #ev, d0; swap d0; tst.w d0
+                a.emit_hex("70 00 10 2D 00 4F")
+                a.emit(0x80FC, ev & 0xFFFF)  # divu.w #ev, d0
+                a.emit_hex("48 40 4A 40")    # swap d0; tst.w d0
+                a.bne(n_lbl)
+        elif wtype == "on_hit_confirm":
+            a.btst_b_a5(0, 0x89)
+            a.beq(n_lbl)
+        elif wtype == "on_guard_or_hit":
+            a.emit_hex("10 2D 00 89 02 00 00 09")  # bit 0 | bit 3
+            a.beq(n_lbl)
+        elif wtype == "on_got_hit":
+            a.btst_b_a5(2, 0x89)
+            a.beq(n_lbl)
+        elif wtype == "on_button_press":
+            mask = {"B": 0x10, "C": 0x20, "A": 0x40, "A_OR_B": 0x50, "ANY": 0x70}[when["buttons"]]
+            a.emit_hex("10 2D 00 72")
+            a.emit(0x0200, mask)        # andi.b #mask, d0
+            a.beq(n_lbl)
+        elif wtype == "on_dir_held":
+            dr = when["dir"]
+            if dr in ("U", "D", "L", "R"):
+                bit = {"U": 0, "D": 1, "L": 2, "R": 3}[dr]
+                a.btst_b_a5(bit, 0x71)
+                a.beq(n_lbl)
+            else:
+                # Facing-aware Forward (F) / Back (B): facing==0(right) -> R=bit3, L=bit2; facing==1(left) -> swapped
+                a.cmpi_b_a5(0, 0x61)
+                a.beq(f"{r_lbl}_dr")
+                a.btst_b_a5(2 if dr == "F" else 3, 0x71)
+                a.beq(n_lbl)
+                a.bra(f"{r_lbl}_dok")
+                a.label(f"{r_lbl}_dr")
+                a.btst_b_a5(3 if dr == "F" else 2, 0x71)
+                a.beq(n_lbl)
+                a.label(f"{r_lbl}_dok")
+        elif wtype == "on_flag":
+            a.btst_b_a5(when["flag"], 0x4D)
+            if when["value"] == 1:
+                a.beq(n_lbl)
+            else:
+                a.bne(n_lbl)
+
+        if once_flg is not None:
+            a.emit(0x08ED, once_flg & 0xFF, 0x004D)  # bset.b #once_flg, $4D(a5)
+
+        # --- Actions ---
+        for ai, act in enumerate(rule["actions"]):
+            auid = f"{r_lbl}_a{ai}"
+            op = act["op"]
+
+            if op == "reflect_projectiles":
+                boost_code = {"1.0x": 0, "1.25x": 1, "1.5x": 2, "2.0x": 3}[act["speed_boost"]]
+                flgs = boost_code | (0x04 if act["negate_vy"] else 0) | (0x08 if act["flash"] else 0)
+                sflg = act.get("set_flag")
+                a.movem_save(0x3F00)    # save d2-d7
+                a.move_w_imm_d(act["front_range"], 2)
+                a.move_w_imm_d(act["back_range"], 3)
+                a.move_w_imm_d(act["range_y"], 4)
+                a.move_w_imm_d(flgs, 5)
+                a.move_w_imm_d(act["sp_gain"], 6)
+                a.move_w_imm_d(sflg if sflg is not None else 0xFFFF, 7)
+                a.bsr("forge_reflect_scan")
+                a.movem_rest(0x00FC)    # restore d2-d7
+
+            elif op == "spawn_projectile":
+                a.movem_save(0xFFE0)    # save d0-d7, a0-a2
+                # Compute slot offset & disjoint VRAM offset into d0.l = (slot_vhi << 16) | slot_off
+                if act["slot"] == "auto":
+                    a.bsr("forge_pick_auto_slot")   # d0.l = 0x00400100 / 0x00580200 / 0x00700300
+                else:
+                    sl_num = int(act["slot"])
+                    slot_off = sl_num * 0x0100
+                    slot_vhi = {1: 0x0040, 2: 0x0058, 3: 0x0070}.get(sl_num, vhi)
+                    a.move_l_imm_d((slot_vhi << 16) | slot_off, 0)
+                a.move_l_lbl_to_d("sub_obj_forge_bolt", 1)
+                a.emit_hex("34 2D 00 40")           # d2.w = caster X
+                a.emit_hex("36 2D 00 44" if is_air else "36 2D 00 9C")  # d3.w = caster Y / ground Y
+                dy = int(act["dy"])
+                if dy < 0:
+                    a.emit(0x0443, (-dy) & 0xFFFF)  # subi.w #-dy, d3
+                elif dy > 0:
+                    a.emit(0x0643, dy & 0xFFFF)     # addi.w #dy, d3
+                a.move_l_imm_d(_f1616(act["vx"]), 4)
+                a.move_l_imm_d(_f1616(act["vy"]), 5)
+                dx = int(act["dx"])
+                a.cmpi_b_a5(0, 0x61)
+                a.beq(f"{auid}_r")
+                a.emit_hex("44 84")                 # neg.l d4 (flip vx)
+                if dx > 0:
+                    a.emit(0x0442, dx & 0xFFFF)
+                elif dx < 0:
+                    a.emit(0x0642, (-dx) & 0xFFFF)
+                a.bra(f"{auid}_go")
+                a.label(f"{auid}_r")
+                if dx > 0:
+                    a.emit(0x0642, dx & 0xFFFF)
+                elif dx < 0:
+                    a.emit(0x0442, (-dx) & 0xFFFF)
+                a.label(f"{auid}_go")
+                use_anim = act["rom_fx_anim"] if act["fx_source"] == "rom_native" else fx_anim
+                a.emit_hex("7C 00 1C 2D 00 61 E1 4E")  # d6 = (facing << 8)
+                a.emit(0x0046, use_anim & 0xFF)        # ori.w #use_anim, d6
+                a.emit_hex("7E 00")
+                a.bsr("spawn_mod_obj")                 # returns a1 = spawned sub-obj!
+                # Configure forge_bolt flags ($4A.w), gravity ($4C.l), homing ($54.l)
+                bflags = (1 if act["pierce"] else 0) | (2 if act["homing_y"] > 0 else 0) | (4 if act["die_on_anim_end"] else 0)
+                if bflags:
+                    a.move_w_imm_a1(bflags, 0x4A)
+                if act["gravity"] != 0.0:
+                    a.move_l_imm_a1(_f1616(act["gravity"]), 0x4C)
+                if act["homing_y"] > 0.0:
+                    a.move_l_imm_a1(_f1616(act["homing_y"]), 0x54)
+                # If ROM native FX requested, rebind a1 to genuine 1994 global FX tables + CRAM Line!
+                if act["fx_source"] == "rom_native":
+                    a.move_l_imm_a1(ROM_NATIVE_FX_META, 0x1C)
+                    a.move_l_imm_a1(ROM_NATIVE_FX_BANK, 0x20)
+                    a.move_l_imm_a1(ROM_NATIVE_FX_ANIM, 0x50)
+                    a.move_l_imm_a1(ROM_NATIVE_FX_HBOX, 0x8C)
+                    cram_bits = (int(act["cram_line"]) & 3) << 13
+                    a.emit(0x0269, 0x9FFF, 0x0024)  # andi.w #$9FFF, $24(a1)
+                    a.emit(0x0069, cram_bits, 0x0024)  # ori.w #cram_bits, $24(a1)
+                a.movem_rest(0x07FF)
+
+            elif op == "spawn_fx_burst":
+                kd = act["kind"]
+                if kd == "dash_dust":
+                    a.movem_save(0xFFFE); a.jsr_abs(FN_FX_DASH_DUST); a.movem_rest(0x7FFF)
+                elif kd == "ground_dust":
+                    a.movem_save(0xFFFE); a.jsr_abs(FN_FX_GROUND_DUST); a.movem_rest(0x7FFF)
+                elif kd == "black_flame":
+                    a.movem_save(0xFFFE); a.jsr_abs(FN_FX_BLACK_FLAME); a.movem_rest(0x7FFF)
+                elif kd == "hit_spark":
+                    a.movem_save(0xFFFE)
+                    a.emit_hex("3A 2D 00 40")       # d5 = caster X
+                    dx = int(act["dx"])
+                    if dx != 0:
+                        a.cmpi_b_a5(0, 0x61)
+                        a.beq(f"{auid}_sr")
+                        a.emit(0x0445 if dx > 0 else 0x0645, abs(dx))
+                        a.bra(f"{auid}_sy")
+                        a.label(f"{auid}_sr")
+                        a.emit(0x0645 if dx > 0 else 0x0445, abs(dx))
+                    a.label(f"{auid}_sy")
+                    a.emit_hex("3C 2D 00 44")       # d6 = caster Y
+                    dy = int(act["dy"])
+                    if dy < 0:
+                        a.emit(0x0446, (-dy) & 0xFFFF)
+                    elif dy > 0:
+                        a.emit(0x0646, dy & 0xFFFF)
+                    a.jsr_abs(FN_FX_HIT_SPARK)
+                    a.movem_rest(0x7FFF)
+                else:
+                    # custom_burst via sub_obj_once_fx
+                    a.movem_save(0xFFE0)
+                    slot_off = int(act["slot"]) * 0x0100
+                    a.move_l_imm_d((0x0070 << 16) | slot_off, 0)
+                    a.move_l_lbl_to_d("sub_obj_once_fx", 1)
+                    a.emit_hex("34 2D 00 40 36 2D 00 44")
+                    dx, dy = int(act["dx"]), int(act["dy"])
+                    if dy < 0:
+                        a.emit(0x0443, (-dy) & 0xFFFF)
+                    elif dy > 0:
+                        a.emit(0x0643, dy & 0xFFFF)
+                    if dx != 0:
+                        a.cmpi_b_a5(0, 0x61)
+                        a.beq(f"{auid}_br")
+                        a.emit(0x0442 if dx > 0 else 0x0642, abs(dx))
+                        a.bra(f"{auid}_bgo")
+                        a.label(f"{auid}_br")
+                        a.emit(0x0642 if dx > 0 else 0x0442, abs(dx))
+                    a.label(f"{auid}_bgo")
+                    a.emit_hex("78 00 7A 00")
+                    a.move_w_imm_d(FX_ANIM_IMPACT_BURST, 6)
+                    a.emit_hex("7E 00")
+                    a.bsr("spawn_mod_obj")
+                    a.movem_rest(0x07FF)
+
+            elif op == "time_stop_enemies":
+                a.emit(0x103C, act["frames"] & 0xFF)  # move.b #frames, d0
+                a.bsr("forge_time_stop")
+
+            elif op == "counter_strike":
+                if act["clear_hit_flags"]:
+                    a.clr_b_a5(0x89)
+                if act["refund_hp"] > 0:
+                    a.emit_hex("30 2D 00 78")
+                    a.emit(0x0640, act["refund_hp"] & 0xFFFF)
+                    a.emit(0x0C40, 0x00DF)
+                    a.ble(f"{auid}_hp")
+                    a.emit(0x303C, 0x00DF)
+                    a.label(f"{auid}_hp")
+                    a.emit_hex("3B 40 00 78 3B 40 00 7A")
+                if act["freeze_enemy"] > 0:
+                    a.emit(0x103C, act["freeze_enemy"] & 0xFF)
+                    a.bsr("forge_time_stop")
+
+            elif op == "set_velocity":
+                vx_raw = _f1616(act["vx"])
+                vy_raw = _f1616(act["vy"])
+                a.move_l_imm_d(vx_raw, 0)
+                a.cmpi_b_a5(0, 0x61)
+                a.beq(f"{auid}_vr")
+                a.emit_hex("44 80")                 # neg.l d0
+                a.label(f"{auid}_vr")
+                if act["mode"] == "add":
+                    a.emit_hex("D1 AD 00 10")       # add.l d0, $10(a5)
+                    if vy_raw != 0:
+                        a.move_l_imm_d(vy_raw, 1)
+                        a.emit_hex("D3 AD 00 14")
+                else:
+                    a.emit_hex("2B 40 00 10")       # move.l d0, $10(a5)
+                    a.move_l_imm_a5(vy_raw, 0x14)
+                if act["apply_now"]:
+                    a.emit_hex("20 2D 00 10 D1 AD 00 40")
+                    a.emit_hex("30 2D 00 40")
+                    a.bsr("clamp_x_d0")
+                    a.emit_hex("3B 40 00 40")
+                    a.emit_hex("20 2D 00 14 D1 AD 00 44")
+                    a.emit_hex("30 2D 00 9C B0 6D 00 44")
+                    a.bge(f"{auid}_yok")
+                    a.emit_hex("3B 6D 00 9C 00 44")
+                    a.clr_w_a5(0x46)
+                    a.label(f"{auid}_yok")
+
+            elif op == "steer_velocity":
+                if act["allow_x"] and act["speed_x"] > 0:
+                    sx = _f1616(act["speed_x"])
+                    a.btst_b_a5(3, 0x71)            # Right held?
+                    a.beq(f"{auid}_nl")
+                    a.move_l_imm_d(sx, 0)
+                    a.emit_hex("D1 AD 00 40")
+                    a.label(f"{auid}_nl")
+                    a.btst_b_a5(2, 0x71)            # Left held?
+                    a.beq(f"{auid}_cx")
+                    a.move_l_imm_d(sx, 0)
+                    a.emit_hex("91 AD 00 40")
+                    a.label(f"{auid}_cx")
+                    a.emit_hex("30 2D 00 40")
+                    a.bsr("clamp_x_d0")
+                    a.emit_hex("3B 40 00 40")
+                if act["allow_y"] and act["speed_y"] > 0:
+                    sy = _f1616(act["speed_y"])
+                    a.btst_b_a5(0, 0x71)            # Up held?
+                    a.beq(f"{auid}_nd")
+                    a.move_l_imm_d(sy, 0)
+                    a.emit_hex("91 AD 00 44")
+                    a.label(f"{auid}_nd")
+                    a.btst_b_a5(1, 0x71)            # Down held?
+                    a.beq(f"{auid}_cy")
+                    a.move_l_imm_d(sy, 0)
+                    a.emit_hex("D1 AD 00 44")
+                    a.label(f"{auid}_cy")
+                    a.emit_hex("30 2D 00 9C B0 6D 00 44")
+                    a.bge(f"{auid}_yok")
+                    a.emit_hex("3B 6D 00 9C 00 44")
+                    a.clr_w_a5(0x46)
+                    a.label(f"{auid}_yok")
+
+            elif op == "teleport":
+                dist = int(act["dist"])
+                md = act["mode"]
+                a.movem_save(0xC020)                # save d0-d1, a2
+                if md in ("behind_enemy", "front_of_enemy"):
+                    a.bsr("find_enemy")
+                    a.emit_hex("20 0A")
+                    a.beq(f"{auid}_done")
+                    a.emit_hex("30 2A 00 40")       # d0 = enemy X
+                    a.emit_hex("B0 6D 00 40")       # cmp.w selfX, enemyX
+                    a.blt(f"{auid}_el")             # enemy is to our left
+                    # enemy is to our right
+                    if md == "behind_enemy":
+                        a.emit(0x0640, dist)        # enemyX + dist
+                        new_face = 1
+                    else:
+                        a.emit(0x0440, dist)        # enemyX - dist
+                        new_face = 0
+                    a.bsr("clamp_x_d0")
+                    a.emit_hex("3B 40 00 40")
+                    a.clr_w_a5(0x42)
+                    if act["auto_face"]:
+                        a.move_b_imm_a5(new_face, 0x61)
+                        a.emit_hex("00 6D 08 00 00 24" if new_face == 1 else "02 6D F7 FF 00 24")
+                    a.bra(f"{auid}_done")
+                    a.label(f"{auid}_el")
+                    if md == "behind_enemy":
+                        a.emit(0x0440, dist)
+                        new_face_l = 0
+                    else:
+                        a.emit(0x0640, dist)
+                        new_face_l = 1
+                    a.bsr("clamp_x_d0")
+                    a.emit_hex("3B 40 00 40")
+                    a.clr_w_a5(0x42)
+                    if act["auto_face"]:
+                        a.move_b_imm_a5(new_face_l, 0x61)
+                        a.emit_hex("00 6D 08 00 00 24" if new_face_l == 1 else "02 6D F7 FF 00 24")
+                else:
+                    # forward / back relative to caster facing
+                    a.emit_hex("30 2D 00 40")
+                    a.cmpi_b_a5(0, 0x61)
+                    a.beq(f"{auid}_fr")
+                    a.emit(0x0440 if md == "forward" else 0x0640, dist)
+                    a.bra(f"{auid}_fcl")
+                    a.label(f"{auid}_fr")
+                    a.emit(0x0640 if md == "forward" else 0x0440, dist)
+                    a.label(f"{auid}_fcl")
+                    a.bsr("clamp_x_d0")
+                    a.emit_hex("3B 40 00 40")
+                    a.clr_w_a5(0x42)
+                a.label(f"{auid}_done")
+                a.movem_rest(0x0403)
+
+            elif op == "spawn_clone_decoy":
+                a.movem_save(0xFFE0)
+                slot_off = int(act["slot"]) * 0x0100
+                a.move_l_imm_d((0x0040 << 16) | slot_off, 0)
+                a.move_l_lbl_to_d("sub_obj_mod_clone", 1)
+                a.emit_hex("34 2D 00 40 36 2D 00 9C")
+                dx, dy = int(act["dx"]), int(act["dy"])
+                if dy < 0:
+                    a.emit(0x0443, (-dy) & 0xFFFF)
+                elif dy > 0:
+                    a.emit(0x0643, dy & 0xFFFF)
+                a.move_l_imm_d(_f1616(act["vx"]), 4)
+                a.move_l_imm_d(_f1616(act["vy"]), 5)
+                a.cmpi_b_a5(0, 0x61)
+                a.beq(f"{auid}_cr")
+                a.emit_hex("44 84")
+                if dx > 0:
+                    a.emit(0x0442, dx)
+                elif dx < 0:
+                    a.emit(0x0642, -dx)
+                a.bra(f"{auid}_cgo")
+                a.label(f"{auid}_cr")
+                if dx > 0:
+                    a.emit(0x0642, dx)
+                elif dx < 0:
+                    a.emit(0x0442, -dx)
+                a.label(f"{auid}_cgo")
+                a.emit_hex("7C 00 1C 2D 00 61 E1 4E")
+                a.emit(0x0046, FX_ANIM_CLONE_CAST & 0xFF)
+                a.move_w_imm_d(int(act["delay"]), 7)
+                a.bsr("spawn_mod_obj")
+                if act["action"] == "vanish":
+                    a.move_w_imm_a1(1, 0x4A)
+                else:
+                    a.move_w_imm_a1(fx_anim & 0xFF, 0x4A)
+                    a.move_l_imm_d(_f1616(act["fire_vx"]), 0)
+                    a.cmpi_b_a5(0, 0x61)
+                    a.beq(f"{auid}_fvx")
+                    a.emit_hex("44 80")
+                    a.label(f"{auid}_fvx")
+                    a.emit_hex("23 40 00 4C")
+                    a.move_l_imm_a1(_f1616(act["fire_vy"]), 0x54)
+                a.movem_rest(0x07FF)
+
+            elif op == "modify_vitals":
+                dhp = int(act["self_hp"])
+                if dhp != 0:
+                    a.emit_hex("30 2D 00 78")
+                    if dhp > 0:
+                        a.emit(0x0640, dhp)
+                        a.emit(0x0C40, 0x00DF)
+                        a.ble(f"{auid}_hp")
+                        a.emit(0x303C, 0x00DF)
+                    else:
+                        a.emit(0x0440, -dhp)
+                        a.bgt(f"{auid}_hp")
+                        a.emit(0x303C, 0x0001)
+                    a.label(f"{auid}_hp")
+                    a.emit_hex("3B 40 00 78 3B 40 00 7A")
+                dsp = int(act["self_sp"])
+                if dsp != 0:
+                    a.emit_hex("30 2D 00 B8")
+                    if dsp > 0:
+                        a.emit(0x0640, dsp)
+                        a.emit(0x0C40, 0x00DF)
+                        a.ble(f"{auid}_sp")
+                        a.emit(0x303C, 0x00DF)
+                    else:
+                        a.emit(0x0440, -dsp)
+                        a.bge(f"{auid}_sp")
+                        a.emit_hex("70 00")
+                    a.label(f"{auid}_sp")
+                    a.emit_hex("3B 40 00 B8")
+                esp = int(act["enemy_sp"])
+                if esp != 0:
+                    a.movem_save(0xC020)
+                    a.bsr("find_enemy")
+                    a.emit_hex("20 0A")
+                    a.beq(f"{auid}_esp_d")
+                    a.emit_hex("30 2A 00 B8")
+                    if esp > 0:
+                        a.emit(0x0640, esp)
+                        a.emit(0x0C40, 0x00DF)
+                        a.ble(f"{auid}_esp_w")
+                        a.emit(0x303C, 0x00DF)
+                    else:
+                        a.emit(0x0440, -esp)
+                        a.bge(f"{auid}_esp_w")
+                        a.emit_hex("70 00")
+                    a.label(f"{auid}_esp_w")
+                    a.emit_hex("35 40 00 B8")       # move.w d0, $B8(a2)
+                    a.label(f"{auid}_esp_d")
+                    a.movem_rest(0x0403)
+
+            elif op == "buff_aura":
+                if act["set_armor"]:
+                    a.emit(0x08ED, 0x0004, 0x0064)  # bset.b #4, $64(a5)
+                if act["atk_mult"] >= 2:
+                    a.emit_hex("10 2D 00 65 E3 08 1B 40 00 65")  # $65 <<= 1
+                if act["black_flame"]:
+                    a.movem_save(0xFFFE); a.jsr_abs(FN_FX_BLACK_FLAME); a.movem_rest(0x7FFF)
+
+            elif op == "lane_shift":
+                dlt = int(act["delta"])
+                if dlt < 0:
+                    a.emit(0x042D, (-dlt) & 0xFF, 0x0026)  # subi.b #n, $26(a5)
+                elif dlt > 0:
+                    a.emit(0x062D, dlt & 0xFF, 0x0026)     # addi.b #n, $26(a5)
+
+            elif op == "play_voice":
+                _emit_play_voice_local(a, act["voice_slot"], voice_codes)
+
+            elif op == "jump_kf":
+                a.move_b_imm_a5(act["kf"] & 0xFF, 0x59)
+                a.clr_b_a5(0x5B)
+
+            elif op == "set_anim":
+                a.move_b_imm_a5(act["anim_id"] & 0xFF, 0x5F)
+                a.clr_b_a5(0x59)
+                a.clr_b_a5(0x5B)
+                a.clr_b_a5(0x60)
+
+            elif op == "set_flag":
+                if act["value"] == 1:
+                    a.emit(0x08ED, act["flag"] & 0xFF, 0x004D)  # bset.b #flg, $4D(a5)
+                else:
+                    a.emit(0x08AD, act["flag"] & 0xFF, 0x004D)  # bclr.b #flg, $4D(a5)
+
+            elif op == "end_move":
+                a.clr_b_a5(0x4C)
+                a.emit_hex("3B 6D 00 9C 00 44")
+                a.clr_w_a5(0x46)
+                a.jsr_abs(FN_TO_NEUTRAL)
+                a.jmp_abs(FN_FIGHTER_EXIT)
+
+            elif op == "overcharge_spirit_gun":
+                sp_drain = int(act.get("sp_drain_per_frame", 2))
+                cram_bits = (int(act.get("cram_line", 2)) & 3) << 13
+                flgs = (
+                    (0x01 if act.get("triple_normal_shots", True) else 0)
+                    | (0x10 if act.get("guard_grind", True) else 0)
+                    | (0x20 if act.get("toguro_beam_clash", True) else 0)
+                )
+                max_ticks = int(act.get("max_grind_ticks", 46))
+                a.movem_save(0x3C00)    # save d2-d5
+                a.move_w_imm_d(sp_drain, 2)
+                a.move_w_imm_d(cram_bits, 3)
+                a.move_w_imm_d(flgs, 4)
+                a.move_w_imm_d(max_ticks, 5)
+                a.bsr("forge_overcharge_tick")
+                a.movem_rest(0x003C)    # restore d2-d5
+
+    # End of all rules -> advance elapsed tick counter $4F(a5) and exit state frame cleanly!
+    a.label(f"{uid}_r{len(script['rules'])}")
+    a.emit(0x522D, 0x004F)              # addq.b #1, $4F(a5)
+    a.bra(exit_lbl)
