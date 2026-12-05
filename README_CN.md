@@ -29,7 +29,7 @@
 
 ## ✨ v2.1.0 重磅升级亮点
 
-[观看实机演示视频（60 帧 MP4）](https://github.com/hellojiaru/yyh-ai/releases/download/v2.0.0/yyh_v200_readme_demo_60fps.mp4)
+[观看 v2.1.0 实机演示（60 帧 MP4）](https://github.com/hellojiaru/yyh-ai/releases/download/v2.1.0/yyh_w4_readme_demo_60fps.mp4) · [B 站完整版](https://www.bilibili.com/video/BV1TLkYz8Erz/)
 
 `v2.1.0` 在 `v2.0.0` 100% 版权合规净空壳架构基础上，全面升级 **V2.7 抗远程四档 AI、YYH Character Studio v2.0 角色工坊与原版技能魔改引擎、HD-2D `F10` 实时 68000 硬件判定框调试与改键热重载**，并将全项目统一升级为 **非商业源码开放许可（`YYH-AI Non-Commercial Source-Available License v1.0`）**：
 

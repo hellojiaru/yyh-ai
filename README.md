@@ -29,7 +29,7 @@
 
 ## ✨ What's New in v2.1.0
 
-[Watch the gameplay demo (60 fps MP4)](https://github.com/hellojiaru/yyh-ai/releases/download/v2.0.0/yyh_v200_readme_demo_60fps.mp4)
+[Watch the v2.1.0 gameplay demo (60 fps MP4)](https://github.com/hellojiaru/yyh-ai/releases/download/v2.1.0/yyh_w4_readme_demo_60fps.mp4) · [Full Chinese showcase on Bilibili](https://www.bilibili.com/video/BV1TLkYz8Erz/)
 
 Building on the 100% copyright-clean empty-shell foundation of `v2.0.0`, `v2.1.0` delivers a major leap across **AI strength, YYH Character Studio v2.0, live HD-2D hardware hitbox debugging & hot-reload controls**, and transitions the entire project under a **unified Non-Commercial Source-Available license ([`LICENSE`](LICENSE))**:
 
