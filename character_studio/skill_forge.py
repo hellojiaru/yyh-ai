@@ -31,6 +31,9 @@ from .fx_builder import (
     FX_ANIM_OVERCHARGE_LV10,
     FX_ANIM_OVERCHARGE_LV11,
     FX_ANIM_SKILL_BASE,
+    FX_ANIM_SUPER_FINISH,
+    FX_ANIM_SUPER_VISUAL,
+    FX_ANIM_SUPER_IMPACT_VISUAL,
     FX_SPEC_BY_KEY,
 )
 
@@ -89,6 +92,7 @@ SKILL_FORGE_CONDITIONS: list[dict[str, Any]] = [
     {"type": "at_kf",           "params": ["kf", "tick?"],                    "desc": "指定动画关键帧与帧内计数触发"},
     {"type": "kf_range",        "params": ["min_kf", "max_kf", "every_n?"],   "desc": "在关键帧区间 [min_kf..max_kf] 内持续触发"},
     {"type": "on_hit_confirm",  "params": [],                                 "desc": "近身/突进攻击命中对手 ($89 bit 0)"},
+    {"type": "on_clean_hit",    "params": ["kf"],                             "desc": "该关键帧的本体命中已清除目标掩码且目标进入受创动作，排除格挡"},
     {"type": "on_guard_or_hit", "params": [],                                 "desc": "攻击命中或被对手防御 ($89 bit 0/3)"},
     {"type": "on_got_hit",      "params": [],                                 "desc": "架势期间受到敌方攻击 ($89 bit 2，当身核心)"},
     {"type": "on_button_press", "params": ["buttons"],                        "desc": "出招中按下按键 (A/B/C/A_OR_B/ANY，$72 边沿)"},
@@ -107,13 +111,19 @@ SKILL_FORGE_PRIMITIVES: list[dict[str, Any]] = [
         "op": "spawn_projectile",
         "title": "⚡ 自定义 / 原版飞行道具发射",
         "desc": "发射自定义 16 色特效弹或 1994 原版 ROM 特效弹（支持多发轮转槽位、重力抛物线、Y 轴追踪、穿透属性与真实 CRAM Line 1/2/3）",
-        "params": ["dx", "dy", "vx", "vy", "slot", "fx_source", "rom_fx_anim", "cram_line", "gravity", "homing_y", "pierce", "die_on_anim_end"],
+        "params": ["dx", "dy", "vx", "vy", "slot", "fx_source", "rom_fx_anim", "cram_line", "gravity", "homing_y", "pierce", "die_on_anim_end", "finisher"],
     },
     {
         "op": "spawn_fx_burst",
         "title": "✨ 瞬态特效 / 原版粒子爆发",
-        "desc": "在指定偏移播放一次特效贴图或调用 Treasure 原版粒子（hit_spark / dash_dust / ground_dust / black_flame）",
+        "desc": "瞬态特效贴图、无判定技能精灵（skill_sprite）或原版粒子",
         "params": ["kind", "dx", "dy", "slot"],
+    },
+    {
+        "op": "camera_shake",
+        "title": "镜头震动",
+        "desc": "短时设置战斗镜头震动，保留正在播放的更长震动",
+        "params": ["frames", "amplitude"],
     },
     {
         "op": "time_stop_enemies",
@@ -467,6 +477,7 @@ VALID_ACTION_OPS = {
     "reflect_projectiles",
     "spawn_projectile",
     "spawn_fx_burst",
+    "camera_shake",
     "time_stop_enemies",
     "counter_strike",
     "set_velocity",
@@ -525,6 +536,8 @@ def validate_and_normalize_skill_script(script: dict[str, Any] | None) -> dict[s
             nw["max_kf"] = hi
             if when.get("every_n") is not None:
                 nw["every_n"] = _clamp_int(when.get("every_n"), 1, 32, 1)
+        elif wtype == "on_clean_hit":
+            nw["kf"] = _clamp_int(when.get("kf"), 0, 63, 1)
         elif wtype == "on_button_press":
             btn = str(when.get("buttons", "A_OR_B")).strip().upper()
             if btn == "A/B":
@@ -584,14 +597,20 @@ def validate_and_normalize_skill_script(script: dict[str, Any] | None) -> dict[s
                 na["homing_y"] = _clamp_float(ra.get("homing_y"), 0.0, 1.5, 0.0)
                 na["pierce"] = bool(ra.get("pierce", False))
                 na["die_on_anim_end"] = bool(ra.get("die_on_anim_end", False))
+                if ra.get("finisher") and na["fx_source"] == "custom":
+                    na["finisher"] = True
+                    na["slot"] = 3
             elif op == "spawn_fx_burst":
                 kd = str(ra.get("kind", "custom_burst")).strip().lower()
-                if kd not in ("custom_burst", "hit_spark", "dash_dust", "ground_dust", "black_flame"):
+                if kd not in ("custom_burst", "skill_sprite", "super_impact", "hit_spark", "dash_dust", "ground_dust", "black_flame"):
                     kd = "custom_burst"
                 na["kind"] = kd
                 na["dx"] = _clamp_int(ra.get("dx"), -160, 160, 20)
                 na["dy"] = _clamp_int(ra.get("dy"), -140, 80, -28)
-                na["slot"] = _clamp_int(ra.get("slot"), 1, 3, 3)
+                na["slot"] = 3 if kd == "super_impact" else _clamp_int(ra.get("slot"), 1, 3, 3)
+            elif op == "camera_shake":
+                na["frames"] = _clamp_int(ra.get("frames"), 1, 32, 8)
+                na["amplitude"] = _clamp_int(ra.get("amplitude"), 32, 768, 256)
             elif op == "time_stop_enemies":
                 na["frames"] = _clamp_int(ra.get("frames"), 1, 255, 60)
             elif op == "counter_strike":
@@ -750,7 +769,7 @@ def lint_skill_script(
                 })
 
         # Trap 5: at_kf(kf, tick) out-of-bounds against bound animation keyframes
-        if wtype == "at_kf" and isinstance(kfs, list) and kfs:
+        if wtype in ("at_kf", "on_clean_hit") and isinstance(kfs, list) and kfs:
             kf_i = int(w.get("kf", 0))
             tk_i = int(w.get("tick", 0))
             if kf_i >= len(kfs):
@@ -774,8 +793,21 @@ def lint_skill_script(
 
         for a in acts:
             op = a.get("op")
+            decorative = op == "spawn_fx_burst" and a.get("kind") in ("skill_sprite", "super_impact")
+            if skill_key != "super_storm" and (decorative or a.get("finisher")):
+                issues.append({
+                    "code": "super_fx_outside_super",
+                    "severity": "error",
+                    "skill_key": skill_key,
+                    "message": "终极技的特效演出与倒地弹只能绑定到超杀槽。",
+                })
+            if decorative:
+                sl = int(a["slot"])
+                slots_used.add(sl)
+                if sl in (1, 2) and base_fx_tiles > 24:
+                    big_slot_uses.append((sl, base_fx_tiles))
             if op == "spawn_projectile":
-                if wtype in ("on_hit_confirm", "on_guard_or_hit") and int(a.get("dx", 28)) > 36:
+                if wtype in ("on_hit_confirm", "on_clean_hit", "on_guard_or_hit") and int(a.get("dx", 28)) > 36:
                     issues.append({
                         "code": "hit_confirm_dx_too_far",
                         "severity": "warning",
@@ -2001,6 +2033,38 @@ def emit_custom_script_handler(
         elif wtype == "on_hit_confirm":
             a.btst_b_a5(0, 0x89)
             a.beq(n_lbl)
+        elif wtype == "on_clean_hit":
+            a.cmpi_b_a5(when["kf"], 0x59)
+            a.bne(n_lbl)
+            # A fresh active frame resets $94. Real collision consumes the
+            # defender bit; defender animation 32..43 distinguishes hurt from
+            # guard (44/45), including hits that paused this fighter's handler.
+            a.movem_save(0xE020)
+            a.emit_hex("24 7C 00 FF 84 00 74 03")  # a2=first actor, d2=DBF counter
+            a.label(f"{r_lbl}_scan")
+            a.emit_hex("B5 CD")
+            a.beq(f"{r_lbl}_skip")
+            a.emit_hex("4A 6A 00 04")
+            a.beq(f"{r_lbl}_skip")
+            a.emit_hex("10 2D 00 6E B0 2A 00 6E")
+            a.beq(f"{r_lbl}_skip")
+            a.emit_hex("30 2D 00 9C B0 6A 00 9C")
+            a.bne(f"{r_lbl}_skip")
+            a.emit_hex("0C 2A 00 04 00 5D")
+            a.bne(f"{r_lbl}_skip")
+            a.emit_hex("0C 2A 00 20 00 5F")
+            a.blt(f"{r_lbl}_skip")
+            a.emit_hex("0C 2A 00 2B 00 5F")
+            a.bgt(f"{r_lbl}_skip")
+            a.emit_hex("70 00 10 2A 00 70 22 2D 00 94 01 01")
+            a.beq(f"{r_lbl}_confirmed")
+            a.label(f"{r_lbl}_skip")
+            a.emit_hex("D5 FC 00 00 04 00")
+            a._branch(0x51CA, f"{r_lbl}_scan")
+            a.movem_rest(0x0407)
+            a.bra(n_lbl)
+            a.label(f"{r_lbl}_confirmed")
+            a.movem_rest(0x0407)
         elif wtype == "on_guard_or_hit":
             a.emit_hex("10 2D 00 89 02 00 00 09")  # bit 0 | bit 3
             a.beq(n_lbl)
@@ -2061,7 +2125,11 @@ def emit_custom_script_handler(
             elif op == "spawn_projectile":
                 a.movem_save(0xFFE0)    # save d0-d7, a0-a2
                 # Compute slot offset & disjoint VRAM offset into d0.l = (slot_vhi << 16) | slot_off
-                if act["slot"] == "auto":
+                if act.get("finisher") and slot_idx == 6:
+                    # A large super runs after its smaller waves expire. The
+                    # whole 0x40..0x7f FX page is available at that point.
+                    a.move_l_imm_d(0x00400300, 0)
+                elif act["slot"] == "auto":
                     a.bsr("forge_pick_auto_slot")   # d0.l = 0x00400100 / 0x00580200 / 0x00700300
                 else:
                     sl_num = int(act["slot"])
@@ -2094,6 +2162,8 @@ def emit_custom_script_handler(
                     a.emit(0x0442, (-dx) & 0xFFFF)
                 a.label(f"{auid}_go")
                 use_anim = act["rom_fx_anim"] if act["fx_source"] == "rom_native" else fx_anim
+                if act.get("finisher") and slot_idx == 6:
+                    use_anim = FX_ANIM_SUPER_FINISH
                 a.emit_hex("7C 00 1C 2D 00 61 E1 4E")  # d6 = (facing << 8)
                 a.emit(0x0046, use_anim & 0xFF)        # ori.w #use_anim, d6
                 a.emit_hex("7E 00")
@@ -2146,10 +2216,17 @@ def emit_custom_script_handler(
                     a.jsr_abs(FN_FX_HIT_SPARK)
                     a.movem_rest(0x7FFF)
                 else:
-                    # custom_burst via sub_obj_once_fx
+                    # Fixed impact art or this skill's sprite with collisions off.
                     a.movem_save(0xFFE0)
-                    slot_off = int(act["slot"]) * 0x0100
-                    a.move_l_imm_d((0x0070 << 16) | slot_off, 0)
+                    slot = int(act["slot"])
+                    decorative = kd in ("skill_sprite", "super_impact") and slot_idx == 6
+                    if kd == "super_impact" or (decorative and slot == 3):
+                        # Slot 3's ordinary 0x70 base has only 16 tiles before
+                        # the next fighter page or the stage art (P4).
+                        tile_base = 0x0040
+                    else:
+                        tile_base = 0x0040 + (slot - 1) * 24 if decorative else 0x0070
+                    a.move_l_imm_d((tile_base << 16) | (slot * 0x0100), 0)
                     a.move_l_lbl_to_d("sub_obj_once_fx", 1)
                     a.emit_hex("34 2D 00 40 36 2D 00 44")
                     dx, dy = int(act["dx"]), int(act["dy"])
@@ -2166,10 +2243,20 @@ def emit_custom_script_handler(
                         a.emit(0x0642 if dx > 0 else 0x0442, abs(dx))
                     a.label(f"{auid}_bgo")
                     a.emit_hex("78 00 7A 00")
-                    a.move_w_imm_d(FX_ANIM_IMPACT_BURST, 6)
+                    burst_anim = FX_ANIM_IMPACT_BURST
+                    if decorative:
+                        burst_anim = FX_ANIM_SUPER_IMPACT_VISUAL if kd == "super_impact" else FX_ANIM_SUPER_VISUAL
+                    a.move_w_imm_d(burst_anim, 6)
                     a.emit_hex("7E 00")
                     a.bsr("spawn_mod_obj")
                     a.movem_rest(0x07FF)
+
+            elif op == "camera_shake":
+                a.emit(0x0C78, act["frames"], 0xF568)
+                a.bgt(f"{auid}_keep")
+                a.emit(0x31FC, act["frames"], 0xF568)
+                a.emit(0x31FC, act["amplitude"], 0xF56A)
+                a.label(f"{auid}_keep")
 
             elif op == "time_stop_enemies":
                 a.emit(0x103C, act["frames"] & 0xFF)  # move.b #frames, d0

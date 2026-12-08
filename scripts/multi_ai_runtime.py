@@ -99,12 +99,21 @@ class MultiSeatAIRuntime:
         self.root = root
         self.mode = mode
         self.seats = seats
+        self.preset_map = preset_map
+        self.load_model_fn = load_model_fn
+        self.agent_cls = agent_cls
+        self.single_lane = single_lane
+        self.fallback_brain = fallback_brain
         self.agents_by_port: dict[int, Any] = {}
+        self._vanilla_agents: dict[tuple[int, str], Any] = {}
         self.slot_by_port: dict[int, int] = {}
         self.badge_by_slot: dict[int, str] = {}
         self.primary_ckpt_path: Path | None = None
         self.primary_model_kind: str = "none"
         self.load_ms: float = 0.0
+        self.duel_brain_key: str = fallback_brain
+        self.duel_badge: str = BRAIN_INFO.get(fallback_brain, ("", "", "ai", "AI"))[3]
+        self.crowd_badge: str = "V1.5"
 
         t0 = time.perf_counter()
         active_slots = MODE_ACTIVE_SLOTS.get(mode, (0, 3))
@@ -142,8 +151,25 @@ class MultiSeatAIRuntime:
                     used_styles.append(picked_st)
                 self.agents_by_port[pp] = ag
                 self.badge_by_slot[slot] = badge
+                if sc.brain != "v50_crowd" and self.duel_brain_key == fallback_brain:
+                    self.duel_brain_key = sc.brain
+                    self.duel_badge = badge
             else:
                 self.badge_by_slot[slot] = sc.short_badge
+
+        # Ensure duel_badge & crowd_badge accurately reflect available local models for vanilla-menu OSD
+        if self.duel_brain_key == fallback_brain:
+            for slot in active_slots:
+                sc = seats.get(slot)
+                if sc is not None and sc.brain_kind == "ai" and sc.brain != "v50_crowd":
+                    self.duel_brain_key = sc.brain
+                    self.duel_badge = self.badge_by_slot.get(slot, self.duel_badge)
+                    break
+        has_crowd_model = any(
+            (root / rel).exists()
+            for rel in ("models/v50_crowd.onnx", "logs/v50-1v3-20261128/v50_1v3_mac_best.pt")
+        )
+        self.crowd_badge = "V1.5" if has_crowd_model else self.duel_badge
 
         # If user enabled F11 toggle on a human port, we only preload a fallback agent if there is already
         # at least one AI in the match (keeps pure human/ROM-CPU matches 0ms instant-launch!).
@@ -183,7 +209,46 @@ class MultiSeatAIRuntime:
 
     @property
     def has_any_ai(self) -> bool:
-        return len(self.agents_by_port) > 0
+        return len(self.agents_by_port) > 0 or len(self._vanilla_agents) > 0
+
+    def _get_vanilla_agent(self, pp: int, kind: str, target_slot: int) -> Any:
+        key = (pp, kind)
+        ag = self._vanilla_agents.get(key)
+        if ag is None:
+            bkey = "v50_crowd" if kind == "crowd" else self.duel_brain_key
+            eff_mode = "2v2" if kind == "crowd" else "1v1"
+            try:
+                ckpt_path, _badge, params = resolve_brain_ckpt_and_params(
+                    self.root, bkey, eff_mode, self.preset_map
+                )
+            except FileNotFoundError:
+                ckpt_path, _badge, params = resolve_brain_ckpt_and_params(
+                    self.root, self.duel_brain_key, "1v1", self.preset_map
+                )
+            model, _mk = self.load_model_fn(ckpt_path)
+            seed = (int(time.time() * 1000) + pp * 1777 + (333 if kind == "crowd" else 0)) & 0x7FFFFFFF
+            ag = self.agent_cls(
+                model,
+                target_slot=int(target_slot),
+                temperature=params["temperature"],
+                human_pause=params["human_pause"],
+                style_id=-1,
+                clean_rules=params["clean_rules"] if kind == "duel" else False,
+                single_lane=(self.single_lane and kind == "duel"),
+                decision_freq=params["decision_freq"],
+                seed=seed,
+            )
+            used_st = [
+                a.active_style
+                for (opp_pp, opp_k), a in self._vanilla_agents.items()
+                if opp_k == kind and opp_pp != pp and a.active_style >= 0
+            ]
+            ag.pick_style(avoid=used_st[-1] if used_st else None)
+            self._vanilla_agents[key] = ag
+        elif ag.target_slot != int(target_slot):
+            ag.target_slot = int(target_slot)
+            ag.reset()
+        return ag
 
     def reset_all(self) -> None:
         used_styles: list[int] = []
@@ -193,12 +258,22 @@ class MultiSeatAIRuntime:
             ag.reset(avoid_style=avoid)
             if ag.active_style >= 0:
                 used_styles.append(ag.active_style)
+        used_v: list[int] = []
+        for key in sorted(self._vanilla_agents.keys()):
+            ag = self._vanilla_agents[key]
+            avoid = used_v[-1] if (ag.requested_style < 0 and used_v) else None
+            ag.reset(avoid_style=avoid)
+            if ag.active_style >= 0:
+                used_v.append(ag.active_style)
 
     def step(
         self,
         ai_ports_flags: list[bool],
         fighters: list[Any],
         objects: list[Any],
+        *,
+        port_slots: list[int] | None = None,
+        vanilla_menu: bool = False,
     ) -> tuple[dict[str, list[int]], list[str], dict[int, tuple[int | None, list[list[Any]] | None]]]:
         """Step every active AI port (0..3) and return ({p1..p4}, hud_tags, per_port_decisions)."""
         pads_out: dict[str, list[int]] = {
@@ -209,6 +284,29 @@ class MultiSeatAIRuntime:
         }
         act_tags: list[str] = []
         dec_meta: dict[int, tuple[int | None, list[list[Any]] | None]] = {}
+
+        if vanilla_menu:
+            kind = "crowd" if len(fighters) >= 3 else "duel"
+            for pp in range(4):
+                if pp < len(ai_ports_flags) and ai_ports_flags[pp]:
+                    ts = -1
+                    if port_slots is not None and pp < len(port_slots):
+                        try:
+                            ts = int(port_slots[pp])
+                        except Exception:
+                            ts = -1
+                    if not (0 <= ts <= 3):
+                        ts = self.slot_by_port.get(pp, 3 if (kind == "duel" and pp == 1) else pp)
+                    ag = self._get_vanilla_agent(pp, kind, ts)
+                    p_masks, tag = ag.decide(fighters, objects)
+                    pads_out[f"p{pp + 1}"] = p_masks
+                    dec_meta[pp] = (int(ag.prev_action), [list(x) for x in ag.last_top3])
+                    st_tag = f"[{ag.active_style_tag}]" if ag.active_style_tag else ""
+                    if tag or st_tag:
+                        act_tags.append(f"P{pp + 1}{st_tag}:{tag}")
+                else:
+                    dec_meta[pp] = (None, None)
+            return pads_out, act_tags, dec_meta
 
         for pp in range(4):
             if pp < len(ai_ports_flags) and ai_ports_flags[pp] and pp in self.agents_by_port:
@@ -225,9 +323,10 @@ class MultiSeatAIRuntime:
         return pads_out, act_tags, dec_meta
 
     def total_stats(self) -> tuple[int, int, int]:
-        decs = sum(ag.decisions for ag in self.agents_by_port.values())
-        skills = sum(ag.skills_cast for ag in self.agents_by_port.values())
-        supers = sum(ag.supers_cast for ag in self.agents_by_port.values())
+        all_agents = list(self.agents_by_port.values()) + list(self._vanilla_agents.values())
+        decs = sum(ag.decisions for ag in all_agents)
+        skills = sum(ag.skills_cast for ag in all_agents)
+        supers = sum(ag.supers_cast for ag in all_agents)
         return decs, skills, supers
 
     def summary_dict(self) -> dict[str, Any]:

@@ -54,6 +54,7 @@ FX_SPRITE_SPECS: list[dict[str, Any]] = [
     {"key": "heal_pillar",  "name": "光环柱 / 爆破波",  "w": 48, "h": 64, "ms_a": 68, "ms_b": 69, "cy_off": -18, "base_hw": 20, "base_hh": 24},
     {"key": "blink_column", "name": "瞬身残影柱",       "w": 32, "h": 64, "ms_a": 76, "ms_b": 77, "cy_off": -20, "base_hw": 14, "base_hh": 26},
     {"key": "impact_burst", "name": "蓄力爆闪 / 火花",  "w": 32, "h": 32, "ms_a": 78, "ms_b": 79, "cy_off": 0,   "base_hw": 14, "base_hh": 14},
+    {"key": "super_impact", "name": "超杀终结特效",     "w": 96, "h": 96, "ms_a": 88, "ms_b": 89, "cy_off": 0,   "base_hw": 21, "base_hh": 21},
 ]
 FX_SPEC_BY_KEY: dict[str, dict[str, Any]] = {s["key"]: s for s in FX_SPRITE_SPECS}
 
@@ -96,6 +97,9 @@ FX_ANIM_IMPACT_BURST = 80
 FX_ANIM_PILLAR_VIS = 81
 # 7 dedicated dynamic per-skill attack FX animations (82..88)
 FX_ANIM_SKILL_BASE = 82  # 82 + slot_idx (0..6)
+FX_ANIM_SUPER_FINISH = 95  # super_storm sprite with a knockdown hitbox
+FX_ANIM_SUPER_VISUAL = 96  # same sprite with no attack box
+FX_ANIM_SUPER_IMPACT_VISUAL = 97  # large finisher graphic without a hitbox
 # Overcharge Giant Spirit Gun FX animations (89..94): Lv9 (80x80), Lv10 (96x96), Lv11 MAX (128x128)
 FX_ANIM_OVERCHARGE_LV9 = 89
 FX_ANIM_OVERCHARGE_LV10 = 90
@@ -137,6 +141,7 @@ def normalize_fx_config(fx_cfg: dict[str, Any] | None) -> dict[str, Any]:
                 k = s["key"]
                 sv = str(sym.get(k) or "none").strip().lower()
                 out["slot_symmetry"][k] = sv if sv in FX_SYMMETRY_MODES else "none"
+    out["slot_symmetry"]["super_impact"] = "hv_quad"
     return out
 
 
@@ -449,6 +454,7 @@ _FX_GEN_FN = {
     "heal_pillar":  _gen_heal_pillar,
     "blink_column": _gen_blink_column,
     "impact_burst": _gen_impact_burst,
+    "super_impact": _gen_impact_burst,
 }
 
 
@@ -884,8 +890,9 @@ def build_character_fx_tables_and_bank(
     # 2. Build 22 custom FX & 1:1 Clone meta-sprite slots (slots 60..81) + 6 Overcharge Giant Spirit Gun slots (82..87)
     orig_n_ms = struct.unpack_from(">H", orig_rom, orig_fx_meta_base)[0] // 2  # 60
     assert orig_n_ms == 60, f"Unexpected original FX meta-sprite count at 0x{orig_fx_meta_base:06X}: {orig_n_ms}"
-    new_n_ms = orig_n_ms + 28  # 88 slots (0..87)
-    delta_ms = 28 * 2
+    extra_ms = 30
+    new_n_ms = orig_n_ms + extra_ms
+    delta_ms = extra_ms * 2
     ms_ptrs = bytearray(new_n_ms * 2)
     for i in range(orig_n_ms):
         old_off = struct.unpack_from(">H", orig_rom, orig_fx_meta_base + i * 2)[0]
@@ -956,10 +963,10 @@ def build_character_fx_tables_and_bank(
     assert len(fx_meta_bytes) <= 0x1000, f"FX Meta table overflow: {len(fx_meta_bytes)}B"
 
     # 3. Build Extended FX Hitbox Table @ 0x002C4000:
-    #    orig 85 + 22 base FX + 14 per-skill + 12 Overcharge Giant Spirit Gun (6 attack + 6 charge-visual) = 133 entries!
+    #    orig 85 + 22 base FX + 14 per-skill + 12 Overcharge + 4 super frames.
     first_hb_data = struct.unpack_from(">H", orig_rom, orig_fx_hbox_base + 2)[0]
     orig_n_hb = first_hb_data // 4  # 85
-    extra_hb = 22 + 14 + 12  # 48
+    extra_hb = 22 + 14 + 12 + 6
     new_n_hb = orig_n_hb + extra_hb
     delta_hb = extra_hb * 4
     hb_hdr = bytearray(new_n_hb * 4)
@@ -1058,13 +1065,28 @@ def build_character_fx_tables_and_bank(
         add_hb(cb, 0x00, msb, None)
         ov_chg_hbs.append((ca, cb))
 
+    super_a, super_b = H + 48, H + 49
+    super_cfg = cfg["super_storm"]
+    super_fx = FX_SPEC_BY_KEY[super_cfg["fx_sprite"]]
+    impact_fx = FX_SPEC_BY_KEY["super_impact"]
+    super_box = _build_fx_attack_box_bytes(impact_fx["key"], super_cfg["damage"], "knockdown",
+                                         super_cfg["box_scale"])
+    add_hb(super_a, 0x60, impact_fx["ms_a"], super_box)
+    add_hb(super_b, 0x60, impact_fx["ms_b"], super_box)
+    visual_a, visual_b = H + 50, H + 51
+    add_hb(visual_a, 0x00, super_fx["ms_a"], None)
+    add_hb(visual_b, 0x00, super_fx["ms_b"], None)
+    impact_a, impact_b = H + 52, H + 53
+    add_hb(impact_a, 0x00, impact_fx["ms_a"], None)
+    add_hb(impact_b, 0x00, impact_fx["ms_b"], None)
+
     fx_hbox_bytes = bytes(hb_hdr) + bytes(hb_data)
     assert len(fx_hbox_bytes) <= 0x1000, f"FX Hitbox table overflow: {len(fx_hbox_bytes)}B"
 
-    # 4. Build Extended FX Anim Table @ 0x002C3000 (orig 72 + 10 base + 7 per-skill + 6 Overcharge = 95 anims)
+    # 4. Build extended FX anim table (base, per-skill, Overcharge, super finisher).
     orig_n_an = struct.unpack_from(">H", orig_rom, orig_fx_anim_base)[0] // 2  # 72
-    extra_an = 10 + 7 + 6  # 23
-    new_n_an = orig_n_an + extra_an  # 95
+    extra_an = 10 + 7 + 6 + 3
+    new_n_an = orig_n_an + extra_an
     delta_an = extra_an * 2
     an_ptrs = bytearray(new_n_an * 2)
     for i in range(orig_n_an):
@@ -1110,6 +1132,12 @@ def build_character_fx_tables_and_bank(
     for ti, aid in enumerate((FX_ANIM_OVERCHARGE_CHG_LV9, FX_ANIM_OVERCHARGE_CHG_LV10, FX_ANIM_OVERCHARGE_CHG_LV11)):
         ca, cb = ov_chg_hbs[ti]
         add_fx_anim(aid, [(2, ca, 0, 0, 0), (2, cb, 0x80, 0, 0)])
+    add_fx_anim(FX_ANIM_SUPER_FINISH, [(3, super_a, 0, 0, 0), (3, super_b, 0, 0, 0),
+                (3, super_a, 0, 0, 0), (3, super_b, 0x80, 0, 0)])
+    add_fx_anim(FX_ANIM_SUPER_VISUAL, [(4, visual_a, 0, 0, 0), (4, visual_b, 0, 0, 0),
+                (4, visual_a, 0, 0, 0), (4, visual_b, 0x80, 0, 0)])
+    add_fx_anim(FX_ANIM_SUPER_IMPACT_VISUAL, [(3, impact_a, 0, 0, 0), (3, impact_b, 0, 0, 0),
+                (4, impact_a, 0, 0, 0), (4, impact_b, 0x80, 0, 0)])
 
     fx_anim_bytes = bytes(an_ptrs) + bytes(an_body)
     assert len(fx_anim_bytes) <= 0x1000, f"FX Anim table overflow: {len(fx_anim_bytes)}B"

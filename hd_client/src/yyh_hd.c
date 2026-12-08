@@ -32,6 +32,7 @@
 #include "gl33_loader.h"
 #include "shaders.h"
 #include "ai_bridge.h"
+#include "netplay.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
@@ -54,8 +55,11 @@
 #define RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE   17
 #define RETRO_ENVIRONMENT_GET_LOG_INTERFACE     27
 #define RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY    31
+#define RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE (47 | 0x10000)
 #define RETRO_ENVIRONMENT_GET_INPUT_BITMASKS    (51 | 0x10000)
 #define RETRO_ENVIRONMENT_GET_GAME_INFO_EXT     66
+
+static int g_av_enable_mask = 3; /* bit0=video, bit1=audio, bit2=fast_savestates */
 
 typedef struct {
     const char *full_path;
@@ -158,6 +162,8 @@ typedef struct {
     bool   (*serialize)(void *data, size_t size);
     bool   (*unserialize)(const void *data, size_t size);
     void   (*get_vdp_state)(YYH_VdpState *out);
+    void   (*save_ext_state)(YYH_CoreExtState *out);
+    void   (*load_ext_state)(const YYH_CoreExtState *in);
 } GPGXCore;
 
 /* ============================================================================
@@ -369,8 +375,8 @@ typedef struct {
  * Font Atlas (stb_truetype R8 fill + dilated outline)
  * ==========================================================================*/
 #define ATLAS_W 1024
-#define ATLAS_H 1024
-#define MAX_GLYPHS 256
+#define ATLAS_H 2048
+#define MAX_GLYPHS 768
 
 typedef struct {
     uint32_t cp;
@@ -622,13 +628,84 @@ static void init_font_atlas(void) {
     for (int i = 0; tag_cps[i]; ++i)
         atlas_pack_glyph(&font, fb_ptr, tag_cps[i], 30, 3, &pen_x, &pen_y, &row_h);
 
-    /* Pack crisp AI version badge, debug hitbox legend & HD inspector glyphs at 22px */
-    static const char *badge_chars = "0123456789.ABCDEFGHIJKLMNOPQRSTUVWXYZ-+[] :_/=#|()";
-    for (int i = 0; badge_chars[i]; ++i)
-        atlas_pack_glyph(&font, fb_ptr, (uint32_t)(unsigned char)badge_chars[i], 22, 2, &pen_x, &pen_y, &row_h);
-    static const uint32_t dbg_zh_cps[] = { 0x653B, 0x9632, 0x53D7, 0x63A8, 0 }; /* 攻 防 受 推 */
-    for (int i = 0; dbg_zh_cps[i]; ++i)
-        atlas_pack_glyph(&font, fb_ptr, dbg_zh_cps[i], 22, 2, &pen_x, &pen_y, &row_h);
+    /* Pack crisp AI version badge, debug hitbox legend, netplay HUD, vanilla-menu OSD & HD inspector glyphs at 22px */
+    static const char *badge_chars = "0123456789.ABCDEFGHIJKLMNOPQRSTUVWXYZ-+[] :_/=#|()!,";
+    for (int i = 0; badge_chars[i]; ++i) {
+        uint32_t cp = (uint32_t)(unsigned char)badge_chars[i];
+        if (!find_glyph(cp, 22))
+            atlas_pack_glyph(&font, fb_ptr, cp, 22, 2, &pen_x, &pen_y, &row_h);
+    }
+    static const uint32_t dbg_zh_cps[] = {
+        0x653B, 0x9632, 0x53D7, 0x63A8, /* 攻 防 受 推 */
+        0x5929, 0x68AF, 0x597D, 0x53CB, /* 天 梯 好 友 */
+        0x76F4, 0x8FDE, 0x5C40, 0x623F, /* 直 连 局 房 */
+        0x53CC, 0x5411, 0x6821, 0x9A8C, 0x901A, 0x8FC7, 0x5F02, 0x5E38, /* 双 向 校 验 通 过 异 常 */
+        0x81EA, 0x52A8, 0x6258, 0x7BA1, 0x5DF2, 0x5F00, 0x542F, 0x5E2D, /* 自 动 托 管 已 开 启 席 */
+        0x4F4D, 0x5C06, 0x7531, 0x63A5, 0x5207, 0x6362, 0x539F, 0x7248, /* 位 将 由 接 切 换 原 版 */
+        0x6A21, 0x5F0F, 0x6682, 0x505C, 0x5373, 0x5168, 0x5458, 0x771F, /* 模 式 暂 停 即 全 员 真 */
+        0x4EBA, 0x5BF9, 0x6218, 0x5F85, 0x673A, 0x8BAD, 0x7EC3, 0x6728, /* 人 对 战 待 机 训 练 木 */
+        0x6869, 0x4FDD, 0x6301, 0x4E0D, 0x9526, 0x6807, 0x8D5B, 0x901F, /* 桩 保 持 不 锦 标 赛 速 */
+        0x91CD, 0x5F53, 0x524D, 0x968F, 0x5173, 0x6309, 0x786E, 0x8BA4, /* 重 当 前 随 关 按 确 认 */
+        0x52A0, 0x5165, 0x65B0, 0x4E3A, 0x56DE,                         /* 加 入 新 为 回 */
+        0x00B7, 0 /* · */
+    };
+    for (int i = 0; dbg_zh_cps[i]; ++i) {
+        if (!find_glyph(dbg_zh_cps[i], 22))
+            atlas_pack_glyph(&font, fb_ptr, dbg_zh_cps[i], 22, 2, &pen_x, &pen_y, &row_h);
+    }
+
+    /* Pack native 64px arcade headline font (thick 6px circular cel-ink outline, zero upscale blur!) */
+    static const char *net64_ascii = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!. -:";
+    for (int i = 0; net64_ascii[i]; ++i) {
+        uint32_t cp = (uint32_t)(unsigned char)net64_ascii[i];
+        if (!find_glyph(cp, 64))
+            atlas_pack_glyph(&font, fb_ptr, cp, 64, 6, &pen_x, &pen_y, &row_h);
+    }
+    static const uint32_t net64_kanji[] = {
+        0x52DD, 0x5229, /* 勝 利 */
+        0x6557, 0x5317, /* 敗 北 */
+        0x6C7A, 0x7740, /* 決 着 */
+        0x5F15, 0x5206, /* 引 分 */
+        0x6226, 0x95D8, 0x958B, 0x59CB, /* 戦 闘 開 始 */
+        0x6700, 0x7D42, /* 最 終 */
+        0x00B7, 0
+    };
+    for (int i = 0; net64_kanji[i]; ++i) {
+        if (!find_glyph(net64_kanji[i], 64))
+            atlas_pack_glyph(&font, fb_ptr, net64_kanji[i], 64, 6, &pen_x, &pen_y, &row_h);
+    }
+
+    /* Pack native 34px score & arcade subhead ASCII */
+    static const char *net34_ascii = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!. -:/()";
+    for (int i = 0; net34_ascii[i]; ++i) {
+        uint32_t cp = (uint32_t)(unsigned char)net34_ascii[i];
+        if (!find_glyph(cp, 34))
+            atlas_pack_glyph(&font, fb_ptr, cp, 34, 3, &pen_x, &pen_y, &row_h);
+    }
+
+    /* Pack native 28px CJK + ASCII subtitle font for Round/KO/Victory banners */
+    static const char *net28_ascii = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!. -:/()";
+    for (int i = 0; net28_ascii[i]; ++i) {
+        uint32_t cp = (uint32_t)(unsigned char)net28_ascii[i];
+        if (!find_glyph(cp, 28))
+            atlas_pack_glyph(&font, fb_ptr, cp, 28, 3, &pen_x, &pen_y, &row_h);
+    }
+    static const uint32_t net28_cjk[] = {
+        0x5929, 0x68AF, 0x6392, 0x4F4D, 0x8D5B, /* 天 梯 排 位 赛 */
+        0x597D, 0x53CB, 0x623F, 0x95F4, 0x8054, 0x673A, /* 好 友 房 间 联 机 */
+        0x5C40, 0x57DF, 0x7F51, 0x76F4, 0x8FDE, /* 局 域 网 直 连 */
+        0x7B2C, 0x51B3, 0x80DC, 0x62FF, 0x4E0B, 0x672C, 0x83B7, 0x5E73, /* 第 决 胜 拿 下 本 获 平 */
+        0x6309, 0x56DE, 0x8F66, 0x7A7A, 0x683C, 0x8FD4, 0x5927, 0x5385, /* 按 回 车 空 格 返 大 厅 */
+        0x79D2, 0x540E, 0x81EA, 0x52A8, 0x9000, 0x51FA, /* 秒 后 自 动 退 出 */
+        0x7EC8, 0x7ED3, 0x7B97, 0x62A2, 0x5148, 0x8D62, /* 终 结 算 抢 先 赢 */
+        0x6B63, 0x5728, 0x540C, 0x6B65, 0x5BF9, 0x624B, 0x6218, 0x5F00, /* 正 在 同 步 对 手 战 开 */
+        0x6700, 0x7D42, 0x6C7A, 0x6226, 0x95D8, 0x958B, 0x59CB, 0x52DD, 0x8CA0, 0x7740, /* 最 終 決 戦 闘 開 始 勝 負 着 */
+        0x00B7, 0 /* · */
+    };
+    for (int i = 0; net28_cjk[i]; ++i) {
+        if (!find_glyph(net28_cjk[i], 28))
+            atlas_pack_glyph(&font, fb_ptr, net28_cjk[i], 28, 3, &pen_x, &pen_y, &row_h);
+    }
 
     free(fb_ttf);
     free(ttf);
@@ -654,8 +731,11 @@ static GLuint g_prog_sprite_cel = 0;
 static GLuint g_prog_bloom_ext = 0;
 static GLuint g_prog_bloom_blur = 0;
 static GLuint g_prog_hud = 0;
+static GLuint g_prog_l4_alt = 0;
 static GLuint g_prog_native = 0;
 static GLuint g_prog_blit = 0;
+
+static GLuint g_tex_l4_idx[4] = { 0, 0, 0, 0 };
 
 static GLuint g_fbo_scene = 0, g_tex_scene = 0;
 static GLuint g_fbo_sprite_hd = 0, g_tex_sprite_hd = 0;
@@ -703,7 +783,7 @@ typedef struct {
 } L4PoseV2;
 #pragma pack(pop)
 
-#define L4_MAX_CHARS  24
+#define L4_MAX_CHARS  64
 #define L4_MAX_POSES  256
 #define L4_MAX_LAYERS 8
 #define L4_VW  448
@@ -732,6 +812,12 @@ typedef struct {
     float   rect[4];
     float   uv[4];
     float   hit_flash;
+    bool    alt_remap;
+    int     char_idx;
+    uint8_t slot_col;
+    int     idx_w;
+    int     idx_h;
+    float   md_map[4];
 } L4SlotDraw;
 
 typedef struct {
@@ -754,12 +840,592 @@ static uint16_t        g_l4_prev_scale[4] = { 0x0100, 0x0100, 0x0100, 0x0100 };
 static uint16_t        g_l4_prev_child_ovb[4][3];
 static bool            g_l4_sat_replaced[80];
 static uint8_t         g_l4_idx_buf[L4_VH * L4_VW];
+static uint8_t         g_l4_idx_crop[4][320 * 192];
 static wchar_t         g_loaded_pack_dirs[16][MAX_PATH];
 static int             g_loaded_pack_cnt = 0;
 static wchar_t         g_cli_hd_packs_w[4096] = { 0 };
 static uint32_t        g_patched_slot_mask = 0;
 static bool            g_hd_inspector = false;
 static HDInspectorSlot g_hd_insp[4];
+
+/* ===================== CUSTOM STAGE MOD ENGINE (.yyhstage) ===================== */
+#define STAGE_MOD_MAX_GIMMICKS 8
+
+enum {
+    GIMMICK_NONE            = 0,
+    GIMMICK_HEAL_ZONE       = 1,
+    GIMMICK_SPIRIT_WELL     = 2,
+    GIMMICK_HAZARD_BURN     = 3,
+    GIMMICK_JUMP_PAD        = 4,
+    GIMMICK_LIGHTNING       = 5,
+    GIMMICK_SPEED_WIND      = 6,
+    GIMMICK_ICE_SLIDE       = 7,
+    GIMMICK_POWER_ALTAR     = 8
+};
+
+typedef struct {
+    int   type;
+    char  name[48];
+    float x_min;            /* Normalized 0.0..1.0 across arena width */
+    float x_max;
+    int   lane;             /* 0=both, 1=front, 2=back */
+    int   interval_frames;  /* 0=always active; >0 periodic cycle */
+    int   active_frames;    /* Active window within interval */
+    float power;            /* Effect strength (HP/s, SP/s, launch vy, wind px/f, dmg) */
+    float color[3];         /* RGB 0..1 visual overlay color */
+    bool  active_now;
+    bool  telegraph_now;
+    float telegraph_pct;
+} StageModGimmick;
+
+typedef struct {
+    bool     active;
+    wchar_t  dir_w[MAX_PATH];
+    char     id[64];
+    char     name[128];
+    int      base_stage_id; /* 0..14 even */
+
+    GLuint   tex_b;
+    GLuint   tex_a;
+    GLuint   tex_overlay;
+
+    /* Visual & Weather */
+    float    scroll_a_mul;
+    float    scroll_b_mul;
+    float    auto_scroll_b_x;
+    float    tint[3];
+    float    brightness;
+    float    contrast;
+    float    saturation;
+    float    fog_color[3];
+    float    fog_strength;
+    float    vignette;
+    int      weather_type;
+    float    weather_intensity;
+    float    weather_speed;
+    float    weather_color[3];
+    bool     show_zone_overlays;
+    bool     show_stage_banner;
+
+    /* Audio */
+    int      bgm_mode;        /* 0=vanilla, 1=mix, 2=override */
+    float    bgm_volume;
+    float    core_audio_mix;
+    int16_t *bgm_pcm;
+    size_t   bgm_frames;
+    size_t   bgm_pos;
+
+    /* Arena Physics & Global Rules */
+    int      lane_mode;       /* 0=dual, 1=single_front, 2=single_back */
+    float    gravity_scale;
+    float    wind_force;
+    float    spirit_regen;
+    float    hp_regen;
+    bool     hp_regen_lethal;
+    int      start_sp_pct;
+    bool     red_hp_mode;
+    float    arena_left_pct;
+    float    arena_right_pct;
+
+    /* Interactive Terrain Gimmicks */
+    StageModGimmick gimmicks[STAGE_MOD_MAX_GIMMICKS];
+    int      gimmick_cnt;
+
+    /* Live Match State */
+    bool     was_battle;
+    uint32_t round_frame;
+    bool     calibrated;
+    float    arena_center_wx;
+    float    arena_half_w;
+    float    cam_world_x;
+    float    strike_flash;
+    uint32_t trigger_count;
+    float    hp_acc[4];
+    float    sp_acc[4];
+    float    wind_acc[4];
+    int      pad_cd[4];
+    int      strike_cd[4];
+} StageModRuntime;
+
+static wchar_t         g_cli_stage_mod_w[MAX_PATH] = { 0 };
+static StageModRuntime g_stage_mod;
+static GLuint load_png_texture_opt_w(const wchar_t *path, int req_comp, GLenum wrap_mode);
+
+static void stage_mod_set_defaults(StageModRuntime *sm) {
+    sm->base_stage_id = 0;
+    sm->scroll_a_mul = 1.0f;
+    sm->scroll_b_mul = 1.0f;
+    sm->auto_scroll_b_x = 0.0f;
+    sm->tint[0] = 1.0f; sm->tint[1] = 1.0f; sm->tint[2] = 1.0f;
+    sm->brightness = 1.0f;
+    sm->contrast = 1.0f;
+    sm->saturation = 1.0f;
+    sm->fog_color[0] = 0.08f; sm->fog_color[1] = 0.10f; sm->fog_color[2] = 0.18f;
+    sm->fog_strength = 0.0f;
+    sm->vignette = 0.12f;
+    sm->weather_type = 0;
+    sm->weather_intensity = 0.65f;
+    sm->weather_speed = 1.0f;
+    sm->weather_color[0] = 0.85f; sm->weather_color[1] = 0.92f; sm->weather_color[2] = 1.0f;
+    sm->show_zone_overlays = true;
+    sm->show_stage_banner = true;
+    sm->bgm_mode = 0;
+    sm->bgm_volume = 0.72f;
+    sm->core_audio_mix = 0.45f;
+    sm->lane_mode = 0;
+    sm->gravity_scale = 1.0f;
+    sm->wind_force = 0.0f;
+    sm->spirit_regen = 0.0f;
+    sm->hp_regen = 0.0f;
+    sm->hp_regen_lethal = false;
+    sm->start_sp_pct = 0;
+    sm->red_hp_mode = false;
+    sm->arena_left_pct = 0.0f;
+    sm->arena_right_pct = 1.0f;
+    sm->arena_center_wx = 960.0f;
+    sm->arena_half_w = 220.0f;
+}
+
+static void stage_mod_free_resources(void) {
+    if (g_stage_mod.tex_b)       { glDeleteTextures(1, &g_stage_mod.tex_b);       g_stage_mod.tex_b = 0; }
+    if (g_stage_mod.tex_a)       { glDeleteTextures(1, &g_stage_mod.tex_a);       g_stage_mod.tex_a = 0; }
+    if (g_stage_mod.tex_overlay) { glDeleteTextures(1, &g_stage_mod.tex_overlay); g_stage_mod.tex_overlay = 0; }
+    free(g_stage_mod.bgm_pcm);
+    g_stage_mod.bgm_pcm = NULL;
+    g_stage_mod.bgm_frames = 0;
+    g_stage_mod.bgm_pos = 0;
+    g_stage_mod.active = false;
+}
+
+/* Lightweight scoped JSON helpers for stage.json (zero external dependencies) */
+static const char *sm_skip_ws(const char *p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    return p;
+}
+
+static const char *sm_skip_value(const char *p, const char *end) {
+    p = sm_skip_ws(p, end);
+    if (p >= end) return end;
+    if (*p == '"') {
+        p++;
+        while (p < end) {
+            if (*p == '\\' && p + 1 < end) { p += 2; continue; }
+            if (*p == '"') return p + 1;
+            p++;
+        }
+        return end;
+    }
+    if (*p == '{' || *p == '[') {
+        char open_c = *p, close_c = (*p == '{') ? '}' : ']';
+        int depth = 1;
+        p++;
+        while (p < end && depth > 0) {
+            if (*p == '"') { p = sm_skip_value(p, end); continue; }
+            if (*p == open_c) depth++;
+            else if (*p == close_c) depth--;
+            p++;
+        }
+        return p;
+    }
+    while (p < end && *p != ',' && *p != '}' && *p != ']' && *p != '\r' && *p != '\n') p++;
+    return p;
+}
+
+static const char *sm_find_key(const char *obj_s, const char *obj_e, const char *key) {
+    const char *p = sm_skip_ws(obj_s, obj_e);
+    if (p >= obj_e || *p != '{') return NULL;
+    p++;
+    size_t klen = strlen(key);
+    while (p < obj_e) {
+        p = sm_skip_ws(p, obj_e);
+        if (p >= obj_e || *p == '}') return NULL;
+        if (*p == ',') { p++; continue; }
+        if (*p != '"') return NULL;
+        const char *ks = p + 1;
+        const char *ke = ks;
+        while (ke < obj_e && *ke != '"') {
+            if (*ke == '\\' && ke + 1 < obj_e) ke += 2;
+            else ke++;
+        }
+        if (ke >= obj_e) return NULL;
+        const char *after_k = sm_skip_ws(ke + 1, obj_e);
+        if (after_k >= obj_e || *after_k != ':') return NULL;
+        const char *val_s = sm_skip_ws(after_k + 1, obj_e);
+        if ((size_t)(ke - ks) == klen && memcmp(ks, key, klen) == 0) {
+            return val_s;
+        }
+        p = sm_skip_value(val_s, obj_e);
+    }
+    return NULL;
+}
+
+static bool sm_read_str(const char *s, const char *e, const char *key, char *out, size_t cap) {
+    const char *v = sm_find_key(s, e, key);
+    if (!v || v >= e || *v != '"') return false;
+    v++;
+    size_t i = 0;
+    while (v < e && *v != '"' && i + 1 < cap) {
+        if (*v == '\\' && v + 1 < e) v++;
+        out[i++] = *v++;
+    }
+    out[i] = '\0';
+    return true;
+}
+
+static bool sm_read_float(const char *s, const char *e, const char *key, float *out) {
+    const char *v = sm_find_key(s, e, key);
+    if (!v || v >= e) return false;
+    if (*v != '-' && *v != '+' && !isdigit((unsigned char)*v) && *v != '.') return false;
+    *out = (float)strtod(v, NULL);
+    return true;
+}
+
+static bool sm_read_int(const char *s, const char *e, const char *key, int *out) {
+    float fv = 0.0f;
+    if (!sm_read_float(s, e, key, &fv)) return false;
+    *out = (int)llround((double)fv);
+    return true;
+}
+
+static bool sm_read_bool(const char *s, const char *e, const char *key, bool *out) {
+    const char *v = sm_find_key(s, e, key);
+    if (!v || v >= e) return false;
+    if (strncmp(v, "true", 4) == 0 || *v == '1') { *out = true; return true; }
+    if (strncmp(v, "false", 5) == 0 || *v == '0') { *out = false; return true; }
+    return false;
+}
+
+static bool sm_read_rgb(const char *s, const char *e, const char *key, float out[3]) {
+    const char *v = sm_find_key(s, e, key);
+    if (!v || v >= e) return false;
+    if (*v == '"') {
+        /* Support "#RRGGBB" hex color */
+        v++;
+        if (v < e && *v == '#') v++;
+        if (v + 6 <= e) {
+            char hx[7];
+            memcpy(hx, v, 6); hx[6] = '\0';
+            unsigned long rgb = strtoul(hx, NULL, 16);
+            out[0] = (float)((rgb >> 16) & 0xFFu) / 255.0f;
+            out[1] = (float)((rgb >> 8) & 0xFFu) / 255.0f;
+            out[2] = (float)(rgb & 0xFFu) / 255.0f;
+            return true;
+        }
+        return false;
+    }
+    if (*v != '[') return false;
+    const char *p = v + 1;
+    float tmp[3] = { 1.0f, 1.0f, 1.0f };
+    for (int i = 0; i < 3; ++i) {
+        while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == ',')) p++;
+        if (p >= e || *p == ']') return false;
+        char *ep = NULL;
+        tmp[i] = (float)strtod(p, &ep);
+        if (ep == p) return false;
+        p = ep;
+    }
+    /* Auto-normalize 0..255 inputs vs 0..1 inputs */
+    if (tmp[0] > 1.5f || tmp[1] > 1.5f || tmp[2] > 1.5f) {
+        tmp[0] /= 255.0f; tmp[1] /= 255.0f; tmp[2] /= 255.0f;
+    }
+    out[0] = fmaxf(0.0f, fminf(2.0f, tmp[0]));
+    out[1] = fmaxf(0.0f, fminf(2.0f, tmp[1]));
+    out[2] = fmaxf(0.0f, fminf(2.0f, tmp[2]));
+    return true;
+}
+
+static int sm_parse_weather_type(const char *w) {
+    if (!w || !w[0]) return 0;
+    if (_stricmp(w, "rain") == 0) return 1;
+    if (_stricmp(w, "snow") == 0) return 2;
+    if (_stricmp(w, "embers") == 0 || _stricmp(w, "fire") == 0) return 3;
+    if (_stricmp(w, "petals") == 0 || _stricmp(w, "sakura") == 0) return 4;
+    if (_stricmp(w, "spirit_orbs") == 0 || _stricmp(w, "spirit") == 0) return 5;
+    if (_stricmp(w, "lightning") == 0 || _stricmp(w, "storm") == 0) return 6;
+    if (_stricmp(w, "sandstorm") == 0 || _stricmp(w, "dust") == 0) return 7;
+    if (_stricmp(w, "matrix_rain") == 0 || _stricmp(w, "cyber") == 0) return 8;
+    return 0;
+}
+
+static int sm_parse_gimmick_type(const char *t) {
+    if (!t || !t[0]) return GIMMICK_NONE;
+    if (_stricmp(t, "heal_zone") == 0)        return GIMMICK_HEAL_ZONE;
+    if (_stricmp(t, "spirit_well") == 0)      return GIMMICK_SPIRIT_WELL;
+    if (_stricmp(t, "hazard_burn") == 0)      return GIMMICK_HAZARD_BURN;
+    if (_stricmp(t, "jump_pad") == 0)         return GIMMICK_JUMP_PAD;
+    if (_stricmp(t, "lightning_strike") == 0) return GIMMICK_LIGHTNING;
+    if (_stricmp(t, "speed_wind") == 0)       return GIMMICK_SPEED_WIND;
+    if (_stricmp(t, "ice_slide") == 0)        return GIMMICK_ICE_SLIDE;
+    if (_stricmp(t, "power_altar") == 0)      return GIMMICK_POWER_ALTAR;
+    return GIMMICK_NONE;
+}
+
+static bool sm_load_wav_44100_stereo_w(const wchar_t *path, int16_t **out_pcm, size_t *out_frames) {
+    *out_pcm = NULL;
+    *out_frames = 0;
+    FILE *f = _wfopen(path, L"rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long fsz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsz < 44 || fsz > 48 * 1024 * 1024) { fclose(f); return false; }
+    uint8_t *buf = (uint8_t *)malloc((size_t)fsz);
+    if (!buf) { fclose(f); return false; }
+    if (fread(buf, 1, (size_t)fsz, f) != (size_t)fsz) { free(buf); fclose(f); return false; }
+    fclose(f);
+    if (memcmp(buf, "RIFF", 4) != 0 || memcmp(buf + 8, "WAVE", 4) != 0) { free(buf); return false; }
+
+    uint16_t audio_fmt = 0, nch = 0, bps = 0;
+    uint32_t srate = 0;
+    const uint8_t *data_ptr = NULL;
+    uint32_t data_sz = 0;
+    size_t pos = 12;
+    while (pos + 8 <= (size_t)fsz) {
+        uint32_t csz = *(const uint32_t *)(buf + pos + 4);
+        if (pos + 8 + csz > (size_t)fsz) break;
+        if (memcmp(buf + pos, "fmt ", 4) == 0 && csz >= 16) {
+            audio_fmt = *(const uint16_t *)(buf + pos + 8);
+            nch       = *(const uint16_t *)(buf + pos + 10);
+            srate     = *(const uint32_t *)(buf + pos + 12);
+            bps       = *(const uint16_t *)(buf + pos + 22);
+        } else if (memcmp(buf + pos, "data", 4) == 0) {
+            data_ptr = buf + pos + 8;
+            data_sz  = csz;
+        }
+        pos += 8 + csz + (csz & 1u);
+    }
+    if (audio_fmt != 1 || bps != 16 || (nch != 1 && nch != 2) || srate < 8000 || srate > 96000 || !data_ptr || data_sz < 4) {
+        free(buf);
+        return false;
+    }
+    size_t src_frames = data_sz / (size_t)(nch * 2);
+    if (src_frames < 16) { free(buf); return false; }
+    const int16_t *src = (const int16_t *)data_ptr;
+    int dst_rate = 44100;
+    size_t dst_frames = (size_t)llround((double)src_frames * (double)dst_rate / (double)srate);
+    if (dst_frames < 16 || dst_frames > 12 * 1024 * 1024) { free(buf); return false; }
+    int16_t *pcm = (int16_t *)malloc(dst_frames * 2 * sizeof(int16_t));
+    if (!pcm) { free(buf); return false; }
+
+    double ratio = (double)srate / (double)dst_rate;
+    for (size_t i = 0; i < dst_frames; ++i) {
+        double sf = (double)i * ratio;
+        size_t i0 = (size_t)sf;
+        size_t i1 = (i0 + 1 < src_frames) ? (i0 + 1) : i0;
+        double frac = sf - (double)i0;
+        if (nch == 2) {
+            double l = src[i0 * 2 + 0] * (1.0 - frac) + src[i1 * 2 + 0] * frac;
+            double r = src[i0 * 2 + 1] * (1.0 - frac) + src[i1 * 2 + 1] * frac;
+            pcm[i * 2 + 0] = (int16_t)llround(l);
+            pcm[i * 2 + 1] = (int16_t)llround(r);
+        } else {
+            double m = src[i0] * (1.0 - frac) + src[i1] * frac;
+            int16_t v = (int16_t)llround(m);
+            pcm[i * 2 + 0] = v;
+            pcm[i * 2 + 1] = v;
+        }
+    }
+    free(buf);
+    *out_pcm = pcm;
+    *out_frames = dst_frames;
+    return true;
+}
+
+static bool load_stage_mod_w(const wchar_t *dir_w) {
+    stage_mod_free_resources();
+    if (!dir_w || !dir_w[0]) return false;
+
+    memset(&g_stage_mod, 0, sizeof(g_stage_mod));
+    stage_mod_set_defaults(&g_stage_mod);
+    wcsncpy(g_stage_mod.dir_w, dir_w, MAX_PATH - 1);
+
+    wchar_t p_json[MAX_PATH], p_b[MAX_PATH], p_a[MAX_PATH], p_ov[MAX_PATH], p_bgm[MAX_PATH];
+    swprintf(p_json, MAX_PATH, L"%ls\\stage.json", dir_w);
+    swprintf(p_b,    MAX_PATH, L"%ls\\plane_b.png", dir_w);
+    swprintf(p_a,    MAX_PATH, L"%ls\\plane_a.png", dir_w);
+    swprintf(p_ov,   MAX_PATH, L"%ls\\overlay.png", dir_w);
+    swprintf(p_bgm,  MAX_PATH, L"%ls\\bgm.wav", dir_w);
+
+    FILE *jf = _wfopen(p_json, L"rb");
+    if (!jf) {
+        fwprintf(stderr, L"[YYH-HD] Custom Stage Mod missing stage.json: %ls\n", p_json);
+        return false;
+    }
+    fseek(jf, 0, SEEK_END);
+    long jsz = ftell(jf);
+    fseek(jf, 0, SEEK_SET);
+    if (jsz <= 2 || jsz > 2 * 1024 * 1024) { fclose(jf); return false; }
+    char *jbuf = (char *)malloc((size_t)jsz + 1);
+    if (!jbuf) { fclose(jf); return false; }
+    if (fread(jbuf, 1, (size_t)jsz, jf) != (size_t)jsz) { free(jbuf); fclose(jf); return false; }
+    fclose(jf);
+    jbuf[jsz] = '\0';
+
+    const char *rs = jbuf, *re = jbuf + jsz;
+    sm_read_str(rs, re, "id", g_stage_mod.id, sizeof(g_stage_mod.id));
+    if (!sm_read_str(rs, re, "name", g_stage_mod.name, sizeof(g_stage_mod.name))) {
+        strncpy(g_stage_mod.name, g_stage_mod.id[0] ? g_stage_mod.id : "Custom Stage", sizeof(g_stage_mod.name) - 1);
+    }
+    sm_read_int(rs, re, "base_stage_id", &g_stage_mod.base_stage_id);
+    if (g_stage_mod.base_stage_id < 0 || g_stage_mod.base_stage_id > 14 || (g_stage_mod.base_stage_id & 1))
+        g_stage_mod.base_stage_id = 0;
+
+    /* Visual block */
+    const char *vis_s = sm_find_key(rs, re, "visual");
+    if (vis_s && *vis_s == '{') {
+        const char *vis_e = sm_skip_value(vis_s, re);
+        sm_read_float(vis_s, vis_e, "scroll_a_mul", &g_stage_mod.scroll_a_mul);
+        sm_read_float(vis_s, vis_e, "scroll_b_mul", &g_stage_mod.scroll_b_mul);
+        sm_read_float(vis_s, vis_e, "auto_scroll_b_x", &g_stage_mod.auto_scroll_b_x);
+        sm_read_rgb(vis_s, vis_e, "ambient_tint", g_stage_mod.tint);
+        sm_read_float(vis_s, vis_e, "brightness", &g_stage_mod.brightness);
+        sm_read_float(vis_s, vis_e, "contrast", &g_stage_mod.contrast);
+        sm_read_float(vis_s, vis_e, "saturation", &g_stage_mod.saturation);
+        sm_read_rgb(vis_s, vis_e, "fog_color", g_stage_mod.fog_color);
+        sm_read_float(vis_s, vis_e, "fog_strength", &g_stage_mod.fog_strength);
+        sm_read_float(vis_s, vis_e, "vignette", &g_stage_mod.vignette);
+        char wt[32] = { 0 };
+        if (sm_read_str(vis_s, vis_e, "weather_type", wt, sizeof(wt)))
+            g_stage_mod.weather_type = sm_parse_weather_type(wt);
+        sm_read_float(vis_s, vis_e, "weather_intensity", &g_stage_mod.weather_intensity);
+        sm_read_float(vis_s, vis_e, "weather_speed", &g_stage_mod.weather_speed);
+        sm_read_rgb(vis_s, vis_e, "weather_color", g_stage_mod.weather_color);
+        sm_read_bool(vis_s, vis_e, "show_zone_overlays", &g_stage_mod.show_zone_overlays);
+        sm_read_bool(vis_s, vis_e, "show_stage_banner", &g_stage_mod.show_stage_banner);
+    }
+
+    /* Audio block */
+    const char *aud_s = sm_find_key(rs, re, "audio");
+    if (aud_s && *aud_s == '{') {
+        const char *aud_e = sm_skip_value(aud_s, re);
+        char bm[32] = { 0 };
+        if (sm_read_str(aud_s, aud_e, "bgm_mode", bm, sizeof(bm))) {
+            if (_stricmp(bm, "mix") == 0) g_stage_mod.bgm_mode = 1;
+            else if (_stricmp(bm, "override") == 0) g_stage_mod.bgm_mode = 2;
+            else g_stage_mod.bgm_mode = 0;
+        }
+        sm_read_float(aud_s, aud_e, "bgm_volume", &g_stage_mod.bgm_volume);
+        sm_read_float(aud_s, aud_e, "core_audio_mix", &g_stage_mod.core_audio_mix);
+    }
+
+    /* Rules / Physics block */
+    const char *rul_s = sm_find_key(rs, re, "rules");
+    if (rul_s && *rul_s == '{') {
+        const char *rul_e = sm_skip_value(rul_s, re);
+        char lm[32] = { 0 };
+        if (sm_read_str(rul_s, rul_e, "lane_mode", lm, sizeof(lm))) {
+            if (_stricmp(lm, "single_front") == 0) g_stage_mod.lane_mode = 1;
+            else if (_stricmp(lm, "single_back") == 0) g_stage_mod.lane_mode = 2;
+            else g_stage_mod.lane_mode = 0;
+        }
+        sm_read_float(rul_s, rul_e, "gravity_scale", &g_stage_mod.gravity_scale);
+        sm_read_float(rul_s, rul_e, "wind_force", &g_stage_mod.wind_force);
+        sm_read_float(rul_s, rul_e, "spirit_regen", &g_stage_mod.spirit_regen);
+        sm_read_float(rul_s, rul_e, "hp_regen", &g_stage_mod.hp_regen);
+        sm_read_bool(rul_s, rul_e, "hp_regen_lethal", &g_stage_mod.hp_regen_lethal);
+        sm_read_int(rul_s, rul_e, "start_sp_pct", &g_stage_mod.start_sp_pct);
+        sm_read_bool(rul_s, rul_e, "red_hp_mode", &g_stage_mod.red_hp_mode);
+        sm_read_float(rul_s, rul_e, "arena_left_pct", &g_stage_mod.arena_left_pct);
+        sm_read_float(rul_s, rul_e, "arena_right_pct", &g_stage_mod.arena_right_pct);
+    }
+
+    /* Clamp physics parameters into safe bounds */
+    g_stage_mod.gravity_scale   = fmaxf(0.45f, fminf(1.85f, g_stage_mod.gravity_scale));
+    g_stage_mod.wind_force      = fmaxf(-3.5f, fminf(3.5f, g_stage_mod.wind_force));
+    g_stage_mod.spirit_regen    = fmaxf(-25.0f, fminf(60.0f, g_stage_mod.spirit_regen));
+    g_stage_mod.hp_regen        = fmaxf(-20.0f, fminf(25.0f, g_stage_mod.hp_regen));
+    g_stage_mod.arena_left_pct  = fmaxf(0.0f, fminf(0.38f, g_stage_mod.arena_left_pct));
+    g_stage_mod.arena_right_pct = fmaxf(0.62f, fminf(1.0f, g_stage_mod.arena_right_pct));
+
+    /* Gimmicks array */
+    const char *gim_s = sm_find_key(rs, re, "gimmicks");
+    if (gim_s && *gim_s == '[') {
+        const char *gim_e = sm_skip_value(gim_s, re);
+        const char *p = gim_s + 1;
+        while (p < gim_e && g_stage_mod.gimmick_cnt < STAGE_MOD_MAX_GIMMICKS) {
+            p = sm_skip_ws(p, gim_e);
+            if (p >= gim_e || *p == ']') break;
+            if (*p == ',') { p++; continue; }
+            if (*p != '{') { p = sm_skip_value(p, gim_e); continue; }
+            const char *obj_e = sm_skip_value(p, gim_e);
+            bool enabled = true;
+            sm_read_bool(p, obj_e, "enabled", &enabled);
+            char gt[32] = { 0 };
+            sm_read_str(p, obj_e, "type", gt, sizeof(gt));
+            int gtype = sm_parse_gimmick_type(gt);
+            if (enabled && gtype != GIMMICK_NONE) {
+                StageModGimmick *g = &g_stage_mod.gimmicks[g_stage_mod.gimmick_cnt];
+                memset(g, 0, sizeof(*g));
+                g->type = gtype;
+                sm_read_str(p, obj_e, "name", g->name, sizeof(g->name));
+                g->x_min = 0.35f; g->x_max = 0.65f;
+                sm_read_float(p, obj_e, "x_min", &g->x_min);
+                sm_read_float(p, obj_e, "x_max", &g->x_max);
+                if (g->x_max < g->x_min) { float tmp = g->x_min; g->x_min = g->x_max; g->x_max = tmp; }
+                g->x_min = fmaxf(0.0f, fminf(0.98f, g->x_min));
+                g->x_max = fmaxf(g->x_min + 0.02f, fminf(1.0f, g->x_max));
+                char ln[16] = { 0 };
+                if (sm_read_str(p, obj_e, "lane", ln, sizeof(ln))) {
+                    if (_stricmp(ln, "front") == 0) g->lane = 1;
+                    else if (_stricmp(ln, "back") == 0) g->lane = 2;
+                    else g->lane = 0;
+                }
+                g->interval_frames = 0;
+                g->active_frames = 120;
+                sm_read_int(p, obj_e, "interval_frames", &g->interval_frames);
+                sm_read_int(p, obj_e, "active_frames", &g->active_frames);
+                g->power = 12.0f;
+                sm_read_float(p, obj_e, "power", &g->power);
+                g->color[0] = 0.25f; g->color[1] = 0.85f; g->color[2] = 1.0f;
+                if (!sm_read_rgb(p, obj_e, "color", g->color)) {
+                    if (gtype == GIMMICK_HEAL_ZONE)      { g->color[0]=0.18f; g->color[1]=0.95f; g->color[2]=0.48f; }
+                    else if (gtype == GIMMICK_SPIRIT_WELL){ g->color[0]=0.22f; g->color[1]=0.82f; g->color[2]=1.00f; }
+                    else if (gtype == GIMMICK_HAZARD_BURN){ g->color[0]=1.00f; g->color[1]=0.32f; g->color[2]=0.08f; }
+                    else if (gtype == GIMMICK_JUMP_PAD)   { g->color[0]=0.98f; g->color[1]=0.82f; g->color[2]=0.15f; }
+                    else if (gtype == GIMMICK_LIGHTNING)  { g->color[0]=0.68f; g->color[1]=0.88f; g->color[2]=1.00f; }
+                    else if (gtype == GIMMICK_SPEED_WIND) { g->color[0]=0.45f; g->color[1]=0.96f; g->color[2]=0.86f; }
+                    else if (gtype == GIMMICK_ICE_SLIDE)  { g->color[0]=0.62f; g->color[1]=0.92f; g->color[2]=1.00f; }
+                    else if (gtype == GIMMICK_POWER_ALTAR){ g->color[0]=0.95f; g->color[1]=0.24f; g->color[2]=0.90f; }
+                }
+                g_stage_mod.gimmick_cnt++;
+            }
+            p = obj_e;
+        }
+    }
+    free(jbuf);
+
+    /* Load textures (plane_b RGB seamless + plane_a RGBA seamless + optional overlay RGBA) */
+    g_stage_mod.tex_b       = load_png_texture_opt_w(p_b, 3, GL_REPEAT);
+    g_stage_mod.tex_a       = load_png_texture_opt_w(p_a, 4, GL_REPEAT);
+    g_stage_mod.tex_overlay = load_png_texture_opt_w(p_ov, 4, GL_CLAMP_TO_EDGE);
+
+    /* Optional custom looping WAV BGM */
+    if (g_stage_mod.bgm_mode > 0) {
+        sm_load_wav_44100_stereo_w(p_bgm, &g_stage_mod.bgm_pcm, &g_stage_mod.bgm_frames);
+    }
+
+    g_stage_mod.active = true;
+    printf("[YYH-HD] Loaded Custom Stage Mod: id=%s name=\"%s\" base=%02d tex=(B:%d A:%d OV:%d) weather=%d gimmicks=%d bgm=%zu\n",
+           g_stage_mod.id, g_stage_mod.name, g_stage_mod.base_stage_id,
+           g_stage_mod.tex_b ? 1 : 0, g_stage_mod.tex_a ? 1 : 0, g_stage_mod.tex_overlay ? 1 : 0,
+           g_stage_mod.weather_type, g_stage_mod.gimmick_cnt, g_stage_mod.bgm_frames);
+    return true;
+}
+
+static void load_active_stage_mod_if_any(void) {
+    wchar_t target[MAX_PATH] = { 0 };
+    if (g_cli_stage_mod_w[0]) {
+        wcsncpy(target, g_cli_stage_mod_w, MAX_PATH - 1);
+    } else if (g_ai.stage_mod_dir_utf8[0]) {
+        if (MultiByteToWideChar(CP_UTF8, 0, g_ai.stage_mod_dir_utf8, -1, target, MAX_PATH) <= 0)
+            MultiByteToWideChar(CP_ACP, 0, g_ai.stage_mod_dir_utf8, -1, target, MAX_PATH);
+    }
+    if (target[0]) {
+        load_stage_mod_w(target);
+        if (g_stage_mod.active && g_ai.stage < 0)
+            g_ai.stage = g_stage_mod.base_stage_id;
+    }
+}
 
 static GLuint compile_shader(GLenum type, const char *src) {
     GLuint s = glCreateShader(type);
@@ -1097,6 +1763,7 @@ static void load_hd_mod_packs(void) {
     /* 4. Optional local fallback inside hd_client/assets (only if user placed files manually) */
     load_one_hd_pack_w(g_client_dir);
     finalize_stage_mod_flags();
+    load_active_stage_mod_if_any();
 
     const char *en = getenv("YYH_L4_DEFAULT");
     if (en && en[0] == '0') g_l4_enable = false;
@@ -1382,11 +2049,12 @@ static bool init_gl_resources(void) {
     g_prog_bloom_ext  = link_program(VS_FULLSCREEN,     FS_BLOOM_EXTRACT);
     g_prog_bloom_blur = link_program(VS_FULLSCREEN_FBO, FS_BLOOM_BLUR);
     g_prog_hud        = link_program(VS_QUAD,           FS_HUD_QUAD);
+    g_prog_l4_alt     = link_program(VS_QUAD_ALT,       FS_L4_ALT);
     g_prog_native     = link_program(VS_FULLSCREEN,     FS_NATIVE);
     g_prog_blit       = link_program(VS_FULLSCREEN_FBO, FS_BLIT);
 
     if (!g_prog_stage || !g_prog_stage_proc || !g_prog_sprite || !g_prog_sprite_cel ||
-        !g_prog_bloom_ext || !g_prog_bloom_blur || !g_prog_hud || !g_prog_native || !g_prog_blit)
+        !g_prog_bloom_ext || !g_prog_bloom_blur || !g_prog_hud || !g_prog_l4_alt || !g_prog_native || !g_prog_blit)
         return false;
 
     /* Scene FBO (1280x768 RGBA8) */
@@ -1490,6 +2158,17 @@ static bool init_gl_resources(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 
+    /* Per-slot 320x192 R8 live MD CRAM index textures for real-time 2P/3P/4P L4 GPU palette remapping */
+    glGenTextures(4, g_tex_l4_idx);
+    for (int i = 0; i < 4; ++i) {
+        glBindTexture(GL_TEXTURE_2D, g_tex_l4_idx[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, MD_W, ACT_H, 0, GL_RED, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
+
     /* Live VDP Plane B + Plane A RGB8 texture for 100% Built-in Procedural HD-2D Stages */
     glGenTextures(1, &g_tex_live_bg);
     glBindTexture(GL_TEXTURE_2D, g_tex_live_bg);
@@ -1544,6 +2223,9 @@ static bool cb_environment(unsigned cmd, void *data) {
             *fn = dummy_log_cb;
             return true;
         }
+        case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+            *(int *)data = g_av_enable_mask;
+            return true;
         case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
             return true;
         case RETRO_ENVIRONMENT_GET_GAME_INFO_EXT:
@@ -1586,8 +2268,35 @@ static bool    g_cap_active = false;
 static int     g_cap_audio_hz = 44100;
 static size_t  g_cap_audio_frames = 0;
 
+static inline int16_t sm_clamp_i16(int v) {
+    if (v > 32767) return 32767;
+    if (v < -32768) return -32768;
+    return (int16_t)v;
+}
+
+static void sm_mix_bgm_stereo(const int16_t *in_pcm, int16_t *out_pcm, size_t frames) {
+    /* mode 1 = Clean BGM Replace (SMPS-68K mutes vanilla BGM only, keeping 100% punch/voice SFX via core_audio_mix)
+     * mode 2 = Pure Custom BGM Override (core audio completely muted) */
+    float c_gain = (g_stage_mod.bgm_mode == 2) ? 0.0f : g_stage_mod.core_audio_mix;
+    float b_gain = g_stage_mod.bgm_volume;
+    size_t b_len = g_stage_mod.bgm_frames;
+    size_t pos   = g_stage_mod.bgm_pos;
+    for (size_t i = 0; i < frames; ++i) {
+        if (pos >= b_len) pos = 0;
+        int l = (int)llround((double)in_pcm[i * 2 + 0] * (double)c_gain + (double)g_stage_mod.bgm_pcm[pos * 2 + 0] * (double)b_gain);
+        int r = (int)llround((double)in_pcm[i * 2 + 1] * (double)c_gain + (double)g_stage_mod.bgm_pcm[pos * 2 + 1] * (double)b_gain);
+        out_pcm[i * 2 + 0] = sm_clamp_i16(l);
+        out_pcm[i * 2 + 1] = sm_clamp_i16(r);
+        pos++;
+    }
+    g_stage_mod.bgm_pos = pos;
+}
+
 static void cb_audio_sample(int16_t left, int16_t right) {
     int16_t stereo[2] = { left, right };
+    if (g_stage_mod.active && g_stage_mod.bgm_pcm && g_stage_mod.bgm_frames > 0 && g_stage_mod.bgm_mode > 0 && g_stage_mod.was_battle) {
+        sm_mix_bgm_stereo(stereo, stereo, 1);
+    }
     if (g_cap_active && g_cap_pcm) {
         fwrite(stereo, 4, 1, g_cap_pcm);
         g_cap_audio_frames++;
@@ -1597,6 +2306,25 @@ static void cb_audio_sample(int16_t left, int16_t right) {
 }
 
 static size_t cb_audio_sample_batch(const int16_t *data, size_t frames) {
+    static int16_t mix_buf[2048 * 2];
+    bool use_bgm = (g_stage_mod.active && g_stage_mod.bgm_pcm && g_stage_mod.bgm_frames > 0 && g_stage_mod.bgm_mode > 0 && g_stage_mod.was_battle);
+    if (use_bgm && frames > 0) {
+        size_t done = 0;
+        while (done < frames) {
+            size_t chunk = frames - done;
+            if (chunk > 2048) chunk = 2048;
+            sm_mix_bgm_stereo(data + done * 2, mix_buf, chunk);
+            if (g_cap_active && g_cap_pcm) {
+                fwrite(mix_buf, 4, chunk, g_cap_pcm);
+                g_cap_audio_frames += chunk;
+            }
+            if (!g_mute_audio) {
+                winmm_audio_push(mix_buf, chunk);
+            }
+            done += chunk;
+        }
+        return frames;
+    }
     if (g_cap_active && g_cap_pcm && frames > 0) {
         fwrite(data, 4, frames, g_cap_pcm);
         g_cap_audio_frames += frames;
@@ -1630,11 +2358,25 @@ static inline void ram_write_u8(const uint8_t *ram, uint32_t addr, uint8_t val) 
 static inline uint16_t ram_u16(const uint8_t *ram, uint32_t addr) {
     return *(const uint16_t *)(ram + (addr & 0xFFFEu));
 }
+static inline void ram_write_u16(const uint8_t *ram, uint32_t addr, uint16_t val) {
+    *(uint16_t *)(((uint8_t *)ram) + (addr & 0xFFFEu)) = val;
+}
 static inline int16_t ram_i16(const uint8_t *ram, uint32_t addr) {
     return (int16_t)ram_u16(ram, addr);
 }
+static inline void ram_write_i16(const uint8_t *ram, uint32_t addr, int16_t val) {
+    *(int16_t *)(((uint8_t *)ram) + (addr & 0xFFFEu)) = val;
+}
 static inline uint32_t ram_u32(const uint8_t *ram, uint32_t addr) {
     return ((uint32_t)ram_u16(ram, addr) << 16) | (uint32_t)ram_u16(ram, addr + 2u);
+}
+static inline int32_t ram_i32(const uint8_t *ram, uint32_t addr) {
+    return (int32_t)ram_u32(ram, addr);
+}
+static inline void ram_write_i32(const uint8_t *ram, uint32_t addr, int32_t val) {
+    uint32_t u = (uint32_t)val;
+    ram_write_u16(ram, addr, (uint16_t)(u >> 16));
+    ram_write_u16(ram, addr + 2u, (uint16_t)(u & 0xFFFFu));
 }
 
 static inline uint8_t rom_be_u8(uint32_t addr) {
@@ -1974,6 +2716,12 @@ static uint8_t resolve_slot2_color(const uint8_t *ram, const FighterInfo fighter
     int c2 = fighters[2].char_idx;
     if (!ram || c2 < 1 || c2 > 11) return 0;
     uint8_t col2 = ram_u8(ram, 0xA10Au);
+    /* Preserve authentic vanilla Tag Match team uniform palette (shared palette 4..11 matching teammate Slot 3) */
+    if (col2 >= 4u && col2 <= 11u && fighters[3].active &&
+        fighters[2].team > 0 && fighters[2].team == fighters[3].team &&
+        ram_u8(ram, 0xA10Bu) == col2) {
+        return col2;
+    }
     bool used_same[16];
     memset(used_same, 0, sizeof(used_same));
     bool has_same_other = false;
@@ -2061,6 +2809,17 @@ static void l4_detect_all_fighters(const YYH_VdpState *vdp, const uint8_t pal_rg
         }
         if (!g_l4_enable || g_l4_char_cnt == 0) continue;
         int cid = (slot_col < 4) ? l4_find_char_by_bank_color(bank, slot_col) : -1;
+        bool alt_remap = false;
+        if (cid < 0 && slot_col != 0) {
+            /* No dedicated hand-drawn 2P/3P/4P L4 alt-skin installed: always reuse 1P L4 atlas
+             * (with real-time GPU CRAM grouped-ramp palette remapping whenever ROM palettes loaded)
+             * so vanilla-menu matches, Tag Match, Training, and mirror matches NEVER degrade to HD-2D! */
+            cid = l4_find_char_by_bank_color(bank, 0);
+            if (cid >= 0 && g_rom_pals_loaded &&
+                fighters[s].char_idx >= 1 && fighters[s].char_idx <= 11) {
+                alt_remap = true;
+            }
+        }
         if (cid < 0) continue;
         if (vram_base < 0x180 || pal_idx == 0) continue;
 
@@ -2266,6 +3025,24 @@ static void l4_detect_all_fighters(const YYH_VdpState *vdp, const uint8_t pal_rg
             g_l4_draws[s].uv[2]          = flip_l ? matched->u0 : matched->u1;
             g_l4_draws[s].uv[3]          = flip_v ? matched->v0 : matched->v1;
             g_l4_draws[s].hit_flash      = l4_compute_hit_flash(pal_rgb, pal_idx);
+            g_l4_draws[s].alt_remap      = alt_remap;
+            g_l4_draws[s].char_idx       = fighters[s].char_idx;
+            g_l4_draws[s].slot_col       = slot_col;
+            if (alt_remap) {
+                int cw = (bw < MD_W)  ? bw : MD_W;
+                int ch = (bh < ACT_H) ? bh : ACT_H;
+                for (int r = 0; r < ch; ++r) {
+                    memcpy(g_l4_idx_crop[s] + r * cw,
+                           g_l4_idx_buf + (py0 + r) * L4_VW + px0,
+                           (size_t)cw);
+                }
+                g_l4_draws[s].idx_w     = cw;
+                g_l4_draws[s].idx_h     = ch;
+                g_l4_draws[s].md_map[0] = ox;
+                g_l4_draws[s].md_map[1] = oy;
+                g_l4_draws[s].md_map[2] = sw_sc;
+                g_l4_draws[s].md_map[3] = sh_sc;
+            }
         }
     }
 }
@@ -2633,6 +3410,116 @@ static void hud_rect_grad(float x, float y, float w, float h,
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
+static void hud_rect_anime_band(float x, float y, float w, float h,
+                                float r0, float g0, float b0, float a0,
+                                float r1, float g1, float b1, float a1) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    glUniform1i(g_hud_uMode, 6);
+    glUniform4f(g_hud_uRect, x, y, w, h);
+    glUniform4f(g_hud_uUV, 0.0f, 0.0f, 1.0f, 1.0f);
+    glUniform4f(g_hud_uColTop, r0, g0, b0, a0);
+    glUniform4f(g_hud_uColBot, r1, g1, b1, a1);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void hud_rect_trim_line(float x, float y, float w, float h,
+                               float r0, float g0, float b0, float a0,
+                               float r1, float g1, float b1) {
+    if (w <= 0.0f || h <= 0.0f) return;
+    glUniform1i(g_hud_uMode, 9);
+    glUniform4f(g_hud_uRect, x, y, w, h);
+    glUniform4f(g_hud_uUV, 0.0f, 0.0f, 1.0f, 1.0f);
+    glUniform4f(g_hud_uColTop, r0, g0, b0, a0);
+    glUniform4f(g_hud_uColBot, r1, g1, b1, a0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void hud_draw_spirit_orb(float cx, float cy, float radius, bool lit, bool is_gold, float alpha) {
+    if (radius <= 0.5f || alpha <= 0.001f) return;
+    glUniform1i(g_hud_uMode, 8);
+    glUniform4f(g_hud_uRect, cx - radius, cy - radius, radius * 2.0f, radius * 2.0f);
+    glUniform4f(g_hud_uUV, 0.0f, 0.0f, 1.0f, 1.0f);
+    if (lit) {
+        if (is_gold) {
+            glUniform4f(g_hud_uColTop, 1.00f, 0.98f, 0.56f, alpha);
+            glUniform4f(g_hud_uColBot, 0.96f, 0.58f, 0.04f, 0.95f);
+        } else {
+            glUniform4f(g_hud_uColTop, 0.78f, 1.00f, 1.00f, alpha);
+            glUniform4f(g_hud_uColBot, 0.06f, 0.68f, 0.98f, 0.95f);
+        }
+    } else {
+        glUniform4f(g_hud_uColTop, 0.18f, 0.14f, 0.34f, alpha * 0.92f);
+        glUniform4f(g_hud_uColBot, 0.08f, 0.06f, 0.16f, 0.12f);
+    }
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
+static void hud_draw_text_grad_cps(const uint32_t *cps, int px_size, float x, float baseline_y,
+                                   float r0, float g0, float b0,
+                                   float r1, float g1, float b1,
+                                   float alpha, float scale_x, float scale_y, bool shadow) {
+    if (!g_tex_atlas || !cps || alpha <= 0.005f) return;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, g_tex_atlas);
+
+    /* Pass 0: Crisp arcade drop shadow */
+    if (shadow) {
+        glUniform1i(g_hud_uMode, 3);
+        glUniform4f(g_hud_uColTop, 0.02f, 0.01f, 0.06f, 0.62f * alpha);
+        float pen = x + 4.0f * scale_x;
+        float sy_off = baseline_y + 4.0f * scale_y;
+        for (int i = 0; cps[i] != 0; ++i) {
+            const GlyphEntry *gl = find_glyph(cps[i], px_size);
+            if (!gl) continue;
+            if (gl->ow > 0 && gl->oh > 0) {
+                int pad = (gl->ow - gl->w) / 2;
+                float gx = pen + (float)(gl->xoff - pad) * scale_x;
+                float gy = sy_off + (float)(gl->yoff - pad) * scale_y;
+                glUniform4f(g_hud_uRect, gx, gy, (float)gl->ow * scale_x, (float)gl->oh * scale_y);
+                glUniform4f(g_hud_uUV, gl->ou0, gl->ov0, gl->ou1, gl->ov1);
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            }
+            pen += (float)gl->advance * scale_x;
+        }
+    }
+
+    /* Pass 1: Thick circular jet-black anime ink outline */
+    glUniform1i(g_hud_uMode, 3);
+    glUniform4f(g_hud_uColTop, 0.03f, 0.03f, 0.06f, 0.98f * alpha);
+    float pen = x;
+    for (int i = 0; cps[i] != 0; ++i) {
+        const GlyphEntry *gl = find_glyph(cps[i], px_size);
+        if (!gl) continue;
+        if (gl->ow > 0 && gl->oh > 0) {
+            int pad = (gl->ow - gl->w) / 2;
+            float gx = pen + (float)(gl->xoff - pad) * scale_x;
+            float gy = baseline_y + (float)(gl->yoff - pad) * scale_y;
+            glUniform4f(g_hud_uRect, gx, gy, (float)gl->ow * scale_x, (float)gl->oh * scale_y);
+            glUniform4f(g_hud_uUV, gl->ou0, gl->ov0, gl->ou1, gl->ov1);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+        pen += (float)gl->advance * scale_x;
+    }
+
+    /* Pass 2: Metallic vertical anime gradient fill */
+    glUniform1i(g_hud_uMode, 7);
+    glUniform4f(g_hud_uColTop, r0, g0, b0, alpha);
+    glUniform4f(g_hud_uColBot, r1, g1, b1, alpha);
+    pen = x;
+    for (int i = 0; cps[i] != 0; ++i) {
+        const GlyphEntry *gl = find_glyph(cps[i], px_size);
+        if (!gl) continue;
+        if (gl->w > 0 && gl->h > 0) {
+            float gx = pen + (float)gl->xoff * scale_x;
+            float gy = baseline_y + (float)gl->yoff * scale_y;
+            glUniform4f(g_hud_uRect, gx, gy, (float)gl->w * scale_x, (float)gl->h * scale_y);
+            glUniform4f(g_hud_uUV, gl->u0, gl->v0, gl->u1, gl->v1);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
+        pen += (float)gl->advance * scale_x;
+    }
+}
+
 static void hud_rect_tex(float x, float y, float w, float h, GLuint tex, float v0, float v1) {
     if (!tex || w <= 0.0f || h <= 0.0f) return;
     glActiveTexture(GL_TEXTURE0);
@@ -2769,6 +3656,17 @@ static void render_hd_hud_2p(const YYH_VdpState *vdp, const FighterInfo f[2],
     const float name_x[2] = { 348.0f, 924.0f };
     const int   lbl_col[2]= { 16, 34 }; /* Window tile col of 体 / 霊 */
 
+    /* Detect active 2P fighter slots (usually 0 & 3, scanned dynamically for full vanilla-mode safety) */
+    int slot_idx[2] = { 0, 3 };
+    {
+        static const uint32_t SB2[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+        int k = 0;
+        for (int s = 0; s < 4 && k < 2; ++s) {
+            if (ram_u16(vdp->work_ram, SB2[s] + 0x04) == 0x0100 && ram_u8(vdp->work_ram, SB2[s] + 0x6F) > 0)
+                slot_idx[k++] = s;
+        }
+    }
+
     /* Detect P1/P2 control type from M68K RAM 0xA10C/0xA10D (1=1P, 4=2P, 2=CPU) */
     uint8_t ctrl[2] = { ram_u8(vdp->work_ram, 0xA10C), ram_u8(vdp->work_ram, 0xA10D) };
 
@@ -2847,18 +3745,41 @@ static void render_hd_hud_2p(const YYH_VdpState *vdp, const FighterInfo f[2],
         }
 
         /* 5. Player Tag (or crisp bordered Version Badge [V2.4] / [V6.4] / [V5.0] when AI-controlled!) */
-        int fslot = (side == 0) ? 0 : 3;
-        bool is_ai_side = g_ai.enabled && (g_ai.flexible_roster ? g_ai.ai_port[side] : ((side == 0 && g_ai.ai_p1) || (side == 1 && g_ai.ai_p2)));
+        int fslot = slot_idx[side];
+        int live_pp = (g_ai.enabled && !g_ai.replay_mode) ? g_ai.live_slot_pad_port[fslot] : -1;
+        bool is_ai_side = false;
+        const char *btxt = g_ai.ai_badge;
+        if (g_ai.enabled && !g_ai.replay_mode) {
+            if (live_pp >= 0 && live_pp < 4 && g_ai.live_ai_port[live_pp]) {
+                is_ai_side = true;
+                if (g_ai.live_slot_badge[fslot][0]) btxt = g_ai.live_slot_badge[fslot];
+            }
+        } else if (g_ai.enabled && g_ai.replay_mode) {
+            is_ai_side = g_ai.flexible_roster ? g_ai.ai_port[side] : ((side == 0 && g_ai.ai_p1) || (side == 1 && g_ai.ai_p2));
+            if (g_ai.flexible_roster && g_ai.slot_badge[fslot][0]) btxt = g_ai.slot_badge[fslot];
+        }
         float name_shift = 0.0f;
         if (is_ai_side) {
             bool use_gold = (side == 1); /* Matches play_vs_ai.lua: P1=Cyan, P2=Gold in 2P */
-            const char *btxt = (g_ai.flexible_roster && g_ai.slot_badge[fslot][0]) ? g_ai.slot_badge[fslot] : g_ai.ai_badge;
             float bw = hud_draw_version_badge(bar_x[side], 68.0f, btxt, use_gold);
             if (bw > 56.0f) name_shift = bw - 56.0f + 4.0f;
         } else {
             uint32_t tag[3] = { 0, 'P', 0 };
             float tr = 0.25f, tg = 0.98f, tb = 0.30f;
-            if (g_ai.enabled && g_ai.flexible_roster) {
+            if (g_net.cfg.enabled) {
+                if (side == 0) { tag[0] = '1'; }
+                else           { tag[0] = '2'; tr = 0.28f; tg = 0.95f; tb = 0.92f; }
+            } else if (g_ai.enabled && !g_ai.replay_mode && !g_ai.match_from_builder) {
+                if (live_pp >= 0 && live_pp < 4) {
+                    tag[0] = (uint32_t)('1' + live_pp);
+                    if (live_pp == 0)      { tr = 0.25f; tg = 0.98f; tb = 0.30f; }
+                    else if (live_pp == 1) { tr = 0.28f; tg = 0.95f; tb = 0.92f; }
+                    else if (live_pp == 2) { tr = 1.00f; tg = 0.82f; tb = 0.25f; }
+                    else                   { tr = 0.86f; tg = 0.55f; tb = 1.00f; }
+                } else {
+                    tag[0] = 'C'; tr = 0.85f; tg = 0.90f; tb = 1.00f;
+                }
+            } else if (g_ai.enabled && g_ai.flexible_roster) {
                 if (g_ai.slot_brain[fslot] == BRAIN_ROM_CPU) {
                     tag[0] = 'C'; tr = 0.85f; tg = 0.90f; tb = 1.00f;
                 } else if (side == 0) {
@@ -2998,7 +3919,14 @@ static void render_hd_hud_4p(const YYH_VdpState *vdp, const FighterInfo fighters
         bool is_ai_slot = false;
         const char *btxt = g_ai.ai_badge;
         bool badge_gold = is_p1_tag;
-        if (g_ai.enabled && g_ai.flexible_roster) {
+        int live_pp = (g_ai.enabled && !g_ai.replay_mode) ? g_ai.live_slot_pad_port[s] : -1;
+        if (g_ai.enabled && !g_ai.replay_mode) {
+            if (live_pp >= 0 && live_pp < 4 && g_ai.live_ai_port[live_pp]) {
+                is_ai_slot = true;
+                if (g_ai.live_slot_badge[s][0]) btxt = g_ai.live_slot_badge[s];
+                badge_gold = (tm == 2 || tm == 3);
+            }
+        } else if (g_ai.enabled && g_ai.flexible_roster) {
             int pp = g_ai.slot_pad_port[s];
             if (pp >= 0 && pp < 4 && g_ai.ai_port[pp]) {
                 is_ai_slot = true;
@@ -3015,7 +3943,22 @@ static void render_hd_hud_4p(const YYH_VdpState *vdp, const FighterInfo fighters
         } else {
             uint32_t tag[3] = { 'C', 'P', 0 };
             float tr = 0.85f, tg = 0.90f, tb = 1.00f;
-            if (g_ai.enabled && g_ai.flexible_roster) {
+            if (g_net.cfg.enabled) {
+                int pnum = (g_net.cfg.player_count == 2 && s == 3) ? 2 : (s + 1);
+                tag[0] = (uint32_t)('0' + pnum);
+                if (pnum == 1)      { tr = 0.25f; tg = 0.98f; tb = 0.30f; }
+                else if (pnum == 2) { tr = 0.28f; tg = 0.95f; tb = 0.92f; }
+                else if (pnum == 3) { tr = 1.00f; tg = 0.82f; tb = 0.25f; }
+                else                { tr = 0.86f; tg = 0.55f; tb = 1.00f; }
+            } else if (g_ai.enabled && !g_ai.replay_mode && !g_ai.match_from_builder) {
+                if (live_pp >= 0 && live_pp < 4) {
+                    tag[0] = (uint32_t)('1' + live_pp);
+                    if (live_pp == 0)      { tr = 0.25f; tg = 0.98f; tb = 0.30f; }
+                    else if (live_pp == 1) { tr = 0.28f; tg = 0.95f; tb = 0.92f; }
+                    else if (live_pp == 2) { tr = 1.00f; tg = 0.82f; tb = 0.25f; }
+                    else                   { tr = 0.86f; tg = 0.55f; tb = 1.00f; }
+                }
+            } else if (g_ai.enabled && g_ai.flexible_roster) {
                 if (g_ai.slot_brain[s] == BRAIN_HUMAN) {
                     tag[0] = (uint32_t)('1' + s);
                     if (s == 0)      { tr = 0.25f; tg = 0.98f; tb = 0.30f; }
@@ -3058,6 +4001,82 @@ static void render_hd_hud_4p(const YYH_VdpState *vdp, const FighterInfo fighters
 static int  g_active_stage_idx = -1;
 static bool g_in_battle_now    = false;
 
+static void l4_build_alt_ramps(int char_idx, uint8_t slot_col,
+                               float src_lo[28], float src_mid[28], float src_hi[28],
+                               float dst_lo[28], float dst_mid[28], float dst_hi[28]) {
+    static const int GRP_IDX[7][3] = {
+        { 1,  1,  1 }, /* 0: outline */
+        { 2,  2,  2 }, /* 1: white */
+        { 3,  4,  5 }, /* 2: FX / energy */
+        { 6,  7,  8 }, /* 3: outfit A */
+        { 9, 10, 11 }, /* 4: outfit B */
+        {12, 13, 13 }, /* 5: hair / accent */
+        {14, 15, 15 }, /* 6: skin */
+    };
+    static const int GRP_CNT[7] = { 1, 1, 3, 3, 3, 2, 2 };
+
+    uint8_t p_src[16][3], p_dst[16][3];
+    resolve_rom_fighter_pal(char_idx, 0, p_src);
+    resolve_rom_fighter_pal(char_idx, slot_col, p_dst);
+
+    for (int g = 0; g < 7; ++g) {
+        int cnt = GRP_CNT[g];
+        float sc[3][3], dc[3][3], ls[3];
+        float max_diff = 0.0f;
+        for (int i = 0; i < cnt; ++i) {
+            int idx = GRP_IDX[g][i];
+            for (int c = 0; c < 3; ++c) {
+                sc[i][c] = (float)p_src[idx][c] / 255.0f;
+                dc[i][c] = (float)p_dst[idx][c] / 255.0f;
+                float d = fabsf(sc[i][c] - dc[i][c]);
+                if (d > max_diff) max_diff = d;
+            }
+            ls[i] = 0.299f * sc[i][0] + 0.587f * sc[i][1] + 0.114f * sc[i][2];
+        }
+        /* Sort entries by source luminance ascending */
+        int ord[3] = { 0, 1, 2 };
+        for (int i = 0; i < cnt; ++i) {
+            for (int j = i + 1; j < cnt; ++j) {
+                if (ls[ord[j]] < ls[ord[i]]) {
+                    int t = ord[i]; ord[i] = ord[j]; ord[j] = t;
+                }
+            }
+        }
+        float s0[3], s1[3], s2[3], d0[3], d1[3], d2[3];
+        float l0, l2;
+        if (cnt == 1) {
+            for (int c = 0; c < 3; ++c) {
+                s0[c] = s1[c] = s2[c] = sc[0][c];
+                d0[c] = d1[c] = d2[c] = dc[0][c];
+            }
+            l0 = l2 = ls[0];
+        } else if (cnt == 2) {
+            int a = ord[0], b = ord[1];
+            for (int c = 0; c < 3; ++c) {
+                s0[c] = sc[a][c]; s2[c] = sc[b][c]; s1[c] = 0.5f * (s0[c] + s2[c]);
+                d0[c] = dc[a][c]; d2[c] = dc[b][c]; d1[c] = 0.5f * (d0[c] + d2[c]);
+            }
+            l0 = ls[a]; l2 = ls[b];
+        } else {
+            int a = ord[0], b = ord[1], k = ord[2];
+            for (int c = 0; c < 3; ++c) {
+                s0[c] = sc[a][c]; s1[c] = sc[b][c]; s2[c] = sc[k][c];
+                d0[c] = dc[a][c]; d1[c] = dc[b][c]; d2[c] = dc[k][c];
+            }
+            l0 = ls[a]; l2 = ls[k];
+        }
+        bool changed = (g != 0 && g != 1 && g != 6) && (max_diff > 0.08f);
+        float span = fmaxf(0.18f, l2 - l0);
+        int o = g * 4;
+        src_lo[o+0]  = s0[0]; src_lo[o+1]  = s0[1]; src_lo[o+2]  = s0[2]; src_lo[o+3]  = l0;
+        src_mid[o+0] = s1[0]; src_mid[o+1] = s1[1]; src_mid[o+2] = s1[2]; src_mid[o+3] = span;
+        src_hi[o+0]  = s2[0]; src_hi[o+1]  = s2[1]; src_hi[o+2]  = s2[2]; src_hi[o+3]  = changed ? 1.0f : 0.0f;
+        dst_lo[o+0]  = d0[0]; dst_lo[o+1]  = d0[1]; dst_lo[o+2]  = d0[2]; dst_lo[o+3]  = 0.0f;
+        dst_mid[o+0] = d1[0]; dst_mid[o+1] = d1[1]; dst_mid[o+2] = d1[2]; dst_mid[o+3] = 0.0f;
+        dst_hi[o+0]  = d2[0]; dst_hi[o+1]  = d2[1]; dst_hi[o+2]  = d2[2]; dst_hi[o+3]  = 0.0f;
+    }
+}
+
 static void l4_render_fighters_pass(const float stage_gain[3]) {
     int order[4];
     int n = 0;
@@ -3079,21 +4098,490 @@ static void l4_render_fighters_pass(const float stage_gain[3]) {
         if (stage_gain[c] < 0.25f) l4_gain[c] = stage_gain[c] * 3.2f;
         else l4_gain[c] = fminf(1.06f, 0.74f + 0.26f * stage_gain[c]);
     }
-    hud_begin(l4_gain);
-    glUniform1i(g_hud_uMode, 4);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    int cur_prog = 0; /* 1 = g_prog_hud (1P / explicit alt), 2 = g_prog_l4_alt (real-time GPU CRAM remap) */
 
     for (int k = 0; k < n; ++k) {
-        const L4SlotDraw *d = &g_l4_draws[order[k]];
+        int slot = order[k];
+        const L4SlotDraw *d = &g_l4_draws[slot];
         const L4CharBank *cb = &g_l4_chars[d->char_slot];
         GLuint tex = (d->tex_idx < cb->tex_cnt) ? cb->textures[d->tex_idx] : cb->textures[0];
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tex);
-        glUniform4f(g_hud_uRect, d->rect[0], d->rect[1], d->rect[2], d->rect[3]);
-        glUniform4f(g_hud_uUV,   d->uv[0],   d->uv[1],   d->uv[2],   d->uv[3]);
-        glUniform4f(g_hud_uColTop, 1.0f, 1.0f, 1.0f, 1.0f);
-        glUniform4f(g_hud_uColBot, 1.0f, 0.98f, 0.94f, d->hit_flash);
-        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+        if (!d->alt_remap) {
+            if (cur_prog != 1) {
+                hud_begin(l4_gain);
+                glUniform1i(g_hud_uMode, 4);
+                cur_prog = 1;
+            }
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glUniform4f(g_hud_uRect, d->rect[0], d->rect[1], d->rect[2], d->rect[3]);
+            glUniform4f(g_hud_uUV,   d->uv[0],   d->uv[1],   d->uv[2],   d->uv[3]);
+            glUniform4f(g_hud_uColTop, 1.0f, 1.0f, 1.0f, 1.0f);
+            glUniform4f(g_hud_uColBot, 1.0f, 0.98f, 0.94f, d->hit_flash);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        } else {
+            if (cur_prog != 2) {
+                glUseProgram(g_prog_l4_alt);
+                glUniform1i(glGetUniformLocation(g_prog_l4_alt, "uTex"),    0);
+                glUniform1i(glGetUniformLocation(g_prog_l4_alt, "uIdxTex"), 1);
+                glUniform3f(glGetUniformLocation(g_prog_l4_alt, "uGain"),   l4_gain[0], l4_gain[1], l4_gain[2]);
+                cur_prog = 2;
+            }
+            float src_lo[28], src_mid[28], src_hi[28], dst_lo[28], dst_mid[28], dst_hi[28];
+            l4_build_alt_ramps(d->char_idx, d->slot_col, src_lo, src_mid, src_hi, dst_lo, dst_mid, dst_hi);
+
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, g_tex_l4_idx[slot]);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, d->idx_w, d->idx_h, GL_RED, GL_UNSIGNED_BYTE, g_l4_idx_crop[slot]);
+
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tex);
+
+            glUniform4f(glGetUniformLocation(g_prog_l4_alt, "uRect"),     d->rect[0], d->rect[1], d->rect[2], d->rect[3]);
+            glUniform4f(glGetUniformLocation(g_prog_l4_alt, "uUV"),       d->uv[0],   d->uv[1],   d->uv[2],   d->uv[3]);
+            glUniform2f(glGetUniformLocation(g_prog_l4_alt, "uIdxSize"),  (float)d->idx_w, (float)d->idx_h);
+            glUniform4f(glGetUniformLocation(g_prog_l4_alt, "uMdMap"),    d->md_map[0], d->md_map[1], d->md_map[2], d->md_map[3]);
+            glUniform4fv(glGetUniformLocation(g_prog_l4_alt, "uSrcLo"),   7, src_lo);
+            glUniform4fv(glGetUniformLocation(g_prog_l4_alt, "uSrcMid"),  7, src_mid);
+            glUniform4fv(glGetUniformLocation(g_prog_l4_alt, "uSrcHi"),   7, src_hi);
+            glUniform4fv(glGetUniformLocation(g_prog_l4_alt, "uDstLo"),   7, dst_lo);
+            glUniform4fv(glGetUniformLocation(g_prog_l4_alt, "uDstMid"),  7, dst_mid);
+            glUniform4fv(glGetUniformLocation(g_prog_l4_alt, "uDstHi"),   7, dst_hi);
+            glUniform4f(glGetUniformLocation(g_prog_l4_alt, "uFlashCol"), 1.0f, 0.98f, 0.94f, d->hit_flash);
+            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        }
     }
+    glActiveTexture(GL_TEXTURE0);
+}
+
+/* ============================================================================
+ * Custom Stage Mod Live Mechanics & Visual Terrain Zone Renderer (.yyhstage)
+ * Executes real-time arena rules & interactive terrain zones on 68000 WRAM!
+ * ==========================================================================*/
+static bool is_stage_mod_active_for_stage(int st_idx) {
+    if (!g_stage_mod.active) return false;
+    if (g_ai.enabled && !g_ai.replay_mode && !g_ai.match_from_builder) {
+        return (st_idx >= 0 && st_idx < 8 && (st_idx * 2) == g_stage_mod.base_stage_id);
+    }
+    return true;
+}
+
+static void stage_mod_reset_round(void) {
+    g_stage_mod.round_frame = 0;
+    g_stage_mod.calibrated = false;
+    g_stage_mod.strike_flash = 0.0f;
+    memset(g_stage_mod.hp_acc, 0, sizeof(g_stage_mod.hp_acc));
+    memset(g_stage_mod.sp_acc, 0, sizeof(g_stage_mod.sp_acc));
+    memset(g_stage_mod.wind_acc, 0, sizeof(g_stage_mod.wind_acc));
+    memset(g_stage_mod.pad_cd, 0, sizeof(g_stage_mod.pad_cd));
+    memset(g_stage_mod.strike_cd, 0, sizeof(g_stage_mod.strike_cd));
+}
+
+static void stage_mod_tick_mechanics(void) {
+    if (!g_stage_mod.active) return;
+    YYH_VdpState vdp;
+    memset(&vdp, 0, sizeof(vdp));
+    g_core.get_vdp_state(&vdp);
+    if (!vdp.work_ram) return;
+
+    FighterInfo fighters[4];
+    int nf = parse_fighters(vdp.work_ram, fighters);
+    uint8_t st_raw = ram_u8(vdp.work_ram, 0xA061);
+    int st_idx = ((st_raw & 1) == 0 && st_raw <= 14) ? (st_raw / 2) : -1;
+    bool battle_vdp = (vdp.ntab == 0xC000 && vdp.ntbb == 0xE000 && vdp.hscb == 0xF000);
+    bool in_battle = battle_vdp && (nf >= 2) && is_stage_mod_active_for_stage(st_idx);
+    if (!in_battle) {
+        if (g_stage_mod.was_battle) stage_mod_reset_round();
+        g_stage_mod.was_battle = false;
+        return;
+    }
+    if (!g_stage_mod.was_battle) {
+        stage_mod_reset_round();
+        g_stage_mod.was_battle = true;
+    }
+    g_stage_mod.round_frame++;
+
+    /* SMPS-68K Native BGM-Only Silence: when custom bgm.wav is active, silence ONLY the 10 ROM BGM
+     * channels ($F840..$F9F0) via the driver's native 1-frame fade completion ($F804=1,$F806=0 -> 0x038A4C)
+     * and block song start codes (0x81..0x9F) in $F80A..$F80D — preserving 100% of FM/PSG SFX & Z80 voices! */
+    if (g_stage_mod.bgm_mode > 0 && g_stage_mod.bgm_pcm && g_stage_mod.bgm_frames > 0) {
+        for (uint32_t qa = 0xF80Au; qa <= 0xF80Du; ++qa) {
+            uint8_t cmd = ram_u8(vdp.work_ram, qa);
+            if (cmd >= 0x81u && cmd <= 0x9Fu) {
+                ram_write_u8(vdp.work_ram, qa, 0x00u);
+            }
+        }
+        bool any_bgm_active = false;
+        for (uint32_t ch = 0xF840u; ch <= 0xF9F0u; ch += 0x30u) {
+            if (ram_u8(vdp.work_ram, ch) & 0x80u) {
+                any_bgm_active = true;
+                break;
+            }
+        }
+        if (any_bgm_active) {
+            ram_write_u8(vdp.work_ram, 0xF840u, 0x00u); /* Stop BGM DAC immediately */
+            ram_write_u8(vdp.work_ram, 0xF804u, 0x01u); /* Trigger native BGM-only fade stop (0x038A4C) */
+            ram_write_u8(vdp.work_ram, 0xF806u, 0x00u); /* Execute on next tick */
+        }
+    }
+    if (g_stage_mod.strike_flash > 0.0f) {
+        g_stage_mod.strike_flash = fmaxf(0.0f, g_stage_mod.strike_flash - 0.07f);
+    }
+
+    /* Calibrate arena center world_x symmetrically from initial spawn positions */
+    float min_wx = 1e9f, max_wx = -1e9f;
+    bool got_cam = false;
+    for (int s = 0; s < 4; ++s) {
+        if (!fighters[s].active) continue;
+        uint32_t base = 0x8400u + (uint32_t)s * 0x400u;
+        float wx = (float)ram_u16(vdp.work_ram, base + 0x40u);
+        float sx = (float)((int)ram_i16(vdp.work_ram, base + 0x08u) - 128);
+        if (wx > 32.0f && wx < 4000.0f) {
+            if (wx < min_wx) min_wx = wx;
+            if (wx > max_wx) max_wx = wx;
+            if (!got_cam && sx > -64.0f && sx < 384.0f) {
+                g_stage_mod.cam_world_x = wx - sx;
+                got_cam = true;
+            }
+        }
+    }
+    if (!g_stage_mod.calibrated && min_wx < max_wx) {
+        g_stage_mod.arena_center_wx = 0.5f * (min_wx + max_wx);
+        g_stage_mod.arena_half_w = 220.0f;
+        g_stage_mod.calibrated = true;
+    }
+
+    float arena_l = g_stage_mod.arena_center_wx - g_stage_mod.arena_half_w;
+    float arena_w = g_stage_mod.arena_half_w * 2.0f;
+    float cage_l  = arena_l + g_stage_mod.arena_left_pct * arena_w;
+    float cage_r  = arena_l + g_stage_mod.arena_right_pct * arena_w;
+
+    /* Round start SP / Red-HP mode setup (apply during early intro frames 2..8) */
+    if (g_stage_mod.round_frame >= 2 && g_stage_mod.round_frame <= 8) {
+        for (int s = 0; s < 4; ++s) {
+            if (!fighters[s].active) continue;
+            uint32_t base = 0x8400u + (uint32_t)s * 0x400u;
+            if (g_stage_mod.start_sp_pct > 0) {
+                int want_sp = (g_stage_mod.start_sp_pct * 223) / 100;
+                if (want_sp > 223) want_sp = 223;
+                if (ram_i16(vdp.work_ram, base + 0xB8u) < want_sp)
+                    ram_write_i16(vdp.work_ram, base + 0xB8u, (int16_t)want_sp);
+            }
+            if (g_stage_mod.red_hp_mode) {
+                if (ram_i16(vdp.work_ram, base + 0x78u) > 110) {
+                    ram_write_i16(vdp.work_ram, base + 0x78u, 110);
+                    ram_write_i16(vdp.work_ram, base + 0x7Au, 110);
+                }
+            }
+        }
+    }
+
+    /* Update gimmick active/telegraph phases */
+    for (int gi = 0; gi < g_stage_mod.gimmick_cnt; ++gi) {
+        StageModGimmick *g = &g_stage_mod.gimmicks[gi];
+        if (g->interval_frames <= 0) {
+            g->active_now = true;
+            g->telegraph_now = false;
+            g->telegraph_pct = 0.0f;
+        } else {
+            int iv = g->interval_frames;
+            int af = g->active_frames > 0 ? g->active_frames : 30;
+            if (af > iv) af = iv;
+            int ph = (int)(g_stage_mod.round_frame % (uint32_t)iv);
+            int tel = (g->type == GIMMICK_LIGHTNING || g->type == GIMMICK_HAZARD_BURN) ? 45 : 24;
+            if (tel > iv - af) tel = iv - af;
+            g->active_now = (ph < af);
+            g->telegraph_now = (!g->active_now && tel > 0 && ph >= iv - tel);
+            g->telegraph_pct = g->telegraph_now ? ((float)(ph - (iv - tel)) / (float)tel) : 0.0f;
+            if (g->type == GIMMICK_LIGHTNING && ph == 0 && g_stage_mod.round_frame > 20) {
+                g_stage_mod.strike_flash = 0.65f;
+            }
+        }
+    }
+
+    if (g_stage_mod.round_frame < 12) return;
+
+    /* Per-fighter arena rules & gimmick zone evaluation */
+    for (int s = 0; s < 4; ++s) {
+        if (g_stage_mod.pad_cd[s] > 0) g_stage_mod.pad_cd[s]--;
+        if (g_stage_mod.strike_cd[s] > 0) g_stage_mod.strike_cd[s]--;
+        if (!fighters[s].active) continue;
+        uint32_t base = 0x8400u + (uint32_t)s * 0x400u;
+        int16_t hp = ram_i16(vdp.work_ram, base + 0x78u);
+        if (hp <= 0) continue;
+
+        /* 1. Lane lock mode */
+        if (g_stage_mod.lane_mode == 1) {
+            if (ram_u8(vdp.work_ram, base + 0x5Fu) == 0x0Fu) {
+                ram_write_u8(vdp.work_ram, base + 0x5Fu, 0x00u);
+            }
+            if (ram_i16(vdp.work_ram, base + 0x26u) < 0)
+                ram_write_i16(vdp.work_ram, base + 0x26u, 0);
+        } else if (g_stage_mod.lane_mode == 2) {
+            if (ram_i16(vdp.work_ram, base + 0x26u) >= 0)
+                ram_write_i16(vdp.work_ram, base + 0x26u, -16);
+        }
+
+        /* 2. Gravity scale when airborne */
+        if (fabsf(g_stage_mod.gravity_scale - 1.0f) > 0.02f && fighters[s].airborne) {
+            uint16_t wy = ram_u16(vdp.work_ram, base + 0x44u);
+            uint16_t gy = ram_u16(vdp.work_ram, base + 0x9Cu);
+            if (wy + 2u < gy) {
+                int32_t vy = ram_i32(vdp.work_ram, base + 0x14u);
+                int32_t dv = (int32_t)llround((double)(g_stage_mod.gravity_scale - 1.0f) * 13000.0);
+                vy += dv;
+                if (vy < -65536 * 10) vy = -65536 * 10;
+                if (vy >  65536 * 10) vy =  65536 * 10;
+                ram_write_i32(vdp.work_ram, base + 0x14u, vy);
+            }
+        }
+
+        /* 3. Global wind force + Arena cage bounds */
+        float wx = (float)ram_u16(vdp.work_ram, base + 0x40u);
+        if (fabsf(g_stage_mod.wind_force) > 0.02f) {
+            g_stage_mod.wind_acc[s] += g_stage_mod.wind_force * 0.28f;
+            int dx = (int)truncf(g_stage_mod.wind_acc[s]);
+            if (dx != 0) {
+                g_stage_mod.wind_acc[s] -= (float)dx;
+                float nwx = fmaxf(cage_l + 8.0f, fminf(cage_r - 8.0f, wx + (float)dx));
+                ram_write_u16(vdp.work_ram, base + 0x40u, (uint16_t)llround((double)nwx));
+                wx = nwx;
+            }
+        }
+        if (g_stage_mod.arena_left_pct > 0.005f || g_stage_mod.arena_right_pct < 0.995f) {
+            if (wx < cage_l) {
+                ram_write_u16(vdp.work_ram, base + 0x40u, (uint16_t)llround((double)cage_l));
+                wx = cage_l;
+            } else if (wx > cage_r) {
+                ram_write_u16(vdp.work_ram, base + 0x40u, (uint16_t)llround((double)cage_r));
+                wx = cage_r;
+            }
+        }
+
+        /* 4. Global HP & SP regeneration */
+        float hp_delta_f = g_stage_mod.hp_regen / 60.0f;
+        float sp_delta_f = g_stage_mod.spirit_regen / 60.0f;
+        bool is_back_lane = (fighters[s].lane < 0);
+
+        /* 5. Interactive Terrain Gimmick Zones */
+        for (int gi = 0; gi < g_stage_mod.gimmick_cnt; ++gi) {
+            StageModGimmick *g = &g_stage_mod.gimmicks[gi];
+            if (!g->active_now) continue;
+            if (g->lane == 1 && is_back_lane) continue;
+            if (g->lane == 2 && !is_back_lane) continue;
+            float zx0 = arena_l + g->x_min * arena_w;
+            float zx1 = arena_l + g->x_max * arena_w;
+            if (wx < zx0 || wx > zx1) continue;
+
+            if (g->type == GIMMICK_HEAL_ZONE) {
+                hp_delta_f += fabsf(g->power) / 60.0f;
+                g_stage_mod.trigger_count++;
+            } else if (g->type == GIMMICK_SPIRIT_WELL) {
+                sp_delta_f += fabsf(g->power) / 60.0f;
+                g_stage_mod.trigger_count++;
+            } else if (g->type == GIMMICK_HAZARD_BURN) {
+                hp_delta_f -= fabsf(g->power) / 60.0f;
+                g_stage_mod.trigger_count++;
+            } else if (g->type == GIMMICK_JUMP_PAD) {
+                if (!fighters[s].airborne && g_stage_mod.pad_cd[s] == 0) {
+                    float launch = fmaxf(3.0f, fminf(10.5f, fabsf(g->power)));
+                    uint16_t wy = ram_u16(vdp.work_ram, base + 0x44u);
+                    if (wy > 80u) ram_write_u16(vdp.work_ram, base + 0x44u, (uint16_t)(wy - 6u));
+                    ram_write_i32(vdp.work_ram, base + 0x14u, -(int32_t)llround((double)launch * 65536.0));
+                    uint8_t flg = ram_u8(vdp.work_ram, base + 0x5Cu);
+                    ram_write_u8(vdp.work_ram, base + 0x5Cu, (uint8_t)(flg | 0x08u));
+                    g_stage_mod.pad_cd[s] = 36;
+                    g_stage_mod.trigger_count++;
+                }
+            } else if (g->type == GIMMICK_LIGHTNING) {
+                if (g_stage_mod.strike_cd[s] == 0) {
+                    int dmg = (int)fmaxf(2.0f, fminf(45.0f, fabsf(g->power)));
+                    int nhp = (int)hp - dmg;
+                    if (!g_stage_mod.hp_regen_lethal && nhp < 1) nhp = 1;
+                    if (nhp < 0) nhp = 0;
+                    ram_write_i16(vdp.work_ram, base + 0x78u, (int16_t)nhp);
+                    ram_write_i16(vdp.work_ram, base + 0x7Au, (int16_t)nhp);
+                    hp = (int16_t)nhp;
+                    ram_write_i32(vdp.work_ram, base + 0x14u, -(int32_t)(4.5 * 65536.0));
+                    uint8_t flg = ram_u8(vdp.work_ram, base + 0x5Cu);
+                    ram_write_u8(vdp.work_ram, base + 0x5Cu, (uint8_t)(flg | 0x08u));
+                    g_stage_mod.strike_cd[s] = 42;
+                    g_stage_mod.strike_flash = 0.72f;
+                    g_stage_mod.trigger_count++;
+                }
+            } else if (g->type == GIMMICK_SPEED_WIND) {
+                g_stage_mod.wind_acc[s] += g->power * 0.35f;
+                int dx = (int)truncf(g_stage_mod.wind_acc[s]);
+                if (dx != 0) {
+                    g_stage_mod.wind_acc[s] -= (float)dx;
+                    float nwx = fmaxf(cage_l + 8.0f, fminf(cage_r - 8.0f, wx + (float)dx));
+                    ram_write_u16(vdp.work_ram, base + 0x40u, (uint16_t)llround((double)nwx));
+                    wx = nwx;
+                }
+                g_stage_mod.trigger_count++;
+            } else if (g->type == GIMMICK_ICE_SLIDE) {
+                int16_t vx_i = ram_i16(vdp.work_ram, base + 0x10u);
+                if (vx_i != 0) {
+                    float slide = fmaxf(-3.0f, fminf(3.0f, (float)vx_i * 0.25f * fmaxf(0.4f, fabsf(g->power) * 0.1f)));
+                    g_stage_mod.wind_acc[s] += slide;
+                    int dx = (int)truncf(g_stage_mod.wind_acc[s]);
+                    if (dx != 0) {
+                        g_stage_mod.wind_acc[s] -= (float)dx;
+                        float nwx = fmaxf(cage_l + 8.0f, fminf(cage_r - 8.0f, wx + (float)dx));
+                        ram_write_u16(vdp.work_ram, base + 0x40u, (uint16_t)llround((double)nwx));
+                    }
+                    g_stage_mod.trigger_count++;
+                }
+            } else if (g->type == GIMMICK_POWER_ALTAR) {
+                sp_delta_f += fmaxf(6.0f, fabsf(g->power)) / 60.0f;
+                uint8_t am = ram_u8(vdp.work_ram, base + 0x65u);
+                if (am < 2u) ram_write_u8(vdp.work_ram, base + 0x65u, 2u);
+                g_stage_mod.trigger_count++;
+            }
+        }
+
+        /* Apply accumulated fractional HP / SP deltas */
+        if (fabsf(hp_delta_f) > 0.0001f) {
+            g_stage_mod.hp_acc[s] += hp_delta_f;
+            int dhp = (int)truncf(g_stage_mod.hp_acc[s]);
+            if (dhp != 0) {
+                g_stage_mod.hp_acc[s] -= (float)dhp;
+                int max_hp = g_stage_mod.red_hp_mode ? 110 : 223;
+                int min_hp = g_stage_mod.hp_regen_lethal ? 0 : 1;
+                int nhp = (int)hp + dhp;
+                if (nhp > max_hp) nhp = max_hp;
+                if (nhp < min_hp) nhp = min_hp;
+                ram_write_i16(vdp.work_ram, base + 0x78u, (int16_t)nhp);
+                if (dhp > 0 || ram_i16(vdp.work_ram, base + 0x7Au) > nhp)
+                    ram_write_i16(vdp.work_ram, base + 0x7Au, (int16_t)nhp);
+            }
+        }
+        if (fabsf(sp_delta_f) > 0.0001f) {
+            g_stage_mod.sp_acc[s] += sp_delta_f;
+            int dsp = (int)truncf(g_stage_mod.sp_acc[s]);
+            if (dsp != 0) {
+                g_stage_mod.sp_acc[s] -= (float)dsp;
+                int sp = (int)ram_i16(vdp.work_ram, base + 0xB8u) + dsp;
+                if (sp < 0) sp = 0;
+                if (sp > 223) sp = 223;
+                ram_write_i16(vdp.work_ram, base + 0xB8u, (int16_t)sp);
+            }
+        }
+    }
+}
+
+static void render_stage_mod_overlays(const float stage_gain[3], float t_sec) {
+    if (!g_stage_mod.active) return;
+
+    /* Optional fullscreen stage overlay.png (e.g. foreground pillars / atmospheric frame) */
+    if (g_stage_mod.tex_overlay) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        hud_begin(stage_gain);
+        hud_rect_tex(0.0f, 0.0f, (float)VIRT_W, (float)VIRT_H, g_stage_mod.tex_overlay, 0.0f, 1.0f);
+        glDisable(GL_BLEND);
+    }
+
+    if (!g_stage_mod.show_zone_overlays && !g_stage_mod.show_stage_banner) return;
+
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    hud_begin(stage_gain);
+
+    float arena_l = g_stage_mod.arena_center_wx - g_stage_mod.arena_half_w;
+    float arena_w = g_stage_mod.arena_half_w * 2.0f;
+    float cam_wx  = g_stage_mod.cam_world_x;
+
+    if (g_stage_mod.show_zone_overlays) {
+        /* 1. Custom Cage Bounds Energy Walls (if narrower than full arena) */
+        if (g_stage_mod.arena_left_pct > 0.005f) {
+            float sx = (arena_l + g_stage_mod.arena_left_pct * arena_w - cam_wx) * 4.0f;
+            if (sx > -30.0f && sx < (float)VIRT_W + 30.0f) {
+                hud_rect_solid(sx - 6.0f, 140.0f, 12.0f, 590.0f, 0.25f, 0.85f, 1.0f, 0.24f);
+                hud_rect_solid(sx - 2.0f, 140.0f, 4.0f,  590.0f, 0.72f, 0.96f, 1.0f, 0.72f);
+            }
+        }
+        if (g_stage_mod.arena_right_pct < 0.995f) {
+            float sx = (arena_l + g_stage_mod.arena_right_pct * arena_w - cam_wx) * 4.0f;
+            if (sx > -30.0f && sx < (float)VIRT_W + 30.0f) {
+                hud_rect_solid(sx - 6.0f, 140.0f, 12.0f, 590.0f, 0.25f, 0.85f, 1.0f, 0.24f);
+                hud_rect_solid(sx - 2.0f, 140.0f, 4.0f,  590.0f, 0.72f, 0.96f, 1.0f, 0.72f);
+            }
+        }
+
+        /* 2. Glowing Ground Terrain Gimmick Zones */
+        for (int gi = 0; gi < g_stage_mod.gimmick_cnt; ++gi) {
+            const StageModGimmick *g = &g_stage_mod.gimmicks[gi];
+            float sx0 = (arena_l + g->x_min * arena_w - cam_wx) * 4.0f;
+            float sx1 = (arena_l + g->x_max * arena_w - cam_wx) * 4.0f;
+            if (sx1 < 0.0f || sx0 > (float)VIRT_W) continue;
+            float cx0 = fmaxf(0.0f, sx0);
+            float cx1 = fminf((float)VIRT_W, sx1);
+            float w = cx1 - cx0;
+            if (w < 4.0f) continue;
+
+            float y0 = (g->lane == 2) ? 568.0f : ((g->lane == 1) ? 658.0f : 582.0f);
+            float y1 = (g->lane == 2) ? 618.0f : ((g->lane == 1) ? 726.0f : 724.0f);
+            float pulse = 0.65f + 0.35f * sinf(t_sec * 5.2f + (float)gi * 1.3f);
+            float r = g->color[0], gr = g->color[1], b = g->color[2];
+
+            if (g->active_now) {
+                /* Sleek low-profile ground energy rune strip so hand-painted anime floors shine through cleanly */
+                float fill_a = (g->type == GIMMICK_LIGHTNING) ? 0.24f : (0.07f + 0.05f * pulse);
+                hud_rect_solid(cx0, y0, w, y1 - y0, r, gr, b, fill_a);
+                hud_rect_solid(cx0 + w * 0.06f, y1 - 14.0f, w * 0.88f, 10.0f, r, gr, b, fill_a * 1.25f);
+                hud_rect_solid(cx0, y1 - 4.0f, w, 3.0f, r, gr, b, 0.58f + 0.28f * pulse);
+                hud_rect_solid(cx0 + w * 0.10f, y0, w * 0.80f, 2.0f, r, gr, b, 0.36f + 0.22f * pulse);
+                if (g->type == GIMMICK_LIGHTNING) {
+                    float mid = 0.5f * (cx0 + cx1);
+                    hud_rect_solid(cx0, 120.0f, w, y1 - 120.0f, r, gr, b, 0.18f * pulse);
+                    hud_rect_solid(mid - 12.0f, 120.0f, 24.0f, y1 - 120.0f, 0.95f, 0.98f, 1.0f, 0.78f * pulse);
+                } else if (g->type == GIMMICK_JUMP_PAD) {
+                    float rise = fmodf(t_sec * 90.0f, 40.0f);
+                    hud_rect_solid(cx0 + w * 0.22f, y0 - rise, w * 0.56f, 3.0f, r, gr, b, (1.0f - rise / 40.0f) * 0.68f);
+                } else if (g->type == GIMMICK_SPIRIT_WELL || g->type == GIMMICK_HEAL_ZONE || g->type == GIMMICK_POWER_ALTAR) {
+                    hud_rect_solid(cx0 + w * 0.12f, y0 - 44.0f, w * 0.76f, 22.0f, r, gr, b, 0.04f * pulse);
+                    hud_rect_solid(cx0 + w * 0.08f, y0 - 22.0f, w * 0.84f, 22.0f, r, gr, b, 0.08f * pulse);
+                }
+            } else if (g->telegraph_now) {
+                float blink = 0.5f + 0.5f * sinf(t_sec * 24.0f);
+                float a = (0.06f + 0.14f * g->telegraph_pct) * (0.55f + 0.45f * blink);
+                hud_rect_solid(cx0, y0, w, y1 - y0, r, gr, b, a);
+                hud_rect_solid(cx0, y1 - 3.0f, w, 3.0f, 1.0f, 0.92f, 0.35f, 0.75f * blink);
+                if (g->type == GIMMICK_LIGHTNING) {
+                    float mid = 0.5f * (cx0 + cx1);
+                    hud_rect_solid(mid - 3.0f, 120.0f, 6.0f, y1 - 120.0f, 1.0f, 0.95f, 0.45f, 0.50f * g->telegraph_pct * blink);
+                }
+            } else {
+                hud_rect_solid(cx0 + w * 0.10f, y1 - 3.0f, w * 0.80f, 2.0f, r, gr, b, 0.18f);
+            }
+        }
+    }
+
+    /* 3. Clean Stage Mod Intro Pill (frames 5..160 of round) */
+    if (g_stage_mod.show_stage_banner && g_stage_mod.round_frame >= 5 && g_stage_mod.round_frame <= 165) {
+        float alpha = 1.0f;
+        if (g_stage_mod.round_frame < 25) alpha = (float)(g_stage_mod.round_frame - 5) / 20.0f;
+        else if (g_stage_mod.round_frame > 135) alpha = (float)(165 - g_stage_mod.round_frame) / 30.0f;
+        if (alpha > 0.02f) {
+            char btxt[128];
+            snprintf(btxt, sizeof(btxt), "STAGE MOD: %s", g_stage_mod.id[0] ? g_stage_mod.id : "CUSTOM");
+            uint32_t cps[128];
+            int n = 0;
+            for (; btxt[n] && n < 126; ++n) cps[n] = (uint32_t)(unsigned char)toupper((unsigned char)btxt[n]);
+            cps[n] = 0;
+            float bw = fmaxf(260.0f, (float)n * 11.5f + 36.0f);
+            float bx = ((float)VIRT_W - bw) * 0.5f;
+            float by = 132.0f;
+            hud_rect_solid(bx, by, bw, 28.0f, 0.04f, 0.07f, 0.14f, 0.74f * alpha);
+            hud_rect_solid(bx, by, bw, 2.0f, 0.30f, 0.82f, 1.0f, 0.88f * alpha);
+            hud_draw_text_cps_ex(cps, 22, bx + 16.0f, by + 20.0f, 0.72f, 0.94f, 1.0f, 0.74f, 0.74f);
+        }
+    }
+
+    glDisable(GL_BLEND);
 }
 
 static void render_hd_inspector_overlay(int st_idx) {
@@ -3108,11 +4596,19 @@ static void render_hd_inspector_overlay(int st_idx) {
     hud_rect_solid(panel_x, panel_y, panel_w, 2.0f, 0.25f, 0.72f, 1.00f, 0.90f);
 
     char hdr[192];
-    snprintf(hdr, sizeof(hdr),
-             "[HD INSPECTOR] STAGE=%02d (%s) | PACKS=%d | [CTRL+F7]HOT-RELOAD [CTRL+F8]HIDE",
-             (st_idx >= 0 && st_idx < 8) ? (st_idx * 2) : 0,
-             (st_idx >= 0 && st_idx < 8 && g_stage_has_mod[st_idx]) ? "L3 MOD" : "PROC",
-             g_loaded_pack_cnt);
+    if (is_stage_mod_active_for_stage(st_idx)) {
+        snprintf(hdr, sizeof(hdr),
+                 "[HD INSPECTOR] STAGE=CUSTOM:%s (BASE=%02d GIM=%d TRIG=%u W=%d) | [CTRL+F7]RELOAD [CTRL+F8]HIDE",
+                 g_stage_mod.id[0] ? g_stage_mod.id : "MOD",
+                 g_stage_mod.base_stage_id, g_stage_mod.gimmick_cnt, (unsigned)g_stage_mod.trigger_count,
+                 g_stage_mod.weather_type);
+    } else {
+        snprintf(hdr, sizeof(hdr),
+                 "[HD INSPECTOR] STAGE=%02d (%s) | PACKS=%d | [CTRL+F7]HOT-RELOAD [CTRL+F8]HIDE",
+                 (st_idx >= 0 && st_idx < 8) ? (st_idx * 2) : 0,
+                 (st_idx >= 0 && st_idx < 8 && g_stage_has_mod[st_idx]) ? "L3 MOD" : "PROC",
+                 g_loaded_pack_cnt);
+    }
     uint32_t cps[192];
     int n = 0;
     for (; hdr[n] && n < 190; ++n) cps[n] = (uint32_t)(unsigned char)toupper((unsigned char)hdr[n]);
@@ -3338,6 +4834,189 @@ static void render_debug_hitboxes_overlay(const YYH_VdpState *vdp) {
     glDisable(GL_BLEND);
 }
 
+static void render_netplay_hud_overlay(void);
+static void present_fbo_to_window(int win_w, int win_h);
+
+/* Decode UTF-8 text into Unicode codepoints for our 22px HUD/OSD font atlas (uppercases ASCII a..z). */
+static int osd_utf8_to_cps(const char *utf8, uint32_t *out, int cap) {
+    if (!utf8 || !out || cap <= 1) return 0;
+    wchar_t wbuf[160];
+    int nw = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wbuf, 160);
+    if (nw <= 1) {
+        out[0] = 0;
+        return 0;
+    }
+    int k = 0;
+    for (int i = 0; i < nw - 1 && k + 1 < cap; ++i) {
+        uint32_t cp = (uint32_t)wbuf[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < nw - 1) {
+            uint32_t lo = (uint32_t)wbuf[i + 1];
+            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                i++;
+            }
+        }
+        if (cp >= 'a' && cp <= 'z') cp = (cp - 'a') + 'A';
+        out[k++] = cp;
+    }
+    out[k] = 0;
+    return k;
+}
+
+static void osd_set_toast_utf8(const char *utf8, bool is_gold, int frames) {
+    if (!utf8 || !utf8[0] || frames <= 0) {
+        g_ai.osd_toast_cps[0] = 0;
+        g_ai.osd_toast_frames = 0;
+        return;
+    }
+    osd_utf8_to_cps(utf8, g_ai.osd_toast_cps, (int)(sizeof(g_ai.osd_toast_cps) / sizeof(g_ai.osd_toast_cps[0])));
+    g_ai.osd_toast_gold = is_gold;
+    g_ai.osd_toast_frames = frames;
+}
+
+/* Top vanilla-menu AI takeover OSD banner + transient in-battle notification pill */
+static void render_vanilla_menu_osd(const YYH_VdpState *vdp, bool in_battle) {
+    if (!g_ai.enabled || g_ai.replay_mode || g_net.cfg.enabled) return;
+
+    uint32_t cps_local[128];
+    const uint32_t *draw_cps = NULL;
+    bool is_gold = false;
+    bool orb_lit = true;
+    float alpha = 1.0f;
+    float py = 6.0f;
+    float ph = 34.0f;
+
+    if (!in_battle) {
+        if (g_ai.match_from_builder || !g_ai.has_launcher_ai || !vdp || !vdp->work_ram) return;
+
+        bool is_en = (strcmp(g_ai.lang, "en") == 0);
+        uint8_t m   = ram_u8(vdp->work_ram, 0xA063);
+        uint8_t cnt = ram_u8(vdp->work_ram, 0xA067);
+        uint8_t a71 = ram_u8(vdp->work_ram, 0xA071);
+        uint8_t a7c = ram_u8(vdp->work_ram, 0xA07C);
+        const char *duel_b  = g_ai.duel_ai_badge[0]  ? g_ai.duel_ai_badge  : "AI";
+        const char *crowd_b = g_ai.crowd_ai_badge[0] ? g_ai.crowd_ai_badge : duel_b;
+
+        char line[256];
+        line[0] = '\0';
+        if (!g_ai.vanilla_ai_takeover) {
+            orb_lit = false;
+            is_gold = true;
+            snprintf(line, sizeof(line), "%s",
+                     is_en ? "1994 ROM CPU MODE | AI PAUSED | [F11] ENABLE AI"
+                           : "原版 1994 CPU 模式 · AI 已暂停 · [F11] 开启AI托管");
+        } else if (m == 0 && a71 == 2) {
+            orb_lit = true;
+            is_gold = false;
+            if (is_en) snprintf(line, sizeof(line), "AI TAKEOVER: P2 [%s] | [F11] ROM CPU", duel_b);
+            else       snprintf(line, sizeof(line), "AI 即将托管: P2 [%s] · [F11] 切原版CPU", duel_b);
+        } else if (g_ai.menu_entry_seen && cnt >= 2 && cnt <= 4) {
+            char seats[32];
+            seats[0] = '\0';
+            int n_cpu = 0;
+            for (int i = 0; i < (int)cnt; ++i) {
+                if (((a7c >> i) & 1u) == 0) {
+                    if (n_cpu > 0) strncat(seats, "/", sizeof(seats) - strlen(seats) - 1);
+                    char pt[8];
+                    snprintf(pt, sizeof(pt), "P%d", i + 1);
+                    strncat(seats, pt, sizeof(seats) - strlen(seats) - 1);
+                    n_cpu++;
+                }
+            }
+            const char *badge = (m != 4 && cnt >= 3) ? crowd_b : duel_b;
+            if (n_cpu == 0) {
+                orb_lit = false;
+                is_gold = false;
+                snprintf(line, sizeof(line), "%s",
+                         is_en ? "ALL HUMAN MATCH | AI STANDBY | [F11] TOGGLE"
+                               : "全员真人对战 · AI 待机 · [F11] 开关");
+            } else if (m == 4) {
+                orb_lit = true;
+                is_gold = true;
+                if (is_en) snprintf(line, sizeof(line), "TOURNAMENT AI: %s [%s] | [F11] ROM CPU", seats, duel_b);
+                else       snprintf(line, sizeof(line), "锦标赛 AI 即将托管: %s [%s] · [F11] 切原版CPU", seats, duel_b);
+            } else if (a7c == 0) {
+                orb_lit = true;
+                is_gold = false;
+                if (is_en) snprintf(line, sizeof(line), "AI TAKEOVER: %s [%s] (PRESS JOIN) | [F11] ROM CPU", seats, badge);
+                else       snprintf(line, sizeof(line), "AI 即将托管: %s [%s] (按确认加入真人) · [F11] 切原版CPU", seats, badge);
+            } else {
+                orb_lit = true;
+                is_gold = false;
+                if (is_en) snprintf(line, sizeof(line), "AI TAKEOVER: %s [%s] | [F11] ROM CPU", seats, badge);
+                else       snprintf(line, sizeof(line), "AI 即将托管: %s [%s] · [F11] 切原版CPU", seats, badge);
+            }
+        } else {
+            orb_lit = true;
+            is_gold = false;
+            char pair_b[68];
+            if (strcmp(duel_b, crowd_b) == 0) snprintf(pair_b, sizeof(pair_b), "%s", duel_b);
+            else                             snprintf(pair_b, sizeof(pair_b), "%s/%s", duel_b, crowd_b);
+            if (is_en) snprintf(line, sizeof(line), "AI AUTO-PILOT ON | CPU SEATS -> [%s] | [F11] ROM CPU", pair_b);
+            else       snprintf(line, sizeof(line), "AI 自动托管已开启 · CPU 席位将由 [%s] 接管 · [F11] 切原版CPU", pair_b);
+        }
+        if (osd_utf8_to_cps(line, cps_local, 128) <= 0) return;
+        draw_cps = cps_local;
+        py = 6.0f;
+        ph = 34.0f;
+    } else {
+        if (g_ai.osd_toast_frames <= 0 || g_ai.osd_toast_cps[0] == 0) return;
+        draw_cps = g_ai.osd_toast_cps;
+        is_gold = g_ai.osd_toast_gold;
+        orb_lit = !is_gold;
+        alpha = (g_ai.osd_toast_frames < 30) ? ((float)g_ai.osd_toast_frames / 30.0f) : 1.0f;
+        py = 134.0f;
+        ph = 32.0f;
+    }
+
+    float raw_w = hud_measure_text_cps(draw_cps, 22);
+    if (raw_w <= 1.0f) return;
+
+    float sc = 0.88f;
+    float max_text_w = 1160.0f;
+    if (raw_w * sc > max_text_w) sc = max_text_w / raw_w;
+    float tw = raw_w * sc;
+    float orb_w = 24.0f;
+    float pad_x = 18.0f;
+    float pw = orb_w + tw + pad_x * 2.0f;
+    if (pw > 1244.0f) pw = 1244.0f;
+    float px = (1280.0f - pw) * 0.5f;
+
+    float br = is_gold ? 0.94f : (orb_lit ? 0.22f : 0.48f);
+    float bg = is_gold ? 0.68f : (orb_lit ? 0.80f : 0.62f);
+    float bb = is_gold ? 0.16f : (orb_lit ? 1.00f : 0.78f);
+
+    float one[3] = { 1.0f, 1.0f, 1.0f };
+    hud_begin(one);
+    /* Outer dark halo + crisp glowing border + frosted dark glass fill + top accent gleam */
+    hud_rect_solid(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 0.01f, 0.02f, 0.05f, 0.78f * alpha);
+    hud_rect_solid(px,        py,        pw,        ph,        br,    bg,    bb,    0.92f * alpha);
+    hud_rect_solid(px + 2.0f, py + 2.0f, pw - 4.0f, ph - 4.0f, 0.04f, 0.07f, 0.14f, 0.88f * alpha);
+    hud_rect_solid(px + 6.0f, py + 2.0f, pw - 12.0f, 1.5f,     br,    bg,    bb,    0.55f * alpha);
+
+    hud_draw_spirit_orb(px + pad_x + 5.0f, py + ph * 0.5f, 6.5f, orb_lit, is_gold, alpha);
+
+    float tx = px + pad_x + orb_w;
+    float ty = py + ph * 0.5f + 7.5f * sc;
+    if (is_gold) {
+        hud_draw_text_grad_cps(draw_cps, 22, tx, ty,
+                               1.00f, 0.96f, 0.78f,
+                               0.98f, 0.78f, 0.28f,
+                               alpha, sc, sc, false);
+    } else if (orb_lit) {
+        hud_draw_text_grad_cps(draw_cps, 22, tx, ty,
+                               0.96f, 1.00f, 1.00f,
+                               0.58f, 0.92f, 1.00f,
+                               alpha, sc, sc, false);
+    } else {
+        hud_draw_text_grad_cps(draw_cps, 22, tx, ty,
+                               0.92f, 0.96f, 1.00f,
+                               0.72f, 0.80f, 0.92f,
+                               alpha, sc, sc, false);
+    }
+    glDisable(GL_BLEND);
+}
+
 static void render_frame_to_fbo(void) {
     YYH_VdpState vdp;
     memset(&vdp, 0, sizeof(vdp));
@@ -3386,6 +5065,7 @@ static void render_frame_to_fbo(void) {
         if (in_battle && g_debug_hitboxes) {
             render_debug_hitboxes_overlay(&vdp);
         }
+        render_vanilla_menu_osd(&vdp, in_battle);
         return;
     }
 
@@ -3528,11 +5208,16 @@ static void render_frame_to_fbo(void) {
         }
     }
 
-    /* ---------------- PASS 1: Imported Mod Pack Stage OR Built-in Procedural HD-2D Stage + Soft Shadows ---------------- */
-    if (g_stage_has_mod[st_idx]) {
+    /* ---------------- PASS 1: Custom Stage Mod OR Imported HD Pack Stage OR Built-in Procedural HD-2D Stage ---------------- */
+    static uint32_t s_render_tick = 0;
+    s_render_tick++;
+    float t_sec_now = (float)(s_render_tick % 360000u) / 60.0f;
+    bool stage_mod_on = is_stage_mod_active_for_stage(st_idx);
+    bool use_custom_stage_tex = (stage_mod_on && g_stage_mod.tex_b && g_stage_mod.tex_a);
+    if (use_custom_stage_tex || g_stage_has_mod[st_idx]) {
         glUseProgram(g_prog_stage);
-        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, g_tex_stage_b[st_idx]);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, g_tex_stage_a[st_idx]);
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, use_custom_stage_tex ? g_stage_mod.tex_b : g_tex_stage_b[st_idx]);
+        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, use_custom_stage_tex ? g_stage_mod.tex_a : g_tex_stage_a[st_idx]);
         glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, g_tex_prio_b);
         glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, g_tex_prio_a);
         glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, g_tex_hscroll);
@@ -3541,28 +5226,59 @@ static void render_frame_to_fbo(void) {
         glUniform1i(glGetUniformLocation(g_prog_stage, "uPlaneA"),  1);
         glUniform1i(glGetUniformLocation(g_prog_stage, "uPrioB"),   2);
         glUniform1i(glGetUniformLocation(g_prog_stage, "uPrioA"),   3);
-        static uint32_t s_render_tick = 0;
-        s_render_tick++;
         int y_cam_s04 = 144 - vs_a_s;
         if (y_cam_s04 < 48) y_cam_s04 = 48;
         if (y_cam_s04 > 200) y_cam_s04 = 200;
+        float cam_x_eff = -(float)hs_src[y_cam_s04 * 2 + 0];
+        if (use_custom_stage_tex && vdp.work_ram) {
+            /* Exact universal 68000 camera world-X (wx - sx) works identically across ALL 8 base stages,
+             * including Stage 04 (Subspace Dimension) where VDP HScroll[185] is static — zero foot sliding! */
+            double sum_cx = 0.0;
+            int n_cx = 0;
+            for (int si = 0; si < 4; ++si) {
+                if (!fighters[si].active) continue;
+                uint32_t fb = 0x8400u + (uint32_t)si * 0x400u;
+                int wx_i = (int)ram_u16(vdp.work_ram, fb + 0x40u);
+                int sx_i = (int)ram_i16(vdp.work_ram, fb + 0x08u) - 128;
+                if (wx_i > 16 && wx_i < 4000 && sx_i > -96 && sx_i < 416) {
+                    sum_cx += (double)(wx_i - sx_i);
+                    n_cx++;
+                }
+            }
+            if (n_cx > 0) {
+                cam_x_eff = (float)(sum_cx / (double)n_cx);
+                g_stage_mod.cam_world_x = cam_x_eff;
+            }
+        }
         glUniform1i(glGetUniformLocation(g_prog_stage, "uHScroll"), 4);
         glUniform2f(glGetUniformLocation(g_prog_stage, "uVScroll"), (float)vs_a_s, (float)vs_b_s);
         glUniform3f(glGetUniformLocation(g_prog_stage, "uGain"),    stage_gain[0], stage_gain[1], stage_gain[2]);
         glUniform3f(glGetUniformLocation(g_prog_stage, "uFlash"),   stage_flash[0], stage_flash[1], stage_flash[2]);
         glUniform1i(glGetUniformLocation(g_prog_stage, "uStageIdx"), st_idx);
-        glUniform1f(glGetUniformLocation(g_prog_stage, "uTime"),     (float)(s_render_tick % 360000u) / 60.0f);
-        glUniform1f(glGetUniformLocation(g_prog_stage, "uCamX"),     -(float)hs_src[y_cam_s04 * 2 + 0]);
+        glUniform1f(glGetUniformLocation(g_prog_stage, "uTime"),     t_sec_now);
+        glUniform1f(glGetUniformLocation(g_prog_stage, "uCamX"),     cam_x_eff);
         glUniform3f(glGetUniformLocation(g_prog_stage, "uPulse0"),   pal_rgb[9][0] / 255.0f,  pal_rgb[9][1] / 255.0f,  pal_rgb[9][2] / 255.0f);
         glUniform3f(glGetUniformLocation(g_prog_stage, "uPulse1"),   pal_rgb[10][0] / 255.0f, pal_rgb[10][1] / 255.0f, pal_rgb[10][2] / 255.0f);
         glUniform3f(glGetUniformLocation(g_prog_stage, "uPulse2"),   pal_rgb[11][0] / 255.0f, pal_rgb[11][1] / 255.0f, pal_rgb[11][2] / 255.0f);
-        glUniform1i(glGetUniformLocation(g_prog_stage, "uOrbCount"), g_stage00_orb_cnt);
+        glUniform1i(glGetUniformLocation(g_prog_stage, "uOrbCount"), use_custom_stage_tex ? 0 : g_stage00_orb_cnt);
         glUniform4fv(glGetUniformLocation(g_prog_stage, "uOrbs"),   2, g_stage00_orbs);
         glUniform4fv(glGetUniformLocation(g_prog_stage, "uOrbCol"), 2, g_stage00_orb_col);
         glUniform1i(glGetUniformLocation(g_prog_stage, "uShadowEnable"), g_shadow_enable ? 1 : 0);
         glUniform1i(glGetUniformLocation(g_prog_stage, "uShadowCount"),  sh_cnt);
         glUniform4fv(glGetUniformLocation(g_prog_stage, "uShadows"), 4, sh_vec);
         glUniform1fv(glGetUniformLocation(g_prog_stage, "uShadowStr"), 4, sh_str);
+        /* Custom Stage Mod Shader Uniforms */
+        glUniform1i(glGetUniformLocation(g_prog_stage, "uCustomStage"), use_custom_stage_tex ? 1 : 0);
+        if (use_custom_stage_tex) {
+            glUniform3f(glGetUniformLocation(g_prog_stage, "uCustomScroll"), g_stage_mod.scroll_a_mul, g_stage_mod.scroll_b_mul, g_stage_mod.auto_scroll_b_x);
+            glUniform3f(glGetUniformLocation(g_prog_stage, "uTint"),  g_stage_mod.tint[0], g_stage_mod.tint[1], g_stage_mod.tint[2]);
+            glUniform3f(glGetUniformLocation(g_prog_stage, "uGrade"), g_stage_mod.brightness, g_stage_mod.contrast, g_stage_mod.saturation);
+            glUniform4f(glGetUniformLocation(g_prog_stage, "uFog"),   g_stage_mod.fog_color[0], g_stage_mod.fog_color[1], g_stage_mod.fog_color[2], g_stage_mod.fog_strength);
+            glUniform1f(glGetUniformLocation(g_prog_stage, "uVignette"), g_stage_mod.vignette);
+            glUniform1i(glGetUniformLocation(g_prog_stage, "uWeatherType"), g_stage_mod.weather_type);
+            glUniform4f(glGetUniformLocation(g_prog_stage, "uWeatherParams"), g_stage_mod.weather_intensity, g_stage_mod.weather_speed, g_stage_mod.wind_force, g_stage_mod.strike_flash);
+            glUniform3f(glGetUniformLocation(g_prog_stage, "uWeatherColor"), g_stage_mod.weather_color[0], g_stage_mod.weather_color[1], g_stage_mod.weather_color[2]);
+        }
         glDrawArrays(GL_TRIANGLES, 0, 3);
     } else {
         /* Built-in 100% Procedural HD-2D Stage (Zero external PNGs: live VDP Plane B+A -> MDAPT + xBRZ-4x!) */
@@ -3578,6 +5294,11 @@ static void render_frame_to_fbo(void) {
         glUniform4fv(glGetUniformLocation(g_prog_stage_proc, "uShadows"), 4, sh_vec);
         glUniform1fv(glGetUniformLocation(g_prog_stage_proc, "uShadowStr"), 4, sh_str);
         glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+
+    /* ---------------- PASS 1C: Custom Stage Mod Ground Terrain Zones & Atmospheric Overlays ---------------- */
+    if (stage_mod_on) {
+        render_stage_mod_overlays(stage_gain, t_sec_now);
     }
 
     /* ---------------- PASS 1B: Hardware-Occluded pri=0 Celestial Sprites (BEHIND HUD & Clouds/Stadium!) ---------------- */
@@ -3619,14 +5340,32 @@ static void render_frame_to_fbo(void) {
         /* Also draw crisp HD version badges ([V2.4] / [V5.0] / [V6.4]) on AI-controlled slots in MD-HUD mode! */
         if (g_ai.enabled && ram_i16(vdp.work_ram, 0x8408) > 0) {
             if (!has_win_4p && n_fighters == 2) {
-                if (g_ai.ai_port[0]) hud_draw_version_badge(284.0f, 68.0f, g_ai.slot_badge[0][0] ? g_ai.slot_badge[0] : g_ai.ai_badge, false);
-                if (g_ai.ai_port[1]) hud_draw_version_badge(860.0f, 68.0f, g_ai.slot_badge[3][0] ? g_ai.slot_badge[3] : g_ai.ai_badge, true);
-            } else if (g_ai.flexible_roster) {
+                int s2[2] = { 0, 3 };
+                int k2 = 0;
+                for (int s = 0; s < 4 && k2 < 2; ++s)
+                    if (fighters[s].active) s2[k2++] = s;
+                for (int side = 0; side < 2; ++side) {
+                    int fs = s2[side];
+                    int pp = !g_ai.replay_mode ? g_ai.live_slot_pad_port[fs] : (g_ai.flexible_roster ? g_ai.slot_pad_port[fs] : side);
+                    bool is_ai_s = !g_ai.replay_mode
+                        ? (pp >= 0 && pp < 4 && g_ai.live_ai_port[pp])
+                        : (g_ai.flexible_roster ? g_ai.ai_port[side] : ((side == 0 && g_ai.ai_p1) || (side == 1 && g_ai.ai_p2)));
+                    if (is_ai_s) {
+                        const char *bt = !g_ai.replay_mode
+                            ? (g_ai.live_slot_badge[fs][0] ? g_ai.live_slot_badge[fs] : g_ai.ai_badge)
+                            : (g_ai.slot_badge[fs][0] ? g_ai.slot_badge[fs] : g_ai.ai_badge);
+                        hud_draw_version_badge((side == 0) ? 284.0f : 860.0f, 68.0f, bt, side == 1);
+                    }
+                }
+            } else if (!g_ai.replay_mode || g_ai.flexible_roster) {
                 static const float bxs[4] = { 60.0f, 348.0f, 636.0f, 924.0f };
                 for (int s = 0; s < 4; ++s) {
-                    int pp = g_ai.slot_pad_port[s];
-                    if (pp >= 0 && pp < 4 && g_ai.ai_port[pp]) {
-                        const char *bt = g_ai.slot_badge[s][0] ? g_ai.slot_badge[s] : g_ai.ai_badge;
+                    int pp = !g_ai.replay_mode ? g_ai.live_slot_pad_port[s] : g_ai.slot_pad_port[s];
+                    bool is_ai_s = (pp >= 0 && pp < 4) && (!g_ai.replay_mode ? g_ai.live_ai_port[pp] : g_ai.ai_port[pp]);
+                    if (is_ai_s) {
+                        const char *bt = !g_ai.replay_mode
+                            ? (g_ai.live_slot_badge[s][0] ? g_ai.live_slot_badge[s] : g_ai.ai_badge)
+                            : (g_ai.slot_badge[s][0] ? g_ai.slot_badge[s] : g_ai.ai_badge);
                         hud_draw_version_badge_ex(bxs[s], 64.0f, 0.84f, bt, (s >= 2));
                     }
                 }
@@ -3715,6 +5454,557 @@ static void render_frame_to_fbo(void) {
     if (g_hd_inspector) {
         render_hd_inspector_overlay(st_idx);
     }
+    if (g_net.cfg.enabled) {
+        render_netplay_hud_overlay();
+    }
+    render_vanilla_menu_osd(&vdp, in_battle);
+}
+
+/* Dedicated Post-Match Victory Showcase state (non-headless visual hold after match completion) */
+static bool  g_net_victory_active = false;
+static float g_net_victory_sec    = 0.0f;
+static float g_net_victory_total  = 5.5f;
+
+static int net_seat_to_slot(int seat) {
+    if (g_net.cfg.player_count == 2) return (seat == 0) ? 0 : 3;
+    return (seat >= 0 && seat < 4) ? seat : 0;
+}
+
+static int net_local_team(void) {
+    if (g_net.cfg.local_seat < 0 || g_net.cfg.local_seat >= g_net.cfg.player_count) return 0;
+    int sl = net_seat_to_slot(g_net.cfg.local_seat);
+    int t = g_net.cfg.teams[sl];
+    if (t <= 0 && g_net.cfg.player_count == 2) t = (sl == 0) ? 1 : 4;
+    return t;
+}
+
+static int net_winner_char_idx(int win_team) {
+    for (int s = 0; s < 4; ++s) {
+        if (g_net.cfg.slots[s] >= 1 && g_net.cfg.slots[s] <= 11) {
+            int t = g_net.cfg.teams[s];
+            if (t <= 0 && g_net.cfg.player_count == 2) t = (s == 0) ? 1 : 4;
+            if (t == win_team) return g_net.cfg.slots[s];
+        }
+    }
+    return (win_team == 1) ? g_net.cfg.slots[0] : g_net.cfg.slots[3];
+}
+
+static void net_hud_draw_centered_cps_grad(const uint32_t *cps, int px_size, float cx, float baseline_y,
+                                           float sx, float sy,
+                                           float r0, float g0, float b0,
+                                           float r1, float g1, float b1,
+                                           float alpha, bool shadow) {
+    if (!cps || !cps[0]) return;
+    float tw = hud_measure_text_cps(cps, px_size) * sx;
+    hud_draw_text_grad_cps(cps, px_size, cx - tw * 0.5f, baseline_y, r0, g0, b0, r1, g1, b1, alpha, sx, sy, shadow);
+}
+
+static void net_hud_draw_centered_ascii_grad(const char *txt, int px_size, float cx, float baseline_y,
+                                             float sx, float sy,
+                                             float r0, float g0, float b0,
+                                             float r1, float g1, float b1,
+                                             float alpha, bool shadow) {
+    if (!txt || !txt[0]) return;
+    uint32_t cps[128];
+    int n = 0;
+    for (int i = 0; txt[i] && n < 126; ++i) {
+        uint32_t cp = (uint32_t)toupper((unsigned char)txt[i]);
+        if (find_glyph(cp, px_size)) cps[n++] = cp;
+    }
+    cps[n] = 0;
+    if (n > 0) {
+        net_hud_draw_centered_cps_grad(cps, px_size, cx, baseline_y, sx, sy, r0, g0, b0, r1, g1, b1, alpha, shadow);
+    }
+}
+
+static int net_append_ascii(uint32_t *dst, int pos, int cap, const char *s) {
+    for (int i = 0; s && s[i] && pos < cap - 1; ++i) {
+        dst[pos++] = (uint32_t)toupper((unsigned char)s[i]);
+    }
+    dst[pos] = 0;
+    return pos;
+}
+
+static int net_append_cps(uint32_t *dst, int pos, int cap, const uint32_t *src) {
+    for (int i = 0; src && src[i] != 0 && pos < cap - 1; ++i) {
+        dst[pos++] = src[i];
+    }
+    dst[pos] = 0;
+    return pos;
+}
+
+/* 1994 Yu Yu Hakusho Arcade Netplay Overlay:
+ *   1. Top-right corner ultra-clean signal & latency pill (never clogs the scoreboard)
+ *   2. Center 1994 beveled Tournament Score Crest + glowing Spirit-Orb round gems
+ *   3. Native 64px metallic-gradient Anime Slash Banners (ROUND / FINAL ROUND / FIGHT! / K.O.!)
+ *   4. Celebratory Post-Match Victory / Defeat Showcase with Winner Portrait & Exit Prompt */
+static void render_netplay_hud_overlay(void) {
+    if (!g_net.cfg.enabled) return;
+    float one[3] = { 1.0f, 1.0f, 1.0f };
+    hud_begin(one);
+
+    int rtw = g_net.cfg.rounds_to_win;
+    if (rtw < 1) rtw = 1;
+    int w1 = g_net.rounds_won[1];
+    int w2 = g_net.rounds_won[4];
+    bool is_rk  = g_net.cfg.ranked;
+    bool is_lan = (g_net.cfg.transport == NET_TRANSPORT_P2P);
+    bool is_ai  = (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI);
+
+    /* ---- 1. Top-Right Corner Minimalist Signal & Latency Badge (Bottom-Right in 4P) ---- */
+    {
+        const float lw = 132.0f, lh = 28.0f;
+        const float lx = 1138.0f;
+        const float ly = (g_net.cfg.player_count == 2) ? 8.0f : 732.0f;
+        double rtt = is_ai ? 0.0 : g_net.rtt_ms;
+        bool bad = (!is_ai) && (g_net.desync_detected || (rtt > 130.0));
+        bool mid = (!is_ai) && (!bad && rtt > 70.0);
+        float sr = bad ? 1.00f : (mid ? 1.00f : (is_ai ? 0.42f : 0.36f));
+        float sg = bad ? 0.32f : (mid ? 0.84f : (is_ai ? 0.94f : 0.96f));
+        float sb = bad ? 0.38f : (mid ? 0.24f : (is_ai ? 1.00f : 0.58f));
+        int lit_bars = is_ai ? 4 : (g_net.desync_detected ? 1 : (rtt <= 55.0 ? 4 : (rtt <= 95.0 ? 3 : (rtt <= 145.0 ? 2 : 1))));
+
+        /* Jet-black ink outline + subtle top signal accent + dark translucent Makai tint */
+        hud_rect_solid(lx - 2.0f, ly - 2.0f, lw + 4.0f, lh + 4.0f, 0.03f, 0.03f, 0.06f, 0.84f);
+        hud_rect_solid(lx, ly, lw, lh, 0.06f, 0.05f, 0.14f, 0.78f);
+        hud_rect_solid(lx, ly, lw, 2.5f, sr, sg, sb, 0.96f);
+
+        /* 4 ascending signal strength bars on the left */
+        for (int b = 0; b < 4; ++b) {
+            float bh = 5.0f + (float)b * 4.0f;
+            float bx = lx + 8.0f + (float)b * 6.0f;
+            float by = ly + lh - 5.0f - bh;
+            bool on = (b < lit_bars);
+            hud_rect_solid(bx, by, 4.0f, bh,
+                           on ? sr : 0.24f, on ? sg : 0.26f, on ? sb : 0.36f, on ? 0.98f : 0.65f);
+        }
+
+        char ping_txt[32];
+        if (is_ai)
+            snprintf(ping_txt, sizeof(ping_txt), "AI 0MS");
+        else if (g_net.desync_detected)
+            snprintf(ping_txt, sizeof(ping_txt), "DESYNC!");
+        else
+            snprintf(ping_txt, sizeof(ping_txt), "%.0fMS %dF", rtt, g_net.cfg.input_delay);
+        net_hud_draw_centered_ascii_grad(ping_txt, 22, lx + 82.0f, ly + 21.0f, 0.74f, 0.76f,
+                                         sr, sg, sb, sr * 0.85f, sg * 0.88f, sb * 0.88f, 0.98f, false);
+    }
+
+    /* ---- 2. Center 1994 Yu Yu Hakusho Tournament Score Crest (550..730px gap in 2P) ---- */
+    if (g_hud_enable && g_net.cfg.player_count == 2) {
+        const float cx = 640.0f;
+        bool match_pt = (rtw > 1 && (w1 == rtw - 1 || w2 == rtw - 1));
+
+        /* 2A. Top Mode Ribbon Plaque (matches portrait frame white/gold bevel + Makai indigo!) */
+        const float mw = is_ai ? 150.0f : 136.0f, mh = 24.0f, mx = cx - mw * 0.5f, my = 5.0f;
+        hud_rect_solid(mx - 2.0f, my - 2.0f, mw + 4.0f, mh + 4.0f, 0.03f, 0.03f, 0.06f, 0.96f);
+        if (is_rk)
+            hud_rect_grad(mx, my, mw, mh, 1.00f, 0.92f, 0.42f, 0.82f, 0.54f, 0.06f);
+        else if (is_lan)
+            hud_rect_grad(mx, my, mw, mh, 0.48f, 0.98f, 0.72f, 0.10f, 0.66f, 0.42f);
+        else
+            hud_rect_grad(mx, my, mw, mh, 0.58f, 0.96f, 1.00f, 0.14f, 0.56f, 0.88f);
+        hud_rect_grad(mx + 2.0f, my + 2.0f, mw - 4.0f, mh - 4.0f, 0.18f, 0.09f, 0.38f, 0.08f, 0.05f, 0.18f);
+
+        uint32_t m_cps[32];
+        int mp = 0;
+        if (is_rk && is_ai) {
+            static const uint32_t rk_ai_zh[] = { 0x5929, 0x68AF, 0x00B7, 'A', 'I', ' ', 0 }; /* 天梯·AI  */
+            mp = net_append_cps(m_cps, mp, 32, rk_ai_zh);
+        } else if (is_rk) {
+            static const uint32_t rk_zh[] = { 0x5929, 0x68AF, 0x00B7, 0 }; /* 天梯· */
+            mp = net_append_cps(m_cps, mp, 32, rk_zh);
+        } else if (is_lan) {
+            static const uint32_t ln_zh[] = { 0x76F4, 0x8FDE, 0x00B7, 0 }; /* 直连· */
+            mp = net_append_cps(m_cps, mp, 32, ln_zh);
+        } else {
+            static const uint32_t rm_zh[] = { 0x597D, 0x53CB, 0x00B7, 0 }; /* 好友· */
+            mp = net_append_cps(m_cps, mp, 32, rm_zh);
+        }
+        char ft_buf[12];
+        snprintf(ft_buf, sizeof(ft_buf), "FT%d", rtw);
+        net_append_ascii(m_cps, mp, 32, ft_buf);
+        net_hud_draw_centered_cps_grad(m_cps, 22, cx, my + 19.0f, 0.78f, 0.80f,
+                                       is_rk ? 1.00f : 0.78f, is_rk ? 0.96f : 0.98f, is_rk ? 0.68f : 1.00f,
+                                       is_rk ? 0.98f : 0.28f, is_rk ? 0.76f : 0.86f, is_rk ? 0.14f : 1.00f,
+                                       1.0f, false);
+
+        /* 2B. Beveled Arcade Score Plate (same crisp white/gold bezel + royal purple fill as portraits!) */
+        const float sw = 152.0f, sh = 50.0f, sx = cx - sw * 0.5f, sy = 33.0f;
+        hud_rect_solid(sx - 2.5f, sy - 2.5f, sw + 5.0f, sh + 5.0f, 0.03f, 0.03f, 0.06f, 0.96f);
+        if (match_pt)
+            hud_rect_grad(sx, sy, sw, sh, 1.00f, 0.94f, 0.56f, 0.94f, 0.68f, 0.10f);
+        else
+            hud_rect_grad(sx, sy, sw, sh, 0.96f, 0.97f, 1.00f, 0.74f, 0.78f, 0.90f);
+        hud_rect_solid(sx + 3.0f, sy + 3.0f, sw - 6.0f, sh - 6.0f, 0.05f, 0.04f, 0.10f, 1.00f);
+        hud_rect_grad(sx + 5.0f, sy + 5.0f, sw - 10.0f, sh - 10.0f, 0.20f, 0.09f, 0.44f, 0.07f, 0.04f, 0.17f);
+        /* Subtle top gloss & vertical center divider */
+        hud_rect_solid(sx + 5.0f, sy + 5.0f, sw - 10.0f, 3.0f, 1.00f, 0.96f, 0.80f, 0.16f);
+        hud_rect_solid(cx - 1.0f, sy + 11.0f, 2.0f, sh - 22.0f, 1.00f, 0.88f, 0.45f, 0.35f);
+
+        char s1[8], s2[8];
+        snprintf(s1, sizeof(s1), "%d", w1);
+        snprintf(s2, sizeof(s2), "%d", w2);
+        net_hud_draw_centered_ascii_grad(s1, 34, cx - 36.0f, sy + 38.0f, 1.04f, 1.04f,
+                                         1.00f, 0.99f, 0.72f, 0.98f, 0.72f, 0.06f, 1.0f, false);
+        net_hud_draw_centered_ascii_grad(s2, 34, cx + 36.0f, sy + 38.0f, 1.04f, 1.04f,
+                                         0.86f, 1.00f, 1.00f, 0.14f, 0.80f, 0.98f, 1.0f, false);
+
+        /* 2C. Glowing Spirit-Orb Round-Win Gems + Round Pill */
+        const float oy = 100.0f;
+        char rpill[12];
+        snprintf(rpill, sizeof(rpill), "R%d", g_net.current_round);
+        net_hud_draw_centered_ascii_grad(rpill, 22, cx, oy + 8.0f, 0.78f, 0.78f,
+                                         1.00f, 0.96f, 0.76f, 0.92f, 0.72f, 0.24f, 0.98f, false);
+        int max_pips = (rtw > 3) ? 3 : rtw;
+        for (int i = 0; i < max_pips; ++i) {
+            float lcx = cx - 32.0f - (float)i * 22.0f;
+            float rcx = cx + 32.0f + (float)i * 22.0f;
+            hud_draw_spirit_orb(lcx, oy, 9.5f, (i < w1), true,  1.0f);
+            hud_draw_spirit_orb(rcx, oy, 9.5f, (i < w2), false, 1.0f);
+        }
+    }
+
+    /* ---- 3. Post-Match Celebratory Victory / Defeat Showcase (No Abrupt Exit!) ---- */
+    if (g_net_victory_active) {
+        float t = g_net_victory_sec;
+        float fade_in = (t < 0.28f) ? (t / 0.28f) : 1.0f;
+        float ease_in = 1.0f - (1.0f - fade_in) * (1.0f - fade_in) * (1.0f - fade_in);
+        int wt = g_net.winner_team;
+        int local_team = net_local_team();
+        bool is_spec = (local_team <= 0);
+        bool local_won = (!is_spec && wt == local_team);
+        bool warm_theme = (local_won || is_spec);
+
+        /* Cinematic dark-indigo backdrop dimming the frozen battle frame */
+        hud_rect_solid(0.0f, 0.0f, 1280.0f, 768.0f, 0.02f, 0.01f, 0.06f, 0.56f * ease_in);
+
+        /* Grand full-width anime celebration band */
+        float cy = 384.0f;
+        float bh = 448.0f * (0.20f + 0.80f * ease_in);
+        float by = cy - bh * 0.5f;
+        if (warm_theme) {
+            hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                                0.16f, 0.08f, 0.36f, 0.90f * ease_in,
+                                0.05f, 0.03f, 0.14f, 0.94f * ease_in);
+            hud_rect_trim_line(0.0f, by - 3.0f, 1280.0f, 7.0f, 1.00f, 0.97f, 0.65f, ease_in, 0.96f, 0.62f, 0.05f);
+            hud_rect_trim_line(0.0f, by + bh - 4.0f, 1280.0f, 7.0f, 1.00f, 0.97f, 0.65f, ease_in, 0.96f, 0.62f, 0.05f);
+            hud_rect_trim_line(140.0f, by + 10.0f, 1000.0f, 2.0f, 0.55f, 0.96f, 1.00f, 0.70f * ease_in, 0.12f, 0.68f, 0.96f);
+            hud_rect_trim_line(140.0f, by + bh - 12.0f, 1000.0f, 2.0f, 0.55f, 0.96f, 1.00f, 0.70f * ease_in, 0.12f, 0.68f, 0.96f);
+        } else {
+            hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                                0.24f, 0.06f, 0.16f, 0.90f * ease_in,
+                                0.06f, 0.03f, 0.11f, 0.94f * ease_in);
+            hud_rect_trim_line(0.0f, by - 3.0f, 1280.0f, 7.0f, 1.00f, 0.68f, 0.74f, ease_in, 0.86f, 0.14f, 0.28f);
+            hud_rect_trim_line(0.0f, by + bh - 4.0f, 1280.0f, 7.0f, 1.00f, 0.68f, 0.74f, ease_in, 0.86f, 0.14f, 0.28f);
+        }
+
+        if (ease_in > 0.45f) {
+            float ta = (ease_in - 0.45f) / 0.55f;
+            float punch = 1.0f + 0.12f * (1.0f - ease_in);
+
+            /* Top Mode Ribbon */
+            uint32_t top_cps[48];
+            int tp = 0;
+            if (is_rk) {
+                static const uint32_t s_rk[] = { 0x5929, 0x68AF, 0x6392, 0x4F4D, 0x8D5B, ' ', 0x00B7, ' ', 0x7EC8, 0x5C40, 0x7ED3, 0x7B97, 0 }; /* 天梯排位赛 · 终局结算 */
+                tp = net_append_cps(top_cps, tp, 48, s_rk);
+            } else if (is_lan) {
+                static const uint32_t s_ln[] = { 0x5C40, 0x57DF, 0x7F51, 0x76F4, 0x8FDE, ' ', 0x00B7, ' ', 0x7EC8, 0x5C40, 0x7ED3, 0x7B97, 0 }; /* 局域网直连 · 终局结算 */
+                tp = net_append_cps(top_cps, tp, 48, s_ln);
+            } else {
+                static const uint32_t s_rm[] = { 0x597D, 0x53CB, 0x8054, 0x673A, ' ', 0x00B7, ' ', 0x7EC8, 0x5C40, 0x7ED3, 0x7B97, 0 }; /* 好友联机 · 终局结算 */
+                tp = net_append_cps(top_cps, tp, 48, s_rm);
+            }
+            net_hud_draw_centered_cps_grad(top_cps, 28, 640.0f, 206.0f, 0.92f, 0.92f,
+                                           0.78f, 0.98f, 1.00f, 0.28f, 0.84f, 0.98f, ta, false);
+
+            /* Grand Metallic Headline: 勝利 · VICTORY!  or  敗北 · DEFEAT */
+            uint32_t head_cps[48];
+            int hp_pos = 0;
+            if (is_spec) {
+                static const uint32_t k_set[] = { 0x6C7A, 0x7740, ' ', 0x00B7, ' ', 0 }; /* 決着 · */
+                hp_pos = net_append_cps(head_cps, hp_pos, 48, k_set);
+                hp_pos = net_append_ascii(head_cps, hp_pos, 48, (wt == 1) ? "1P VICTORY!" : "2P VICTORY!");
+            } else if (local_won) {
+                static const uint32_t k_win[] = { 0x52DD, 0x5229, ' ', 0x00B7, ' ', 0 }; /* 勝利 · */
+                hp_pos = net_append_cps(head_cps, hp_pos, 48, k_win);
+                hp_pos = net_append_ascii(head_cps, hp_pos, 48, "VICTORY!");
+            } else {
+                static const uint32_t k_los[] = { 0x6557, 0x5317, ' ', 0x00B7, ' ', 0 }; /* 敗北 · */
+                hp_pos = net_append_cps(head_cps, hp_pos, 48, k_los);
+                hp_pos = net_append_ascii(head_cps, hp_pos, 48, "DEFEAT");
+            }
+            if (warm_theme) {
+                net_hud_draw_centered_cps_grad(head_cps, 64, 640.0f, 282.0f, 1.06f * punch, 1.06f * punch,
+                                               1.00f, 1.00f, 0.86f, 1.00f, 0.66f, 0.04f, ta, true);
+            } else {
+                net_hud_draw_centered_cps_grad(head_cps, 64, 640.0f, 282.0f, 1.04f * punch, 1.04f * punch,
+                                               0.96f, 0.96f, 1.00f, 0.94f, 0.24f, 0.38f, ta, true);
+            }
+
+            /* Winner Spotlight Plaque (matching 1994 white-gold portrait bezel!) */
+            const float cw = 588.0f, ch = 172.0f, cx0 = 640.0f - cw * 0.5f, cy0 = 304.0f;
+            hud_rect_solid(cx0 - 3.0f, cy0 - 3.0f, cw + 6.0f, ch + 6.0f, 0.02f, 0.02f, 0.05f, 0.96f * ta);
+            if (warm_theme)
+                hud_rect_grad(cx0, cy0, cw, ch, 1.00f, 0.96f, 0.68f, 0.88f, 0.60f, 0.08f);
+            else
+                hud_rect_grad(cx0, cy0, cw, ch, 0.90f, 0.92f, 0.98f, 0.68f, 0.24f, 0.38f);
+            hud_rect_solid(cx0 + 3.0f, cy0 + 3.0f, cw - 6.0f, ch - 6.0f, 0.04f, 0.04f, 0.09f, 0.98f * ta);
+            hud_rect_grad(cx0 + 6.0f, cy0 + 6.0f, cw - 12.0f, ch - 12.0f, 0.16f, 0.08f, 0.34f, 0.07f, 0.04f, 0.16f);
+
+            /* Winner 4x HD Anime Portrait on the left */
+            int win_cidx = net_winner_char_idx(wt);
+            if (win_cidx < 1 || win_cidx > 11) win_cidx = 4;
+            const float px = cx0 + 22.0f, py = cy0 + 21.0f, ps = 130.0f;
+            hud_rect_solid(px - 2.0f, py - 2.0f, ps + 4.0f, ps + 4.0f, 0.03f, 0.03f, 0.06f, 0.98f * ta);
+            hud_rect_grad(px, py, ps, ps, 1.00f, 0.96f, 0.72f, 0.92f, 0.76f, 0.22f);
+            hud_rect_solid(px + 4.0f, py + 4.0f, ps - 8.0f, ps - 8.0f, 0.07f, 0.06f, 0.12f, 1.00f * ta);
+            if (g_tex_portrait[win_cidx])
+                hud_rect_tex(px + 6.0f, py + 6.0f, ps - 12.0f, ps - 12.0f, g_tex_portrait[win_cidx], 0.0f, 1.0f);
+            else if (g_tex_portrait_proc[win_cidx])
+                hud_rect_proc_portrait(px + 6.0f, py + 6.0f, ps - 12.0f, ps - 12.0f, g_tex_portrait_proc[win_cidx]);
+
+            /* Winner Details on the right */
+            const float rx = cx0 + 178.0f;
+            const char *wtag = (wt == 1) ? "1P WIN" : "2P WIN";
+            float bw = hud_draw_version_badge_ex(rx, cy0 + 24.0f, 1.08f, wtag, (wt == 1));
+            const uint32_t *cname = (g_mod_names_cp[win_cidx][0] != 0) ? g_mod_names_cp[win_cidx] : CHAR_NAMES_CP[win_cidx];
+            int clen = 0; while (cname[clen] != 0) clen++;
+            int cpx = (clen > 3) ? 34 : 44;
+            hud_draw_text_grad_cps(cname, cpx, rx + bw + 14.0f, cy0 + 56.0f,
+                                   1.00f, 1.00f, 1.00f, 0.88f, 0.92f, 1.00f, ta, 1.0f, 1.0f, true);
+
+            /* Final Round Score (1P Gold vs 2P Reigan Cyan) + Glowing Spirit Orbs */
+            char fs1[8], fs2[8];
+            snprintf(fs1, sizeof(fs1), "%d", w1);
+            snprintf(fs2, sizeof(fs2), "%d", w2);
+            float scx = rx + 184.0f;
+            net_hud_draw_centered_ascii_grad(fs1, 34, scx - 40.0f, cy0 + 110.0f, 1.20f, 1.20f,
+                                             1.00f, 0.99f, 0.72f, 0.98f, 0.70f, 0.06f, ta, true);
+            net_hud_draw_centered_ascii_grad("-", 34, scx,         cy0 + 108.0f, 1.10f, 1.10f,
+                                             0.96f, 0.98f, 1.00f, 0.74f, 0.82f, 0.94f, ta, false);
+            net_hud_draw_centered_ascii_grad(fs2, 34, scx + 40.0f, cy0 + 110.0f, 1.20f, 1.20f,
+                                             0.86f, 1.00f, 1.00f, 0.14f, 0.80f, 0.98f, ta, true);
+            int max_pips = (rtw > 3) ? 3 : rtw;
+            for (int i = 0; i < max_pips; ++i) {
+                hud_draw_spirit_orb(scx - 86.0f - (float)i * 26.0f, cy0 + 98.0f, 10.5f, (i < w1), true,  ta);
+                hud_draw_spirit_orb(scx + 86.0f + (float)i * 26.0f, cy0 + 98.0f, 10.5f, (i < w2), false, ta);
+            }
+
+            /* Sync & Network Integrity Line */
+            uint32_t v_cps[64];
+            int vp = 0;
+            if (!g_net.desync_detected) {
+                static const uint32_t ok_zh[] = { 0x53CC, 0x5411, ' ', 'W','R','A','M',' ', 0x6821, 0x9A8C, 0x901A, 0x8FC7, ' ', 0x00B7, ' ', 0 };
+                vp = net_append_cps(v_cps, vp, 64, ok_zh);
+            } else {
+                static const uint32_t bad_zh[] = { 'W','R','A','M',' ', 0x6821, 0x9A8C, 0x5F02, 0x5E38, ' ', 0x00B7, ' ', 0 };
+                vp = net_append_cps(v_cps, vp, 64, bad_zh);
+            }
+            double avg_rtt = (g_net.rtt_samples > 0) ? (g_net.rtt_sum_ms / (double)g_net.rtt_samples) : g_net.rtt_ms;
+            char net_info[40];
+            snprintf(net_info, sizeof(net_info), "RTT %.0fMS  RB:%d", avg_rtt, g_net.rollback_count);
+            net_append_ascii(v_cps, vp, 64, net_info);
+            net_hud_draw_centered_cps_grad(v_cps, 22, rx + 186.0f, cy0 + 148.0f, 0.84f, 0.86f,
+                                           g_net.desync_detected ? 1.00f : 0.56f,
+                                           g_net.desync_detected ? 0.45f : 0.98f,
+                                           g_net.desync_detected ? 0.48f : 0.72f,
+                                           g_net.desync_detected ? 0.90f : 0.24f,
+                                           g_net.desync_detected ? 0.20f : 0.84f,
+                                           g_net.desync_detected ? 0.28f : 0.52f, ta, false);
+
+            /* Bottom Pulsing Continue Prompt + Countdown */
+            int rem_s = (int)ceilf(fmaxf(0.0f, g_net_victory_total - g_net_victory_sec));
+            if (rem_s < 1) rem_s = 1;
+            float pulse = 0.88f + 0.12f * sinf(t * 4.5f);
+            uint32_t p_cps[64];
+            int pp = 0;
+            static const uint32_t pr_a[] = { 0x6309, 0x56DE, 0x8F66, '/', 0x7A7A, 0x683C, '/', 'E','S','C',' ', 0x8FD4, 0x56DE, 0x5927, 0x5385, ' ', '(', 0 };
+            static const uint32_t pr_b[] = { 0x79D2, 0x540E, 0x81EA, 0x52A8, 0x9000, 0x51FA, ')', 0 };
+            pp = net_append_cps(p_cps, pp, 64, pr_a);
+            char snum[8]; snprintf(snum, sizeof(snum), "%d", rem_s);
+            pp = net_append_ascii(p_cps, pp, 64, snum);
+            net_append_cps(p_cps, pp, 64, pr_b);
+            net_hud_draw_centered_cps_grad(p_cps, 28, 640.0f, 540.0f, 0.96f, 0.96f,
+                                           1.00f, 0.99f, 0.82f, 1.00f, 0.82f, 0.26f, ta * pulse, true);
+            net_hud_draw_centered_ascii_grad("PRESS ENTER / SPACE / ESC TO CONTINUE", 22, 640.0f, 574.0f,
+                                             0.80f, 0.80f, 0.84f, 0.92f, 1.00f, 0.62f, 0.78f, 0.94f, ta * 0.90f, false);
+        }
+        return;
+    }
+
+    /* ---- 4. Center 1994 Anime Battle Banners: K.O.! / ROUND N / FINAL ROUND / FIGHT! ---- */
+    if (g_net.ko_pending) {
+        int wt = g_net.ko_winner_team;
+        int next_w1 = w1 + (wt == 1 ? 1 : 0);
+        int next_w2 = w2 + (wt == 4 ? 1 : 0);
+        bool match_decided = (wt >= 1 && wt <= 4 && (g_net.rounds_won[wt] + 1) >= rtw);
+        int ko_age = (g_net.confirmed_frame >= g_net.ko_confirmed_frame)
+                         ? (int)(g_net.confirmed_frame - g_net.ko_confirmed_frame) : 12;
+        float t = (ko_age < 10) ? ((float)ko_age / 10.0f) : 1.0f;
+        float ease = 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+        float punch = 1.0f + 0.24f * (1.0f - ease);
+
+        float cy = 368.0f;
+        float bh = 152.0f * (0.22f + 0.78f * ease);
+        float by = cy - bh * 0.5f;
+        hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                            0.36f, 0.05f, 0.14f, 0.90f,
+                            0.10f, 0.03f, 0.09f, 0.92f);
+        hud_rect_trim_line(0.0f, by - 2.0f, 1280.0f, 6.0f, 1.00f, 0.94f, 0.52f, 1.0f, 0.98f, 0.36f, 0.08f);
+        hud_rect_trim_line(0.0f, by + bh - 4.0f, 1280.0f, 6.0f, 1.00f, 0.94f, 0.52f, 1.0f, 0.98f, 0.36f, 0.08f);
+
+        if (match_decided) {
+            static const uint32_t ko_set[] = { 'K','.','O','.','!',' ', 0x00B7, ' ', 0x6C7A, 0x7740, 0 }; /* K.O.! · 決着 */
+            net_hud_draw_centered_cps_grad(ko_set, 64, 640.0f, cy + 12.0f, 1.06f * punch, 1.06f * punch,
+                                           1.00f, 1.00f, 0.82f, 1.00f, 0.54f, 0.06f, 1.0f, true);
+            uint32_t sub_cps[64];
+            int sp = 0;
+            static const uint32_t zh_set[] = { 0x52DD, 0x8CA0, 0x6C7A, 0x7740, ' ', 0x00B7, ' ', 0 }; /* 勝負決着 · */
+            sp = net_append_cps(sub_cps, sp, 64, zh_set);
+            char sb[36];
+            snprintf(sb, sizeof(sb), "MATCH SET (%d - %d)", next_w1, next_w2);
+            net_append_ascii(sub_cps, sp, 64, sb);
+            net_hud_draw_centered_cps_grad(sub_cps, 28, 640.0f, cy + 56.0f, 0.96f, 0.96f,
+                                           1.00f, 0.96f, 0.78f, 0.98f, 0.78f, 0.24f, 1.0f, false);
+        } else {
+            net_hud_draw_centered_ascii_grad("K.O.!", 64, 640.0f, cy + 12.0f, 1.18f * punch, 1.18f * punch,
+                                             1.00f, 1.00f, 0.80f, 1.00f, 0.44f, 0.08f, 1.0f, true);
+            uint32_t sub_cps[64];
+            int sp = 0;
+            sp = net_append_ascii(sub_cps, sp, 64, (wt == 1) ? "1P " : "2P ");
+            static const uint32_t zh_take[] = { 0x62FF, 0x4E0B, 0x7B2C, ' ', 0 }; /* 拿下第 */
+            sp = net_append_cps(sub_cps, sp, 64, zh_take);
+            char sb[40];
+            snprintf(sb, sizeof(sb), "%d ", g_net.current_round);
+            sp = net_append_ascii(sub_cps, sp, 64, sb);
+            static const uint32_t zh_ju[] = { 0x5C40, ' ', '(', 0 }; /* 局 ( */
+            sp = net_append_cps(sub_cps, sp, 64, zh_ju);
+            snprintf(sb, sizeof(sb), "%d - %d)", next_w1, next_w2);
+            net_append_ascii(sub_cps, sp, 64, sb);
+            net_hud_draw_centered_cps_grad(sub_cps, 28, 640.0f, cy + 56.0f, 0.96f, 0.96f,
+                                           0.94f, 0.98f, 1.00f, 0.56f, 0.88f, 1.00f, 1.0f, false);
+        }
+    } else if (g_net.banner_round_frames > 0) {
+        int bf = g_net.banner_round_frames;
+        bool show_fight = (bf <= 35);
+        float cy = 366.0f;
+
+        if (show_fight) {
+            int age = 35 - bf;
+            float t_in  = (age < 7) ? ((float)age / 7.0f) : 1.0f;
+            float ease  = 1.0f - (1.0f - t_in) * (1.0f - t_in) * (1.0f - t_in);
+            float alpha = (bf < 8) ? ((float)bf / 8.0f) : 1.0f;
+            float punch = 1.0f + 0.34f * (1.0f - ease);
+            float bh    = 132.0f * (0.30f + 0.70f * ease);
+            float by    = cy - bh * 0.5f;
+
+            hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                                0.05f, 0.22f, 0.48f, 0.88f * alpha,
+                                0.02f, 0.08f, 0.22f, 0.92f * alpha);
+            hud_rect_trim_line(0.0f, by - 2.0f, 1280.0f, 6.0f, 0.86f, 1.00f, 1.00f, alpha, 0.08f, 0.78f, 1.00f);
+            hud_rect_trim_line(0.0f, by + bh - 4.0f, 1280.0f, 6.0f, 0.86f, 1.00f, 1.00f, alpha, 0.08f, 0.78f, 1.00f);
+
+            net_hud_draw_centered_ascii_grad("FIGHT!", 64, 640.0f, cy + 16.0f, 1.18f * punch, 1.18f * punch,
+                                             1.00f, 1.00f, 1.00f, 0.16f, 0.88f, 1.00f, alpha, true);
+            static const uint32_t f_sub[] = { 0x6226, 0x95D8, 0x958B, 0x59CB, 0 }; /* 戦闘開始 */
+            net_hud_draw_centered_cps_grad(f_sub, 28, 640.0f, cy + 52.0f, 0.92f, 0.92f,
+                                           1.00f, 0.98f, 0.74f, 0.96f, 0.76f, 0.18f, alpha, false);
+        } else {
+            int rem = bf - 35; /* 65..1 */
+            int age = 65 - rem;
+            if (age < 0) age = 0;
+            float t_in  = (age < 10) ? ((float)age / 10.0f) : 1.0f;
+            float ease  = 1.0f - (1.0f - t_in) * (1.0f - t_in) * (1.0f - t_in);
+            float alpha = (rem < 7) ? ((float)rem / 7.0f) : 1.0f;
+            float punch = 1.0f + 0.22f * (1.0f - ease);
+            float bh    = 148.0f * (0.20f + 0.80f * ease);
+            float by    = cy - bh * 0.5f;
+            bool is_final = (rtw > 1 && w1 == rtw - 1 && w2 == rtw - 1);
+
+            if (is_final) {
+                hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                                    0.34f, 0.06f, 0.18f, 0.88f * alpha,
+                                    0.10f, 0.03f, 0.10f, 0.92f * alpha);
+                hud_rect_trim_line(0.0f, by - 2.0f, 1280.0f, 6.0f, 1.00f, 0.94f, 0.56f, alpha, 0.98f, 0.34f, 0.08f);
+                hud_rect_trim_line(0.0f, by + bh - 4.0f, 1280.0f, 6.0f, 1.00f, 0.94f, 0.56f, alpha, 0.98f, 0.34f, 0.08f);
+                net_hud_draw_centered_ascii_grad("FINAL ROUND", 64, 640.0f, cy + 12.0f, 1.06f * punch, 1.06f * punch,
+                                                 1.00f, 0.98f, 0.72f, 1.00f, 0.34f, 0.08f, alpha, true);
+                static const uint32_t fin_sub[] = { 0x6700, 0x7D42, 0x6C7A, 0x6226, ' ', 0x00B7, ' ', 0x51B3, 0x80DC, 0x5C40, 0 }; /* 最終決戦 · 决胜局 */
+                net_hud_draw_centered_cps_grad(fin_sub, 28, 640.0f, cy + 54.0f, 0.96f, 0.96f,
+                                               1.00f, 0.96f, 0.78f, 1.00f, 0.70f, 0.20f, alpha, false);
+            } else {
+                hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                                    0.16f, 0.07f, 0.38f, 0.88f * alpha,
+                                    0.05f, 0.03f, 0.14f, 0.92f * alpha);
+                hud_rect_trim_line(0.0f, by - 2.0f, 1280.0f, 6.0f, 1.00f, 0.97f, 0.62f, alpha, 0.94f, 0.62f, 0.04f);
+                hud_rect_trim_line(0.0f, by + bh - 4.0f, 1280.0f, 6.0f, 1.00f, 0.97f, 0.62f, alpha, 0.94f, 0.62f, 0.04f);
+                char rtxt[32];
+                snprintf(rtxt, sizeof(rtxt), "ROUND %d", g_net.current_round);
+                net_hud_draw_centered_ascii_grad(rtxt, 64, 640.0f, cy + 12.0f, 1.12f * punch, 1.12f * punch,
+                                                 1.00f, 1.00f, 0.84f, 1.00f, 0.68f, 0.05f, alpha, true);
+
+                uint32_t sub_cps[64];
+                int sp = 0;
+                static const uint32_t zh_di[] = { 0x7B2C, ' ', 0 }; /* 第 */
+                sp = net_append_cps(sub_cps, sp, 64, zh_di);
+                char nb[16];
+                snprintf(nb, sizeof(nb), "%d ", g_net.current_round);
+                sp = net_append_ascii(sub_cps, sp, 64, nb);
+                static const uint32_t zh_j[] = { 0x5C40, ' ', 0x00B7, ' ', 0 }; /* 局 · */
+                sp = net_append_cps(sub_cps, sp, 64, zh_j);
+                if (is_rk) {
+                    static const uint32_t zh_r[] = { 0x5929, 0x68AF, 0x6392, 0x4F4D, ' ', 0 }; /* 天梯排位 */
+                    sp = net_append_cps(sub_cps, sp, 64, zh_r);
+                } else if (is_lan) {
+                    static const uint32_t zh_l[] = { 0x5C40, 0x57DF, 0x7F51, 0x76F4, 0x8FDE, ' ', 0 }; /* 局域网直连 */
+                    sp = net_append_cps(sub_cps, sp, 64, zh_l);
+                } else {
+                    static const uint32_t zh_f[] = { 0x597D, 0x53CB, 0x623F, 0x95F4, ' ', 0 }; /* 好友房间 */
+                    sp = net_append_cps(sub_cps, sp, 64, zh_f);
+                }
+                snprintf(nb, sizeof(nb), "FT%d", rtw);
+                net_append_ascii(sub_cps, sp, 64, nb);
+                net_hud_draw_centered_cps_grad(sub_cps, 28, 640.0f, cy + 54.0f, 0.94f, 0.94f,
+                                               0.86f, 0.98f, 1.00f, 0.36f, 0.84f, 0.98f, alpha, false);
+                hud_draw_spirit_orb(640.0f - 194.0f, cy + 44.0f, 7.5f, true, true,  alpha * 0.92f);
+                hud_draw_spirit_orb(640.0f + 194.0f, cy + 44.0f, 7.5f, true, false, alpha * 0.92f);
+            }
+        }
+    }
+}
+
+static void render_netplay_connecting_screen(SDL_Window *win, int init_w, int init_h, int dots) {
+    glBindFramebuffer(GL_FRAMEBUFFER, g_fbo_scene);
+    glViewport(0, 0, VIRT_W, VIRT_H);
+    glClearColor(0.03f, 0.02f, 0.08f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    float one[3] = { 1.0f, 1.0f, 1.0f };
+    hud_begin(one);
+    hud_rect_anime_band(0.0f, 250.0f, 1280.0f, 260.0f,
+                        0.15f, 0.07f, 0.36f, 0.94f,
+                        0.05f, 0.03f, 0.14f, 0.96f);
+    hud_rect_trim_line(0.0f, 248.0f, 1280.0f, 6.0f, 0.82f, 1.00f, 1.00f, 1.0f, 0.10f, 0.74f, 1.00f);
+    hud_rect_trim_line(0.0f, 506.0f, 1280.0f, 6.0f, 1.00f, 0.96f, 0.62f, 1.0f, 0.94f, 0.62f, 0.06f);
+
+    char hdr[64];
+    snprintf(hdr, sizeof(hdr), "CONNECTING%s", (dots == 0) ? "" : (dots == 1 ? "." : (dots == 2 ? ".." : "...")));
+    net_hud_draw_centered_ascii_grad(hdr, 64, 640.0f, 344.0f, 0.86f, 0.86f,
+                                     0.92f, 1.00f, 1.00f, 0.20f, 0.86f, 1.00f, 1.0f, true);
+    uint32_t sub_cps[64];
+    int sp = 0;
+    static const uint32_t zh_sync[] = { 0x6B63, 0x5728, 0x540C, 0x6B65, ' ', 0x5BF9, 0x624B, ' ', 'W','R','A','M',' ', 0x00B7, ' ', 0 }; /* 正在同步 对手 WRAM · */
+    sp = net_append_cps(sub_cps, sp, 64, zh_sync);
+    net_append_ascii(sub_cps, sp, 64, (g_net.cfg.transport == NET_TRANSPORT_RELAY) ? "CLOUD RELAY" : "LAN DIRECT P2P");
+    net_hud_draw_centered_cps_grad(sub_cps, 28, 640.0f, 412.0f, 0.92f, 0.92f,
+                                   1.00f, 0.96f, 0.78f, 0.98f, 0.78f, 0.24f, 1.0f, false);
+    net_hud_draw_centered_ascii_grad("PRESS ESC TO CANCEL", 22, 640.0f, 466.0f, 0.86f, 0.86f,
+                                     0.72f, 0.80f, 0.94f, 0.56f, 0.64f, 0.80f, 0.90f, false);
+    int ww = init_w, wh = init_h;
+    g_sdl.GetWindowSize(win, &ww, &wh);
+    present_fbo_to_window(ww, wh);
+    g_sdl.GL_SwapWindow(win);
 }
 
 /* Present scene FBO cleanly aspect-locked (5:3 in battle, 4:3 in menus) to window backbuffer */
@@ -3924,7 +6214,7 @@ static void compute_pad_masks_from_state(const uint8_t *k, bool focused, const u
                                          bool in_battle, uint16_t out[4]) {
     out[0] = out[1] = out[2] = out[3] = 0;
 
-    if (g_ai.enabled && g_ai.flexible_roster) {
+    if (g_ai.enabled && g_ai.flexible_roster && g_ai.match_from_builder) {
         /* Check device ownership across human seats so we NEVER leak Arrow keys or Pad #1 across players! */
         bool any_kb2 = false;
         bool port0_has_human = false;
@@ -3974,12 +6264,44 @@ static void compute_pad_masks_from_state(const uint8_t *k, bool focused, const u
                 out[0] |= kb1_m;
             }
         }
+    } else if (g_ai.enabled && !g_ai.match_from_builder) {
+        /* Vanilla-menu lobby & vanilla-menu battles:
+         * All 4 MD Teamplayer ports are directly controllable by local players (KB1/KB2 + Pads #1-#4)
+         * on ENTRY / Character Select AND in-battle, while respecting 1-KB + 1-Gamepad split if configured! */
+        bool any_kb2 = false;
+        bool pad0_split = false;
+        for (int s = 0; s < 4; ++s) {
+            if (g_ai.slot_brain[s] != BRAIN_HUMAN) continue;
+            if (g_ai.slot_dev[s] == DEV_KB2) any_kb2 = true;
+            if (g_ai.slot_dev[s] == DEV_PAD0 && g_ai.slot_pad_port[s] > 0) pad0_split = true;
+        }
+        uint16_t kb1_m = poll_kb_profile(k, focused, 0, !any_kb2);
+        uint16_t kb2_m = any_kb2 ? poll_kb_profile(k, focused, 1, false) : 0;
+        if (pad0_split) {
+            out[0] = kb1_m;
+            out[1] = (uint16_t)(kb2_m | pad_m[0]);
+            out[2] = pad_m[1];
+            out[3] = pad_m[2];
+        } else {
+            out[0] = (uint16_t)(kb1_m | pad_m[0]);
+            out[1] = (uint16_t)(kb2_m | pad_m[1]);
+            out[2] = pad_m[2];
+            out[3] = pad_m[3];
+        }
+        if (in_battle) {
+            for (int p = 0; p < 4; ++p)
+                if (g_ai.live_ai_port[p]) out[p] = 0;
+        }
     } else {
         /* Legacy / Standalone path (consistent in battle AND on all post-match / title menus!) */
         out[0] = (uint16_t)(poll_kb_profile(k, focused, 0, true) | pad_m[0]);
         out[1] = (uint16_t)(poll_kb_profile(k, focused, 1, false) | pad_m[1]);
         out[2] = pad_m[2];
         out[3] = pad_m[3];
+        if (in_battle && g_ai.enabled) {
+            for (int p = 0; p < 4; ++p)
+                if (g_ai.live_ai_port[p]) out[p] = 0;
+        }
     }
 }
 
@@ -4785,6 +7107,19 @@ static bool ai_direct_build_match(bool force_random_foes) {
     g_core.get_vdp_state(&vdp);
     g_in_battle_now = (vdp.work_ram != NULL && ram_u16(vdp.work_ram, 0x8404) == 0x0100);
 
+    bool was_builder = g_ai.match_from_builder;
+    g_ai.match_from_builder = true;
+    g_ai.out_of_battle_frames = 0;
+    g_ai.vanilla_match_bound = false;
+    g_ai.vanilla_is_training = false;
+    g_ai.vanilla_start_valid = false;
+    g_ai.vanilla_playable_snapped = false;
+    if (!was_builder) {
+        memcpy(g_ai.ai_port, g_ai.init_ai_port, sizeof(g_ai.ai_port));
+        ai_sync_legacy_flags();
+    }
+    ai_sync_live_from_builder();
+
     g_ai.was_in_battle = false;
     g_ai.in_battle_frames = 0;
     g_ai.round_patch_frames = 0;
@@ -4821,6 +7156,130 @@ static bool ai_direct_build_match(bool force_random_foes) {
     return true;
 }
 
+/* Dynamically bind unused MD pad ports to ROM-native CPU slots in vanilla-menu battles
+ * (Battle Royal 2P/3P/4P, Tag Match 2v2, Survival, Tournament), excluding Training Mode dummy! */
+static void ai_apply_vanilla_binding(const YYH_VdpState *vdp, bool show_toast) {
+    if (!vdp || !vdp->work_ram) return;
+    static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+
+    uint8_t m   = ram_u8(vdp->work_ram, 0xA063);
+    uint8_t sub = ram_u8(vdp->work_ram, 0xA065);
+    g_ai.vanilla_is_training = (m == 2 && sub == 0);
+
+    int nf = 0;
+    bool active_slot[4] = { false, false, false, false };
+    for (int s = 0; s < 4; ++s) {
+        if (ram_u16(vdp->work_ram, SB[s] + 0x04) == 0x0100 && ram_u8(vdp->work_ram, SB[s] + 0x6F) > 0) {
+            active_slot[s] = true;
+            nf++;
+        }
+    }
+    g_ai.vanilla_num_fighters = nf;
+
+    bool port_used[4] = { false, false, false, false };
+    for (int p = 0; p < 4; ++p) {
+        g_ai.live_ai_port[p] = false;
+        g_ai.live_port_target_slot[p] = -1;
+    }
+    for (int s = 0; s < 4; ++s) {
+        g_ai.live_slot_pad_port[s] = -1;
+        g_ai.live_slot_badge[s][0] = '\0';
+    }
+
+    /* Pass 1: Keep all ROM-native Human players on their exact original MD pad ports */
+    int human_cnt = 0;
+    for (int s = 0; s < 4; ++s) {
+        if (!active_slot[s]) continue;
+        uint8_t nat = g_ai.vanilla_native_ctrl[s];
+        if (nat < 4) {
+            g_ai.live_slot_pad_port[s] = (int)nat;
+            g_ai.live_ai_port[nat] = false;
+            g_ai.live_port_target_slot[nat] = s;
+            port_used[nat] = true;
+            human_cnt++;
+            if (ram_u8(vdp->work_ram, SB[s] + 0x76) != nat)
+                ram_write_u8(vdp->work_ram, SB[s] + 0x76, nat);
+        }
+    }
+
+    /* Pass 2: Bind free MD pad ports to CPU slots when Neural AI takeover is ON (excluding Training dummy!) */
+    bool want_ai = (!g_ai.vanilla_is_training && g_ai.has_launcher_ai && g_ai.vanilla_ai_takeover);
+    const char *use_badge = (nf >= 3)
+        ? (g_ai.crowd_ai_badge[0] ? g_ai.crowd_ai_badge : g_ai.duel_ai_badge)
+        : (g_ai.duel_ai_badge[0]  ? g_ai.duel_ai_badge  : g_ai.ai_badge);
+    if (!use_badge || !use_badge[0]) use_badge = "AI";
+
+    char ai_seats[48];
+    ai_seats[0] = '\0';
+    int ai_cnt = 0;
+    int cpu_cnt = 0;
+    int active_order = 0;
+    for (int s = 0; s < 4; ++s) {
+        if (!active_slot[s]) continue;
+        active_order++;
+        uint8_t nat = g_ai.vanilla_native_ctrl[s];
+        if (nat < 4) continue; /* Human */
+        cpu_cnt++;
+
+        int chosen_port = -1;
+        if (want_ai) {
+            if (nf == 2) {
+                if (!port_used[1]) chosen_port = 1;
+                else if (!port_used[0]) chosen_port = 0;
+            } else {
+                if (!port_used[s]) chosen_port = s;
+            }
+            if (chosen_port < 0) {
+                for (int p = 0; p < 4; ++p) {
+                    if (!port_used[p]) { chosen_port = p; break; }
+                }
+            }
+        }
+
+        if (chosen_port >= 0) {
+            port_used[chosen_port] = true;
+            g_ai.live_slot_pad_port[s] = chosen_port;
+            g_ai.live_ai_port[chosen_port] = true;
+            g_ai.live_port_target_slot[chosen_port] = s;
+            strncpy(g_ai.live_slot_badge[s], use_badge, sizeof(g_ai.live_slot_badge[0]) - 1);
+            g_ai.live_slot_badge[s][sizeof(g_ai.live_slot_badge[0]) - 1] = '\0';
+            ram_write_u8(vdp->work_ram, SB[s] + 0x76, (uint8_t)chosen_port);
+            if (ai_cnt > 0) strncat(ai_seats, "/", sizeof(ai_seats) - strlen(ai_seats) - 1);
+            char ptag[8];
+            snprintf(ptag, sizeof(ptag), "P%d", active_order);
+            strncat(ai_seats, ptag, sizeof(ai_seats) - strlen(ai_seats) - 1);
+            ai_cnt++;
+        } else {
+            g_ai.live_slot_pad_port[s] = -1;
+            ram_write_u8(vdp->work_ram, SB[s] + 0x76, 0xFFu);
+        }
+    }
+
+    g_ai.q_idx = 5;
+    memset(g_ai.q_pad, 0, sizeof(g_ai.q_pad));
+
+    if (show_toast) {
+        bool is_en = (strcmp(g_ai.lang, "en") == 0);
+        char msg[224];
+        if (g_ai.vanilla_is_training) {
+            osd_set_toast_utf8(is_en ? "TRAINING MODE | DUMMY STAYS VANILLA"
+                                     : "训练模式 · 木桩保持原版不接管", false, 180);
+        } else if (ai_cnt > 0) {
+            if (is_en)
+                snprintf(msg, sizeof(msg), "AI ACTIVE: %s [%s] | [F11] ROM CPU | [F5] REMATCH", ai_seats, use_badge);
+            else
+                snprintf(msg, sizeof(msg), "AI 已接管 %s [%s] · [F11] 切原版CPU · [F5] 速重开", ai_seats, use_badge);
+            osd_set_toast_utf8(msg, false, 210);
+        } else if (cpu_cnt > 0 && g_ai.has_launcher_ai) {
+            osd_set_toast_utf8(is_en ? "1994 ROM CPU ACTIVE | [F11] ENABLE AI"
+                                     : "已切换为原版 1994 CPU · [F11] 切回AI", true, 180);
+        } else if (cpu_cnt == 0 && human_cnt >= 2 && g_ai.has_launcher_ai) {
+            osd_set_toast_utf8(is_en ? "ALL HUMAN MATCH | AI STANDBY"
+                                     : "当前局全员真人 · AI 待机", false, 150);
+        }
+    }
+}
+
 static bool ai_tick_before_run(void) {
     YYH_VdpState vdp;
     g_core.get_vdp_state(&vdp);
@@ -4829,27 +7288,91 @@ static bool ai_tick_before_run(void) {
     int nf = 0, alive_teams = 0;
     ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &alive_teams);
 
-    /* Ensure AI/Human/ROM-CPU slot control bytes (+0x76) stay locked to configured roster */
+    /* Detect cleanly leaving Match 1 / any battle into the 1994 vanilla game menus */
+    if (nf < 2) {
+        g_ai.out_of_battle_frames++;
+        if (g_ai.out_of_battle_frames == 15) {
+            if (vdp.work_ram && (g_ai.match_from_builder || g_ai.vanilla_match_bound)) {
+                g_ai.menu_leave_a7c  = ram_u8(vdp.work_ram, 0xA07C);
+                g_ai.menu_leave_cnt  = ram_u8(vdp.work_ram, 0xA067);
+                g_ai.menu_leave_mode = ram_u8(vdp.work_ram, 0xA063);
+                g_ai.menu_entry_seen = (g_ai.menu_leave_a7c == 0);
+            }
+            g_ai.match_from_builder = false;
+            g_ai.vanilla_match_bound = false;
+            g_ai.vanilla_is_training = false;
+            g_ai.vanilla_start_valid = false;
+            g_ai.vanilla_playable_snapped = false;
+            for (int i = 0; i < 4; ++i) {
+                g_ai.live_ai_port[i] = false;
+                g_ai.live_slot_pad_port[i] = -1;
+                g_ai.live_port_target_slot[i] = -1;
+                g_ai.live_slot_badge[i][0] = '\0';
+            }
+        }
+        if (!g_ai.match_from_builder && vdp.work_ram && !g_ai.menu_entry_seen) {
+            uint8_t ca7c  = ram_u8(vdp.work_ram, 0xA07C);
+            uint8_t ccnt  = ram_u8(vdp.work_ram, 0xA067);
+            uint8_t cmode = ram_u8(vdp.work_ram, 0xA063);
+            if (ca7c == 0 || ca7c != g_ai.menu_leave_a7c || ccnt != g_ai.menu_leave_cnt || cmode != g_ai.menu_leave_mode) {
+                g_ai.menu_entry_seen = true;
+            }
+        }
+    } else {
+        g_ai.out_of_battle_frames = 0;
+    }
+
+    /* Ensure AI/Human/ROM-CPU slot control bytes (+0x76) stay locked to builder OR dynamic vanilla binding */
     if (nf >= 2) {
-        if (g_ai.flexible_roster) {
-            static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
-            for (int s = 0; s < 4; ++s) {
-                if (ram_u16(vdp.work_ram, SB[s] + 0x04) != 0x0100) continue;
-                int pp = g_ai.slot_pad_port[s];
-                uint8_t want_ctrl = (pp >= 0 && pp < 4) ? (uint8_t)pp : 0xFFu;
-                if (ram_u8(vdp.work_ram, SB[s] + 0x76) != want_ctrl)
-                    ram_write_u8(vdp.work_ram, SB[s] + 0x76, want_ctrl);
+        if (g_ai.match_from_builder) {
+            if (g_ai.flexible_roster) {
+                static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+                for (int s = 0; s < 4; ++s) {
+                    if (ram_u16(vdp.work_ram, SB[s] + 0x04) != 0x0100) continue;
+                    int pp = g_ai.slot_pad_port[s];
+                    uint8_t want_ctrl = (pp >= 0 && pp < 4) ? (uint8_t)pp : 0xFFu;
+                    if (ram_u8(vdp.work_ram, SB[s] + 0x76) != want_ctrl)
+                        ram_write_u8(vdp.work_ram, SB[s] + 0x76, want_ctrl);
+                }
+            } else {
+                if (g_ai.ai_p2 && ram_u16(vdp.work_ram, 0x9004) == 0x0100 && ram_u8(vdp.work_ram, 0x9076) != 1)
+                    ram_write_u8(vdp.work_ram, 0x9076, 1);
+                if (g_ai.ai_p1 && ram_u16(vdp.work_ram, 0x8404) == 0x0100 && ram_u8(vdp.work_ram, 0x8476) != 0)
+                    ram_write_u8(vdp.work_ram, 0x8476, 0);
             }
         } else {
-            if (g_ai.ai_p2 && ram_u16(vdp.work_ram, 0x9004) == 0x0100 && ram_u8(vdp.work_ram, 0x9076) != 1)
-                ram_write_u8(vdp.work_ram, 0x9076, 1);
-            if (g_ai.ai_p1 && ram_u16(vdp.work_ram, 0x8404) == 0x0100 && ram_u8(vdp.work_ram, 0x8476) != 0)
-                ram_write_u8(vdp.work_ram, 0x8476, 0);
+            static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+            if (!g_ai.vanilla_match_bound) {
+                bool all_hp_init = true;
+                for (int s = 0; s < 4; ++s) {
+                    if (ram_u16(vdp.work_ram, SB[s] + 0x04) == 0x0100 && ram_u8(vdp.work_ram, SB[s] + 0x6F) > 0) {
+                        if (ram_i16(vdp.work_ram, SB[s] + 0x78) <= 0) all_hp_init = false;
+                    }
+                }
+                if (all_hp_init) {
+                    for (int s = 0; s < 4; ++s) {
+                        if (ram_u16(vdp.work_ram, SB[s] + 0x04) == 0x0100 && ram_u8(vdp.work_ram, SB[s] + 0x6F) > 0)
+                            g_ai.vanilla_native_ctrl[s] = ram_u8(vdp.work_ram, SB[s] + 0x76);
+                        else
+                            g_ai.vanilla_native_ctrl[s] = 0xFFu;
+                    }
+                    g_ai.vanilla_match_bound = true;
+                    ai_apply_vanilla_binding(&vdp, true);
+                }
+            } else {
+                for (int s = 0; s < 4; ++s) {
+                    if (ram_u16(vdp.work_ram, SB[s] + 0x04) != 0x0100) continue;
+                    int pp = g_ai.live_slot_pad_port[s];
+                    uint8_t want_ctrl = (pp >= 0 && pp < 4) ? (uint8_t)pp : 0xFFu;
+                    if (ram_u8(vdp.work_ram, SB[s] + 0x76) != want_ctrl)
+                        ram_write_u8(vdp.work_ram, SB[s] + 0x76, want_ctrl);
+                }
+            }
         }
     }
 
-    /* Lock 4P team assignments cleanly (2v2 / 1v3 / FFA) */
-    if (nf == 4 && (g_ai.flexible_roster || strcmp(g_ai.mode, "1v3") == 0 || strcmp(g_ai.mode, "2v2") == 0 || strcmp(g_ai.mode, "ffa") == 0)) {
+    /* Lock 4P team assignments cleanly ONLY for launcher direct-build matches (NEVER overwrite vanilla Tag/BR teams!) */
+    if (g_ai.match_from_builder && nf == 4 && (g_ai.flexible_roster || strcmp(g_ai.mode, "1v3") == 0 || strcmp(g_ai.mode, "2v2") == 0 || strcmp(g_ai.mode, "ffa") == 0)) {
         if (g_ai.round_patch_frames < 24) {
             if (g_ai.flexible_roster) {
                 static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
@@ -4899,6 +7422,23 @@ static bool ai_tick_before_run(void) {
                         (g_ai.init_x0 > 0 && cur_x0 != g_ai.init_x0) ||
                         (cur_hp0 < 223);
 
+        /* Auto-capture in-RAM start-of-match savestate for vanilla-menu battles so [F5] instant-rematches them! */
+        if (!g_ai.match_from_builder && g_savestate_sz > 0) {
+            bool want_snap = (!g_ai.vanilla_start_valid && g_ai.in_battle_frames == 2) ||
+                             (!g_ai.vanilla_playable_snapped && playable && cur_hp0 == 223);
+            if (want_snap) {
+                if (!g_ai.vanilla_start_state || g_ai.vanilla_start_sz != g_savestate_sz) {
+                    free(g_ai.vanilla_start_state);
+                    g_ai.vanilla_start_state = (uint8_t *)malloc(g_savestate_sz);
+                    g_ai.vanilla_start_sz = g_ai.vanilla_start_state ? g_savestate_sz : 0;
+                }
+                if (g_ai.vanilla_start_state && g_core.serialize(g_ai.vanilla_start_state, g_ai.vanilla_start_sz)) {
+                    g_ai.vanilla_start_valid = true;
+                    if (playable) g_ai.vanilla_playable_snapped = true;
+                }
+            }
+        }
+
         /* AUTO-MONITOR: Automatically record ANY match manually started in-game (in-game Rematch / Char Select)! */
         if (g_ai.record_replay && !g_ai.rec_active && (g_ai.in_battle_frames >= 26 || (playable && g_ai.in_battle_frames >= 2))) {
             static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
@@ -4920,7 +7460,7 @@ static bool ai_tick_before_run(void) {
                 }
             }
             const char *inf_mode = g_ai.mode;
-            if (n_act == 2) inf_mode = (g_ai.ai_port[0] && g_ai.ai_port[1] && !g_ai.flexible_roster) ? "ai_vs_ai" : "1v1";
+            if (n_act == 2) inf_mode = (g_ai.live_ai_port[0] && g_ai.live_ai_port[1] && !g_ai.flexible_roster) ? "ai_vs_ai" : "1v1";
             else if (n_act == 4 && dist_teams == 4) inf_mode = "ffa";
             else if (n_act == 4 && dist_teams == 2 && teams[0] > 0 && teams[0] < 16)
                 inf_mode = (tcounts[teams[0]] == 1) ? "1v3" : (tcounts[teams[0]] == 2 ? "2v2" : "ffa");
@@ -4944,6 +7484,19 @@ static bool ai_tick_before_run(void) {
             g_ai.ko_tail_active = false;
             g_ai.ko_tail_frames = 0;
             g_ai.rec_active = true;
+            int rec_brains[4];
+            for (int i = 0; i < 4; ++i) {
+                if (!g_ai.match_from_builder) {
+                    if (slots[i] == 0) rec_brains[i] = BRAIN_NONE;
+                    else {
+                        int pp = g_ai.live_slot_pad_port[i];
+                        if (pp >= 0 && pp < 4) rec_brains[i] = g_ai.live_ai_port[pp] ? BRAIN_AI : BRAIN_HUMAN;
+                        else rec_brains[i] = BRAIN_ROM_CPU;
+                    }
+                } else {
+                    rec_brains[i] = g_ai.slot_brain[i] & 3;
+                }
+            }
             static const char *BNAMES[4] = { "none", "human", "ai", "rom_cpu" };
             snprintf(payload, sizeof(payload),
                      "{\"type\":\"match_start\",\"anchor\":\"%s\",\"state_file\":\"%s\",\"mode\":\"%s\","
@@ -4955,19 +7508,19 @@ static bool ai_tick_before_run(void) {
                      saved_st ? "gpgx_savestate" : "direct_build", sf_fwd, inf_mode,
                      slots[0], slots[1], slots[2], slots[3],
                      teams[0], teams[1], teams[2], teams[3], (unsigned)st,
-                     g_ai.ai_p1 ? "true" : "false", g_ai.ai_p2 ? "true" : "false",
+                     g_ai.live_ai_port[0] ? "true" : "false", g_ai.live_ai_port[1] ? "true" : "false",
                      g_ai.flexible_roster ? "true" : "false", g_ai.rec_ports, g_ai.rom_diff,
-                     BNAMES[g_ai.slot_brain[0] & 3], BNAMES[g_ai.slot_brain[1] & 3],
-                     BNAMES[g_ai.slot_brain[2] & 3], BNAMES[g_ai.slot_brain[3] & 3],
-                     g_ai.slot_badge[0], g_ai.slot_badge[1], g_ai.slot_badge[2], g_ai.slot_badge[3],
-                     g_ai.ai_port[0] ? "true" : "false", g_ai.ai_port[1] ? "true" : "false",
-                     g_ai.ai_port[2] ? "true" : "false", g_ai.ai_port[3] ? "true" : "false");
+                     BNAMES[rec_brains[0] & 3], BNAMES[rec_brains[1] & 3],
+                     BNAMES[rec_brains[2] & 3], BNAMES[rec_brains[3] & 3],
+                     g_ai.live_slot_badge[0], g_ai.live_slot_badge[1], g_ai.live_slot_badge[2], g_ai.live_slot_badge[3],
+                     g_ai.live_ai_port[0] ? "true" : "false", g_ai.live_ai_port[1] ? "true" : "false",
+                     g_ai.live_ai_port[2] ? "true" : "false", g_ai.live_ai_port[3] ? "true" : "false");
             if (!ai_send_recv(payload, resp, sizeof(resp))) return false;
         }
 
         if (!playable) {
             for (int p = 0; p < 4; ++p)
-                if (g_ai.ai_port[p]) g_pad_mask[p] = 0;
+                if (g_ai.live_ai_port[p]) g_pad_mask[p] = 0;
             if (cur_x0 > 0) g_ai.intro_frames++;
             if (g_ai.rec_active && g_ai.rec_len >= 64) {
                 ai_flush_rec_json(rec_s, sizeof(rec_s));
@@ -4981,14 +7534,20 @@ static bool ai_tick_before_run(void) {
                     ai_flush_rec_json(rec_s, sizeof(rec_s));
                     snprintf(payload, sizeof(payload),
                              "{\"type\":\"step\",\"frame\":%llu,\"ai_p1\":%s,\"ai_p2\":%s,"
-                             "\"ai_ports\":[%s,%s,%s,%s],\"rec\":%s,\"fighters\":[%s],\"objects\":[%s]}",
+                             "\"ai_ports\":[%s,%s,%s,%s],\"port_slots\":[%d,%d,%d,%d],\"vanilla_menu\":%s,"
+                             "\"rec\":%s,\"fighters\":[%s],\"objects\":[%s]}",
                              (unsigned long long)g_ai.frame_counter,
-                             g_ai.ai_port[0] ? "true" : "false",
-                             g_ai.ai_port[1] ? "true" : "false",
-                             g_ai.ai_port[0] ? "true" : "false",
-                             g_ai.ai_port[1] ? "true" : "false",
-                             g_ai.ai_port[2] ? "true" : "false",
-                             g_ai.ai_port[3] ? "true" : "false",
+                             g_ai.live_ai_port[0] ? "true" : "false",
+                             g_ai.live_ai_port[1] ? "true" : "false",
+                             g_ai.live_ai_port[0] ? "true" : "false",
+                             g_ai.live_ai_port[1] ? "true" : "false",
+                             g_ai.live_ai_port[2] ? "true" : "false",
+                             g_ai.live_ai_port[3] ? "true" : "false",
+                             g_ai.live_port_target_slot[0],
+                             g_ai.live_port_target_slot[1],
+                             g_ai.live_port_target_slot[2],
+                             g_ai.live_port_target_slot[3],
+                             g_ai.match_from_builder ? "false" : "true",
                              rec_s, f_json, o_json);
                     if (!ai_send_recv(payload, resp, sizeof(resp))) return false;
                     if (strstr(resp, "\"quit\":true")) return false;
@@ -5003,7 +7562,7 @@ static bool ai_tick_before_run(void) {
                     g_ai.q_idx = 0;
                 }
                 for (int p = 0; p < 4; ++p)
-                    if (g_ai.ai_port[p]) g_pad_mask[p] = g_ai.q_pad[p][g_ai.q_idx];
+                    if (g_ai.live_ai_port[p]) g_pad_mask[p] = g_ai.q_pad[p][g_ai.q_idx];
                 g_ai.q_idx++;
             } else if (g_ai.rec_active && g_ai.rec_len >= 32) {
                 ai_flush_rec_json(rec_s, sizeof(rec_s));
@@ -5047,6 +7606,7 @@ static bool ai_tick_before_run(void) {
 
 static bool ai_tick_after_run(void) {
     g_ai.frame_counter++;
+    if (g_ai.osd_toast_frames > 0) g_ai.osd_toast_frames--;
     if (g_ai.rec_active) {
         if (g_ai.rec_ports == 4 && g_ai.rec_len + 4 <= 4096) {
             g_ai.rec_buf[g_ai.rec_len++] = g_pad_mask[0];
@@ -5062,6 +7622,13 @@ static bool ai_tick_after_run(void) {
         if (g_ai.test_shot_out[0]) {
             render_frame_to_fbo();
             save_scene_png(g_ai.test_shot_out);
+            if (g_stage_mod.active) {
+                printf("[STAGE-MOD-VERIFY] id=%s base=%02d tex_b=%d tex_a=%d weather=%d gimmicks=%d triggers=%u bgm=%d\n",
+                       g_stage_mod.id, g_stage_mod.base_stage_id,
+                       g_stage_mod.tex_b ? 1 : 0, g_stage_mod.tex_a ? 1 : 0,
+                       g_stage_mod.weather_type, g_stage_mod.gimmick_cnt,
+                       (unsigned)g_stage_mod.trigger_count, g_stage_mod.bgm_frames > 0 ? 1 : 0);
+            }
         }
         YYH_VdpState vdp;
         g_core.get_vdp_state(&vdp);
@@ -5308,6 +7875,9 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
                     g_override_mask[3] = 0;
                 }
                 g_core.run();
+                if (g_stage_mod.active) {
+                    stage_mod_tick_mechanics();
+                }
                 idx++;
                 {
                     const char *dump_dir = getenv("YYH_DUMP_REPLAY_DIR");
@@ -5358,13 +7928,26 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
                     ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &teams);
                     FILE *vf = fopen_utf8_or_acp(g_ai.replay_verify_out_utf8, L"wb");
                     if (vf) {
-                        fprintf(vf, "{\"total_frames\":%zu,\"fighters\":[%s],\"l4_hits\":[%s,%s,%s,%s],\"stage_mod\":%s}",
+                        fprintf(vf,
+                                "{\"total_frames\":%zu,\"fighters\":[%s],\"l4_hits\":[%s,%s,%s,%s],\"stage_mod\":%s,"
+                                "\"custom_stage\":{\"active\":%s,\"id\":\"%s\",\"base_stage_id\":%d,\"tex_b\":%s,\"tex_a\":%s,"
+                                "\"weather\":%d,\"gimmicks\":%d,\"triggers\":%u,\"bgm\":%s}}",
                                 total_frames, f_json,
                                 g_hd_insp[0].l4_hit ? "true" : "false",
                                 g_hd_insp[1].l4_hit ? "true" : "false",
                                 g_hd_insp[2].l4_hit ? "true" : "false",
                                 g_hd_insp[3].l4_hit ? "true" : "false",
-                                (g_active_stage_idx >= 0 && g_active_stage_idx < 8 && g_stage_has_mod[g_active_stage_idx]) ? "true" : "false");
+                                ((g_stage_mod.active && g_stage_mod.tex_b && g_stage_mod.tex_a) ||
+                                 (g_active_stage_idx >= 0 && g_active_stage_idx < 8 && g_stage_has_mod[g_active_stage_idx])) ? "true" : "false",
+                                g_stage_mod.active ? "true" : "false",
+                                g_stage_mod.id,
+                                g_stage_mod.base_stage_id,
+                                g_stage_mod.tex_b ? "true" : "false",
+                                g_stage_mod.tex_a ? "true" : "false",
+                                g_stage_mod.weather_type,
+                                g_stage_mod.gimmick_cnt,
+                                (unsigned)g_stage_mod.trigger_count,
+                                g_stage_mod.bgm_frames > 0 ? "true" : "false");
                         fclose(vf);
                     }
                     running = false;
@@ -5447,6 +8030,926 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
 }
 
 /* ============================================================================
+ * YYH-NET v1: Real-Time 60fps Deterministic Rollback Netplay Session
+ * ==========================================================================*/
+static void net_save_stage_snap(NetStageModSnap *out) {
+    out->was_battle      = g_stage_mod.was_battle;
+    out->round_frame     = g_stage_mod.round_frame;
+    out->calibrated      = g_stage_mod.calibrated;
+    out->arena_center_wx = g_stage_mod.arena_center_wx;
+    out->arena_half_w    = g_stage_mod.arena_half_w;
+    out->cam_world_x     = g_stage_mod.cam_world_x;
+    out->strike_flash    = g_stage_mod.strike_flash;
+    out->trigger_count   = g_stage_mod.trigger_count;
+    memcpy(out->hp_acc,    g_stage_mod.hp_acc,    sizeof(out->hp_acc));
+    memcpy(out->sp_acc,    g_stage_mod.sp_acc,    sizeof(out->sp_acc));
+    memcpy(out->wind_acc,  g_stage_mod.wind_acc,  sizeof(out->wind_acc));
+    memcpy(out->pad_cd,    g_stage_mod.pad_cd,    sizeof(out->pad_cd));
+    memcpy(out->strike_cd, g_stage_mod.strike_cd, sizeof(out->strike_cd));
+    for (int i = 0; i < STAGE_MOD_MAX_GIMMICKS && i < 8; ++i) {
+        out->gim_active[i]        = g_stage_mod.gimmicks[i].active_now;
+        out->gim_telegraph[i]     = g_stage_mod.gimmicks[i].telegraph_now;
+        out->gim_telegraph_pct[i] = g_stage_mod.gimmicks[i].telegraph_pct;
+    }
+}
+
+static void net_load_stage_snap(const NetStageModSnap *in) {
+    g_stage_mod.was_battle      = in->was_battle;
+    g_stage_mod.round_frame     = in->round_frame;
+    g_stage_mod.calibrated      = in->calibrated;
+    g_stage_mod.arena_center_wx = in->arena_center_wx;
+    g_stage_mod.arena_half_w    = in->arena_half_w;
+    g_stage_mod.cam_world_x     = in->cam_world_x;
+    g_stage_mod.strike_flash    = in->strike_flash;
+    g_stage_mod.trigger_count   = in->trigger_count;
+    memcpy(g_stage_mod.hp_acc,    in->hp_acc,    sizeof(in->hp_acc));
+    memcpy(g_stage_mod.sp_acc,    in->sp_acc,    sizeof(in->sp_acc));
+    memcpy(g_stage_mod.wind_acc,  in->wind_acc,  sizeof(in->wind_acc));
+    memcpy(g_stage_mod.pad_cd,    in->pad_cd,    sizeof(in->pad_cd));
+    memcpy(g_stage_mod.strike_cd, in->strike_cd, sizeof(in->strike_cd));
+    for (int i = 0; i < STAGE_MOD_MAX_GIMMICKS && i < 8; ++i) {
+        g_stage_mod.gimmicks[i].active_now    = in->gim_active[i];
+        g_stage_mod.gimmicks[i].telegraph_now = in->gim_telegraph[i];
+        g_stage_mod.gimmicks[i].telegraph_pct = in->gim_telegraph_pct[i];
+    }
+}
+
+static void net_reset_stage_live(void) {
+    g_stage_mod.was_battle = false;
+    g_stage_mod.round_frame = 0;
+    g_stage_mod.calibrated = false;
+    g_stage_mod.arena_center_wx = 160.0f;
+    g_stage_mod.arena_half_w = 160.0f;
+    g_stage_mod.cam_world_x = 0.0f;
+    g_stage_mod.strike_flash = 0.0f;
+    g_stage_mod.trigger_count = 0;
+    memset(g_stage_mod.hp_acc, 0, sizeof(g_stage_mod.hp_acc));
+    memset(g_stage_mod.sp_acc, 0, sizeof(g_stage_mod.sp_acc));
+    memset(g_stage_mod.wind_acc, 0, sizeof(g_stage_mod.wind_acc));
+    memset(g_stage_mod.pad_cd, 0, sizeof(g_stage_mod.pad_cd));
+    memset(g_stage_mod.strike_cd, 0, sizeof(g_stage_mod.strike_cd));
+}
+
+static bool net_build_round_state(void) {
+    /* Configure g_ai deterministically from g_net.cfg — ZERO rand() or local clock dependence! */
+    strncpy(g_ai.mode, g_net.cfg.mode, sizeof(g_ai.mode) - 1);
+    g_ai.flexible_roster = true;
+    g_ai.rec_ports = (g_net.cfg.player_count == 2) ? 4 : 4;
+    bool use_rom_cpu = (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI && g_net.cfg.rom_cpu_diff >= 0);
+    g_ai.rom_diff = use_rom_cpu ? g_net.cfg.rom_cpu_diff : 6;
+    g_ai.stage = g_net.cfg.stage;
+    g_ai.record_replay = false;
+    g_ai.s0 = g_net.cfg.slots[0];
+    g_ai.s1 = g_net.cfg.slots[1];
+    g_ai.s2 = g_net.cfg.slots[2];
+    g_ai.s3 = g_net.cfg.slots[3];
+    for (int s = 0; s < 4; ++s) {
+        g_ai.slot_team[s] = g_net.cfg.teams[s];
+        g_ai.slot_brain[s] = BRAIN_NONE;
+        g_ai.slot_pad_port[s] = -1;
+        g_ai.ai_port[s] = false;
+    }
+    if (g_net.cfg.player_count == 2) {
+        g_ai.slot_brain[0] = BRAIN_HUMAN; g_ai.slot_pad_port[0] = 0;
+        if (use_rom_cpu) {
+            g_ai.slot_brain[3] = BRAIN_ROM_CPU; g_ai.slot_pad_port[3] = -1;
+        } else {
+            g_ai.slot_brain[3] = BRAIN_HUMAN; g_ai.slot_pad_port[3] = 1;
+        }
+        if (g_ai.slot_team[0] <= 0) g_ai.slot_team[0] = 1;
+        if (g_ai.slot_team[3] <= 0) g_ai.slot_team[3] = 4;
+    } else {
+        for (int s = 0; s < 4; ++s) {
+            g_ai.slot_brain[s] = BRAIN_HUMAN;
+            g_ai.slot_pad_port[s] = s;
+            if (g_ai.slot_team[s] <= 0)
+                g_ai.slot_team[s] = (strcmp(g_net.cfg.mode, "ffa") == 0) ? (s + 1) : ((s < 2) ? 1 : 2);
+        }
+    }
+    if (!g_ai.builder_state_buf) {
+        if (g_net.cfg.state_dir_utf8[0])
+            strncpy(g_ai.state_dir_utf8, g_net.cfg.state_dir_utf8, sizeof(g_ai.state_dir_utf8) - 1);
+        if (!ai_ensure_builder_state()) return false;
+    }
+    g_av_enable_mask = 3;
+    if (!ai_direct_build_match(false)) return false;
+    g_net.round_frame = 0;
+    g_net.was_in_battle = false;
+    net_reset_stage_live();
+    return true;
+}
+
+static bool net_save_slot(int32_t frame) {
+    NetStateSlot *sl = &g_net.ring[frame & YYH_NET_RING_MASK];
+    if (!sl->core_state) return false;
+    if (!g_core.serialize(sl->core_state, g_savestate_sz)) return false;
+    if (g_core.save_ext_state) g_core.save_ext_state(&sl->core_ext);
+    net_save_stage_snap(&sl->stage_snap);
+    sl->frame = frame;
+    sl->round_frame = g_net.round_frame;
+    sl->was_in_battle = g_net.was_in_battle;
+    sl->valid = true;
+    return true;
+}
+
+static bool net_load_slot(int32_t frame) {
+    NetStateSlot *sl = &g_net.ring[frame & YYH_NET_RING_MASK];
+    if (!sl->valid || sl->frame != frame || !sl->core_state) {
+        fprintf(stderr, "[YYH-NET] Missing rollback state for frame %d (slot has %d)!\n", frame, sl->frame);
+        return false;
+    }
+    if (!g_core.unserialize(sl->core_state, g_savestate_sz)) return false;
+    if (g_core.load_ext_state) g_core.load_ext_state(&sl->core_ext);
+    net_load_stage_snap(&sl->stage_snap);
+    g_net.round_frame = sl->round_frame;
+    g_net.was_in_battle = sl->was_in_battle;
+    return true;
+}
+
+static void net_capture_battle_snap(int32_t frame, NetBattleSnap *out) {
+    YYH_VdpState vdp;
+    g_core.get_vdp_state(&vdp);
+    memset(out, 0, sizeof(*out));
+    out->frame = frame;
+    if (!vdp.work_ram) return;
+
+    static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+    bool team_seen[16] = { false };
+    int alive_teams = 0, last_alive_team = 0, nf = 0;
+    for (int i = 0; i < 4; ++i) {
+        uint32_t base = SB[i];
+        if (ram_u16(vdp.work_ram, base + 0x04) != 0x0100) continue;
+        uint8_t tm = ram_u8(vdp.work_ram, base + 0x6F);
+        uint16_t cid = ram_u16(vdp.work_ram, base + 0x20);
+        if (!(tm > 0 && cid >= 14 && cid <= 34 && (cid & 1) == 0)) continue;
+        int16_t hp = ram_i16(vdp.work_ram, base + 0x78);
+        out->hp[i] = hp;
+        out->team[i] = (int)tm;
+        nf++;
+        if (hp >= 0 && tm < 16 && !team_seen[tm]) {
+            team_seen[tm] = true;
+            alive_teams++;
+            last_alive_team = (int)tm;
+        }
+    }
+    out->nf = nf;
+    out->alive_teams = alive_teams;
+    out->alive_team_id = (alive_teams == 1) ? last_alive_team : 0;
+    out->in_battle = (nf >= 2 && alive_teams >= 2);
+    out->wram_hash = net_fnv1a_64(vdp.work_ram, 65536);
+}
+
+static void net_step_one_frame(int32_t frame, bool is_rollback_frame, bool headless_run) {
+    uint64_t t0 = net_now_us();
+    net_ensure_hist_slot(frame);
+    NetFrameInput *fi = &g_net.hist[frame & YYH_NET_HIST_MASK];
+
+    uint16_t masks[4] = { 0, 0, 0, 0 };
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        masks[p] = fi->confirmed[p] ? fi->input[p] : net_predict_input(frame, p);
+        fi->sim_input[p] = masks[p];
+    }
+
+    /* Deterministic slot control & team lock during first 24 frames of each round */
+    YYH_VdpState vdp;
+    g_core.get_vdp_state(&vdp);
+    if (vdp.work_ram && g_net.round_frame < 24) {
+        static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+        for (int s = 0; s < 4; ++s) {
+            if (ram_u16(vdp.work_ram, SB[s] + 0x04) != 0x0100) continue;
+            int pp = g_ai.slot_pad_port[s];
+            uint8_t want_ctrl = (pp >= 0 && pp < 4) ? (uint8_t)pp : 0xFFu;
+            if (ram_u8(vdp.work_ram, SB[s] + 0x76) != want_ctrl)
+                ram_write_u8(vdp.work_ram, SB[s] + 0x76, want_ctrl);
+            if (g_net.cfg.player_count == 4 && g_ai.slot_team[s] > 0)
+                ram_write_u8(vdp.work_ram, SB[s] + 0x6F, (uint8_t)g_ai.slot_team[s]);
+        }
+        if (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI && g_net.cfg.rom_cpu_diff >= 0) {
+            ram_write_u8(vdp.work_ram, 0xFF13, (uint8_t)g_net.cfg.rom_cpu_diff);
+        }
+    }
+
+    /* Intentional cheat/tamper fault injection for automated desync verification */
+    if (g_net.cfg.sim_tamper_frame > 0 && frame == g_net.cfg.sim_tamper_frame && vdp.work_ram) {
+        ram_write_i16(vdp.work_ram, 0x8478, 223);
+        ram_write_u8(vdp.work_ram, 0x84B8, 0xFF);
+    }
+
+    g_override_input = true;
+    g_override_mask[0] = masks[0];
+    g_override_mask[1] = masks[1];
+    g_override_mask[2] = masks[2];
+    g_override_mask[3] = masks[3];
+
+    /* Keep VDP scanline rendering enabled (g_av_enable_mask = 3) so VDP status bits stay 100%
+     * bit-exact across rollback (~0.4ms/frame); only mute WinMM audio during rollback catch-up! */
+    g_av_enable_mask = 3;
+    g_mute_audio = is_rollback_frame || headless_run || !g_net.cfg.sound_on;
+
+    g_core.run();
+    if (g_stage_mod.active && !g_net.cfg.ranked) {
+        stage_mod_tick_mechanics();
+    }
+    g_net.round_frame++;
+
+    net_capture_battle_snap(frame, &fi->post_snap);
+    if (fi->post_snap.in_battle) g_net.was_in_battle = true;
+    fi->simulated = true;
+    g_in_battle_now = fi->post_snap.in_battle;
+    if (getenv("YYH_NET_TRACE") && (frame < 5 || (frame % 100) == 0)) {
+        YYH_VdpState tv;
+        g_core.get_vdp_state(&tv);
+        printf("[TRACE] seat=%d f=%d in=(%04x,%04x) p1(x=%d,wx=%u,hp=%d,sp=%d,pose=%02x,mot=%02x) p2(x=%d,wx=%u,hp=%d)\n",
+               g_net.cfg.local_seat, frame, masks[0], masks[1],
+               ram_i16(tv.work_ram, 0x8408), ram_u16(tv.work_ram, 0x8440),
+               ram_i16(tv.work_ram, 0x8478), ram_i16(tv.work_ram, 0x84B8),
+               ram_u8(tv.work_ram, 0x845D), ram_u8(tv.work_ram, 0x845F),
+               ram_i16(tv.work_ram, 0x9008), ram_u16(tv.work_ram, 0x9040),
+               ram_i16(tv.work_ram, 0x9078));
+    }
+
+    uint64_t t1 = net_now_us();
+    g_net.sim_ms_sum += (double)(t1 - t0) / 1000.0;
+    g_net.sim_ms_cnt++;
+}
+
+static uint16_t net_poll_local_input(int32_t target_frame) {
+    if (g_net.cfg.local_seat < 0) return 0u;
+    if (!g_net.cfg.ranked && g_net.ai_connected) {
+        if (g_net.ai_q_idx >= 4) {
+            YYH_VdpState vdp;
+            g_core.get_vdp_state(&vdp);
+            char f_json[2048], o_json[2048], payload[5120], resp[1024];
+            int nf = 0, alive_teams = 0;
+            ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &alive_teams);
+            if (nf >= 2 && alive_teams >= 2) {
+                int s = g_net.cfg.local_seat;
+                bool ai_p1 = (s == 0);
+                bool ai_p2 = (s == 1);
+                snprintf(payload, sizeof(payload),
+                         "{\"type\":\"step\",\"frame\":%d,\"ai_p1\":%s,\"ai_p2\":%s,"
+                         "\"ai_ports\":[%s,%s,%s,%s],\"rec\":[],\"fighters\":[%s],\"objects\":[%s]}",
+                         target_frame,
+                         ai_p1 ? "true" : "false", ai_p2 ? "true" : "false",
+                         (s == 0) ? "true" : "false", (s == 1) ? "true" : "false",
+                         (s == 2) ? "true" : "false", (s == 3) ? "true" : "false",
+                         f_json, o_json);
+                if (ai_send_recv(payload, resp, sizeof(resp))) {
+                    static const char *PKEYS[4] = { "p1", "p2", "p3", "p4" };
+                    if (!ai_parse_int4(resp, PKEYS[s & 3], g_net.ai_q)) {
+                        memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+                    }
+                    g_net.ai_q_idx = 0;
+                } else {
+                    g_net.ai_connected = false;
+                    return 0u;
+                }
+            } else {
+                return 0u;
+            }
+        }
+        return g_net.ai_q[g_net.ai_q_idx++];
+    }
+    if (strcmp(g_net.cfg.auto_script, "none") != 0 && g_net.cfg.auto_script[0] != '\0') {
+        return net_auto_script_input(target_frame, g_net.cfg.local_seat);
+    }
+    const uint8_t *k = g_sdl.GetKeyboardState(NULL);
+    bool focused = is_our_window_focused();
+    g_sdl.GameControllerUpdate();
+    uint16_t pad0 = poll_gamepad_idx(0);
+    uint16_t kb1 = poll_kb_profile(k, focused, 0, true);
+    return (uint16_t)(kb1 | pad0);
+}
+
+static uint16_t net_poll_local_ai_seat1(int32_t target_frame) {
+    if (!g_net.ai_connected) return 0u;
+    if (g_net.ai_q_idx >= 4) {
+        YYH_VdpState vdp;
+        g_core.get_vdp_state(&vdp);
+        char f_json[2048], o_json[2048], payload[5120], resp[1024];
+        int nf = 0, alive_teams = 0;
+        ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &alive_teams);
+        if (nf >= 2 && alive_teams >= 2) {
+            snprintf(payload, sizeof(payload),
+                     "{\"type\":\"step\",\"frame\":%d,\"ai_p1\":false,\"ai_p2\":true,"
+                     "\"ai_ports\":[false,true,false,false],\"rec\":[],\"fighters\":[%s],\"objects\":[%s]}",
+                     target_frame, f_json, o_json);
+            if (ai_send_recv(payload, resp, sizeof(resp))) {
+                if (!ai_parse_int4(resp, "p2", g_net.ai_q)) {
+                    memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+                }
+                g_net.ai_q_idx = 0;
+            } else {
+                g_net.ai_connected = false;
+                return 0u;
+            }
+        } else {
+            return 0u;
+        }
+    }
+    return g_net.ai_q[g_net.ai_q_idx++];
+}
+
+static void force_show_window_foreground(void);
+
+static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double target_fps, bool headless_run) {
+    if (g_savestate_sz == 0) {
+        fprintf(stderr, "[YYH-NET] GPGX savestate unavailable.\n");
+        return 1;
+    }
+
+    /* Allocate rollback ring buffer slots */
+    for (int i = 0; i < YYH_NET_RING_SIZE; ++i) {
+        g_net.ring[i].core_state = (uint8_t *)malloc(g_savestate_sz);
+        g_net.ring[i].valid = false;
+        g_net.ring[i].frame = -1;
+        if (!g_net.ring[i].core_state) {
+            fprintf(stderr, "[YYH-NET] Out of memory allocating rollback ring.\n");
+            return 1;
+        }
+    }
+    for (int i = 0; i < YYH_NET_HIST_SIZE; ++i) g_net.hist[i].frame = -1;
+    for (int p = 0; p < YYH_NET_MAX_PLAYERS; ++p) g_net.remote_recv_frame[p] = -1;
+    const bool is_local_ai = (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI);
+    g_net.current_frame = 0;
+    g_net.confirmed_frame = -1;
+    g_net.last_sent_sync_frame = -1;
+    g_net.current_round = 1;
+    g_net.round_start_cnt = 1;
+    g_net.round_start_frames[0] = 0;
+    g_net.banner_round_frames = 100;
+    g_net_victory_active = false;
+    g_net_victory_sec = 0.0f;
+    g_net.desync_frame = -1;
+    g_net.ai_connected = false;
+    g_net.ai_q_idx = 4;
+    memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+    strcpy(g_net.end_status, "aborted");
+
+    bool want_ai_bridge = ((!g_net.cfg.ranked && g_net.cfg.ai_port > 0) ||
+                           (is_local_ai && g_net.cfg.rom_cpu_diff < 0 && g_net.cfg.ai_port > 0));
+    if (want_ai_bridge) {
+        g_ai.port = g_net.cfg.ai_port;
+        if (ai_socket_connect()) {
+            char hello[128], hresp[256];
+            snprintf(hello, sizeof(hello), "{\"type\":\"hello\",\"mode\":\"%s\"}", g_net.cfg.mode);
+            if (ai_send_recv(hello, hresp, sizeof(hresp))) {
+                g_net.ai_connected = true;
+                printf("[YYH-NET] Connected %s V3.0 AI Bridge on 127.0.0.1:%d (seat=%d)\n",
+                       is_local_ai ? "Ranked-PvE Opponent" : "Non-Ranked Sparring",
+                       g_net.cfg.ai_port, is_local_ai ? 1 : g_net.cfg.local_seat);
+            } else {
+                ai_socket_close();
+            }
+        }
+    }
+
+    if (!is_local_ai) {
+        if (!net_udp_init()) {
+            if (g_net.ai_connected) { ai_socket_close(); g_net.ai_connected = false; }
+            return 1;
+        }
+    }
+    if (!net_build_round_state()) {
+        fprintf(stderr, "[YYH-NET] Failed building deterministic Round 1 state.\n");
+        if (!is_local_ai) net_udp_close();
+        if (g_net.ai_connected) {
+            char dresp[256];
+            ai_send_recv("{\"type\":\"done\",\"battle_frames\":0,\"rec\":[],\"fighters\":[]}", dresp, sizeof(dresp));
+            ai_socket_close();
+            g_net.ai_connected = false;
+        }
+        return 1;
+    }
+
+    /* Compute Frame 0 WRAM checksum, save Frame 0 into ring[0], and canonicalize GPGX
+     * internal state via one clean round-trip unserialize so rb=0 and rb>=1 are 100% bit-exact! */
+    net_save_slot(0);
+    net_load_slot(0);
+    NetBattleSnap f0_snap;
+    net_capture_battle_snap(0, &f0_snap);
+    g_net.frame0_hash = f0_snap.wram_hash;
+
+    /* Pre-confirm neutral inputs for frames 0 .. input_delay - 1 across ALL seats */
+    for (int f = 0; f < g_net.cfg.input_delay; ++f) {
+        net_ensure_hist_slot(f);
+        NetFrameInput *fi = &g_net.hist[f & YYH_NET_HIST_MASK];
+        for (int p = 0; p < g_net.cfg.player_count; ++p) {
+            fi->input[p] = 0u;
+            fi->confirmed[p] = true;
+        }
+    }
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        g_net.remote_recv_frame[p] = g_net.cfg.input_delay - 1;
+    }
+
+    printf("[YYH-NET] Initialized match=%s mode=%s ranked=%d seat=%d/%d transport=%s rom_cpu=%d f0=%016llx delay=%d max_rb=%d\n",
+           g_net.cfg.match_id, g_net.cfg.mode, (int)g_net.cfg.ranked,
+           g_net.cfg.local_seat, g_net.cfg.player_count,
+           is_local_ai ? "local_ai" : ((g_net.cfg.transport == NET_TRANSPORT_RELAY) ? "relay" : "p2p"),
+           g_net.cfg.rom_cpu_diff,
+           (unsigned long long)g_net.frame0_hash, g_net.cfg.input_delay, g_net.cfg.max_rollback);
+
+    /* Phase 1: Handshake & Frame-0 Hash Verification (skipped instantaneously for Local AI Ranked-PvE!) */
+    uint8_t expect_mask = 0;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p != g_net.cfg.local_seat) expect_mask |= (uint8_t)(1u << p);
+    }
+    uint64_t hs_start = net_now_us();
+    uint64_t last_hs_send = 0;
+    uint32_t reg_seq = 1;
+    bool handshake_ok = is_local_ai;
+    bool aborted = false;
+
+    while (!is_local_ai && !aborted && !g_net.desync_detected) {
+        SDL_Event ev;
+        while (g_sdl.PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT || (ev.type == SDL_KEYDOWN && ev.key.keysym.scancode == SDL_SCANCODE_ESCAPE))
+                aborted = true;
+        }
+        uint64_t now = net_now_us();
+        net_sim_flush(now);
+        net_poll_udp(now);
+
+        if ((g_net.peer_hello_mask & expect_mask) == expect_mask) {
+            handshake_ok = true;
+            /* Send one final HELLO_ACK so peer completes handshake promptly */
+            net_send_hello(NET_MSG_HELLO_ACK);
+            break;
+        }
+        if (now - hs_start > 15000000ULL) {
+            strcpy(g_net.end_status, "handshake_timeout");
+            fprintf(stderr, "[YYH-NET] Handshake timed out (got mask=0x%02x want=0x%02x).\n",
+                    g_net.peer_hello_mask, expect_mask);
+            break;
+        }
+        if (now - last_hs_send >= 80000ULL) {
+            if (g_net.cfg.transport == NET_TRANSPORT_RELAY) net_send_relay_reg(reg_seq++);
+            net_send_hello(NET_MSG_HELLO);
+            last_hs_send = now;
+            if (!headless_run) {
+                char title[256];
+                snprintf(title, sizeof(title), "YYH NETPLAY [%s] — Connecting to peer (%s)...",
+                         g_net.cfg.ranked ? "RANKED" : "ROOM",
+                         (g_net.cfg.transport == NET_TRANSPORT_RELAY) ? "Relay" : "P2P");
+                g_sdl.SetWindowTitle(win, title);
+                int dots = (int)(((now - hs_start) / 350000ULL) % 4ULL);
+                render_netplay_connecting_screen(win, init_w, init_h, dots);
+            }
+        }
+        g_sdl.Delay(5);
+    }
+
+    if (g_net.desync_detected) {
+        strcpy(g_net.end_status, "desync");
+    }
+
+    if (handshake_ok && !aborted && !g_net.desync_detected) {
+        printf("[YYH-NET] Handshake OK! Frame-0 WRAM verified across all peers. Starting 60fps rollback loop.\n");
+        if (!headless_run) {
+            /* Re-assert foreground focus & disable IME right as Round 1 starts so keyboard inputs never drop */
+            force_show_window_foreground();
+            g_sdl.StopTextInput();
+            disable_window_ime(GetForegroundWindow());
+        }
+        uint64_t now_init = net_now_us();
+        for (int p = 0; p < YYH_NET_MAX_PLAYERS; ++p) g_net.last_recv_us[p] = now_init;
+        g_net.last_ping_us = now_init;
+
+        uint64_t freq = g_sdl.GetPerformanceFrequency();
+        double frame_sec = 1.0 / target_fps;
+        uint64_t next_tick = g_sdl.GetPerformanceCounter();
+        uint64_t fps_t0 = next_tick;
+        int fps_frames = 0;
+        int shot_idx = 1;
+        int32_t last_local_sent = g_net.cfg.input_delay - 1;
+        uint64_t last_stall_resend = 0;
+        uint64_t last_relay_keepalive = now_init;
+        bool confirmed_was_in_battle = false;
+        int pace_skip_cd = 0;
+
+        bool running = true;
+        while (running) {
+            SDL_Event ev;
+            while (g_sdl.PollEvent(&ev)) {
+                if (ev.type == SDL_QUIT) {
+                    strcpy(g_net.end_status, "aborted");
+                    running = false;
+                } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                    g_sdl.StopTextInput();
+                    disable_window_ime(GetForegroundWindow());
+                } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+                    scan_controllers();
+                } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                    int sc = ev.key.keysym.scancode;
+                    bool alt = (ev.key.keysym.mod & 0x0300) != 0;
+                    if (sc == SDL_SCANCODE_ESCAPE) {
+                        strcpy(g_net.end_status, "aborted");
+                        running = false;
+                    } else if (sc == SDL_SCANCODE_F1) {
+                        g_render_mode = (g_render_mode + 1) % 3;
+                    } else if (sc == SDL_SCANCODE_F2) {
+                        g_bloom_enable = !g_bloom_enable;
+                    } else if (sc == SDL_SCANCODE_F3) {
+                        g_shadow_enable = !g_shadow_enable;
+                    } else if (sc == SDL_SCANCODE_F4) {
+                        g_hud_enable = !g_hud_enable;
+                    } else if (sc == SDL_SCANCODE_F6) {
+                        g_sprite_cel_hd = !g_sprite_cel_hd;
+                    } else if (sc == SDL_SCANCODE_F7 && g_l4_char_cnt > 0) {
+                        g_l4_enable = !g_l4_enable;
+                    } else if (sc == SDL_SCANCODE_F10 && !g_net.cfg.ranked) {
+                        g_debug_hitboxes = !g_debug_hitboxes;
+                    } else if (alt && sc == SDL_SCANCODE_RETURN) {
+                        g_fullscreen = !g_fullscreen;
+                        g_sdl.SetWindowFullscreen(win, g_fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                    } else if (sc == SDL_SCANCODE_F12) {
+                        char sfn[MAX_PATH];
+                        snprintf(sfn, sizeof(sfn), "yyh_net_shot_%03d.png", shot_idx++);
+                        save_scene_png(sfn);
+                    }
+                }
+            }
+            if (!running) break;
+
+            uint64_t now = net_now_us();
+            if (!is_local_ai) {
+                net_sim_flush(now);
+                net_poll_udp(now);
+
+                /* 1. Detect misprediction & execute rollback resimulation if needed */
+                int32_t bad_f = -1;
+                for (int32_t f = g_net.confirmed_frame + 1; f < g_net.current_frame; ++f) {
+                    NetFrameInput *fi = &g_net.hist[f & YYH_NET_HIST_MASK];
+                    if (fi->frame != f || !fi->simulated) continue;
+                    bool mis = false;
+                    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+                        if (fi->confirmed[p] && fi->input[p] != fi->sim_input[p]) {
+                            mis = true;
+                            break;
+                        }
+                    }
+                    if (mis) { bad_f = f; break; }
+                }
+
+                if (bad_f >= 0) {
+                    int depth = (int)(g_net.current_frame - bad_f);
+                    g_net.rollback_count++;
+                    if (depth > g_net.max_rollback_depth) g_net.max_rollback_depth = depth;
+                    g_net.total_resim_frames += depth;
+
+                    if (net_load_slot(bad_f)) {
+                        for (int32_t f = bad_f; f < g_net.current_frame; ++f) {
+                            if (f > bad_f) net_save_slot(f);
+                            net_step_one_frame(f, true, headless_run);
+                        }
+                        net_save_slot(g_net.current_frame);
+                    } else {
+                        g_net.desync_detected = true;
+                        g_net.desync_frame = bad_f;
+                        strcpy(g_net.end_status, "desync");
+                        break;
+                    }
+                }
+            }
+
+            /* 2. Advance confirmed_frame strictly on guaranteed-ground-truth frames */
+            while (g_net.confirmed_frame + 1 < g_net.current_frame &&
+                   net_all_confirmed(g_net.confirmed_frame + 1)) {
+                int32_t cf = ++g_net.confirmed_frame;
+                NetFrameInput *fi = &g_net.hist[cf & YYH_NET_HIST_MASK];
+
+                /* Record clean linear confirmed inputs */
+                net_append_confirmed_log(fi->sim_input);
+
+                /* Periodic confirmed WRAM checksum verification */
+                if (cf == 0 || (cf % g_net.cfg.sync_interval) == 0) {
+                    net_record_local_cp(cf, fi->post_snap.wram_hash);
+                }
+
+                /* Confirmed-only KO & multi-round progression */
+                if (fi->post_snap.in_battle) {
+                    confirmed_was_in_battle = true;
+                } else if (confirmed_was_in_battle && !g_net.ko_pending && cf > 30) {
+                    g_net.ko_pending = true;
+                    g_net.ko_confirmed_frame = cf;
+                    g_net.ko_winner_team = fi->post_snap.alive_team_id;
+                    confirmed_was_in_battle = false;
+                    printf("[YYH-NET] Round %d KO confirmed at frame %d (winner_team=%d, hp=[%d,%d,%d,%d])\n",
+                           g_net.current_round, cf, g_net.ko_winner_team,
+                           (int)fi->post_snap.hp[0], (int)fi->post_snap.hp[1],
+                           (int)fi->post_snap.hp[2], (int)fi->post_snap.hp[3]);
+                }
+
+                int ko_hold = 90;
+                if (g_net.ko_pending) {
+                    int wt_chk = g_net.ko_winner_team;
+                    if (wt_chk >= 1 && wt_chk <= 4 && (g_net.rounds_won[wt_chk] + 1) >= g_net.cfg.rounds_to_win)
+                        ko_hold = 96;
+                }
+                if (g_net.ko_pending && cf >= g_net.ko_confirmed_frame + ko_hold) {
+                    int wt = g_net.ko_winner_team;
+                    if (wt >= 1 && wt <= 4) g_net.rounds_won[wt]++;
+                    g_net.ko_pending = false;
+
+                    if (wt >= 1 && wt <= 4 && g_net.rounds_won[wt] >= g_net.cfg.rounds_to_win) {
+                        g_net.winner_team = wt;
+                        g_net.match_finished = true;
+                        strcpy(g_net.end_status, "completed");
+                        net_record_local_cp(cf, fi->post_snap.wram_hash);
+                        break;
+                    } else {
+                        /* Deterministic Round N+1 rebuild at exact confirmed frame R = cf + 1 */
+                        g_net.current_round++;
+                        g_net.banner_round_frames = 100;
+                        if (g_net.ai_connected) {
+                            char rresp[256];
+                            ai_send_recv("{\"type\":\"reset\",\"reason\":\"round_end\",\"rec\":[]}", rresp, sizeof(rresp));
+                            g_net.ai_q_idx = 4;
+                            memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+                        }
+                        int32_t R = cf + 1;
+                        if (g_net.round_start_cnt < 16)
+                            g_net.round_start_frames[g_net.round_start_cnt++] = R;
+                        if (net_build_round_state()) {
+                            net_save_slot(R);
+                            for (int32_t rf = R; rf < g_net.current_frame; ++rf) {
+                                if (rf > R) net_save_slot(rf);
+                                net_step_one_frame(rf, true, headless_run);
+                            }
+                            if (g_net.current_frame > R) net_save_slot(g_net.current_frame);
+                        }
+                    }
+                }
+
+                if (g_net.desync_detected) {
+                    strcpy(g_net.end_status, "desync");
+                    break;
+                }
+                if (g_net.cfg.max_frames > 0 && cf + 1 >= g_net.cfg.max_frames) {
+                    g_net.match_finished = true;
+                    strcpy(g_net.end_status, "max_frames");
+                    net_record_local_cp(cf, fi->post_snap.wram_hash);
+                    break;
+                }
+            }
+
+            if (g_net.desync_detected) {
+                strcpy(g_net.end_status, "desync");
+                break;
+            }
+            if (g_net.match_finished) break;
+
+            /* 3. Disconnect & Keepalive Checks (networked modes only) */
+            if (!is_local_ai) {
+                if (now - g_net.last_ping_us >= 500000ULL) {
+                    net_send_ping();
+                    g_net.last_ping_us = now;
+                }
+                if (g_net.cfg.transport == NET_TRANSPORT_RELAY && now - last_relay_keepalive >= 2000000ULL) {
+                    net_send_relay_reg(reg_seq++);
+                    last_relay_keepalive = now;
+                }
+                bool peer_timed_out = false;
+                for (int p = 0; p < g_net.cfg.player_count; ++p) {
+                    if (p == g_net.cfg.local_seat) continue;
+                    if ((g_net.peer_bye_mask & (1u << p)) != 0) continue;
+                    if (now - g_net.last_recv_us[p] > (uint64_t)g_net.cfg.disconnect_timeout_ms * 1000ULL) {
+                        peer_timed_out = true;
+                        break;
+                    }
+                }
+                if (peer_timed_out) {
+                    strcpy(g_net.end_status, "disconnect");
+                    fprintf(stderr, "[YYH-NET] Peer timed out (>%d ms without packets).\n", g_net.cfg.disconnect_timeout_ms);
+                    break;
+                }
+            }
+
+            /* 4. Check Rollback Ceiling / Spectator Readiness / GGPO Advantage Pacing */
+            bool can_advance = true;
+            if (!is_local_ai) {
+                if (g_net.cfg.local_seat < 0) {
+                    /* Spectator: smooth zero-rollback confirmed playback */
+                    if (!net_all_confirmed(g_net.current_frame)) can_advance = false;
+                } else {
+                    if ((g_net.current_frame - g_net.confirmed_frame - 1) >= g_net.cfg.max_rollback) {
+                        can_advance = false;
+                    } else {
+                        /* Soft GGPO frame-advantage pacing */
+                        int32_t min_rem = g_net.current_frame;
+                        for (int p = 0; p < g_net.cfg.player_count; ++p) {
+                            if (p == g_net.cfg.local_seat) continue;
+                            if (g_net.remote_recv_frame[p] < min_rem) min_rem = g_net.remote_recv_frame[p];
+                        }
+                        int local_adv = (int)(g_net.current_frame - min_rem);
+                        if (local_adv - g_net.remote_advantage >= 3 && pace_skip_cd <= 0 && g_net.current_frame > 15) {
+                            can_advance = false;
+                            pace_skip_cd = 4;
+                        } else if (pace_skip_cd > 0) {
+                            pace_skip_cd--;
+                        }
+                    }
+                }
+            }
+
+            if (can_advance) {
+                if (is_local_ai) {
+                    /* Zero-latency Ranked-PvE: seat 0 = 100% Human, seat 1 = V3.0 Neural AI or Native 68000 ROM CPU */
+                    int32_t tf = g_net.current_frame;
+                    net_ensure_hist_slot(tf);
+                    NetFrameInput *tfi = &g_net.hist[tf & YYH_NET_HIST_MASK];
+                    tfi->input[0] = net_poll_local_input(tf);
+                    tfi->confirmed[0] = true;
+                    tfi->input[1] = (g_net.cfg.rom_cpu_diff >= 0) ? 0u : net_poll_local_ai_seat1(tf);
+                    tfi->confirmed[1] = true;
+                } else if (g_net.cfg.local_seat >= 0) {
+                    /* Schedule local input at current_frame + input_delay & send redundant UDP packet */
+                    int32_t tf = g_net.current_frame + g_net.cfg.input_delay;
+                    net_ensure_hist_slot(tf);
+                    NetFrameInput *tfi = &g_net.hist[tf & YYH_NET_HIST_MASK];
+                    if (!tfi->confirmed[g_net.cfg.local_seat]) {
+                        tfi->input[g_net.cfg.local_seat] = net_poll_local_input(tf);
+                        tfi->confirmed[g_net.cfg.local_seat] = true;
+                    }
+                    last_local_sent = tf;
+                    net_send_inputs(tf);
+                }
+
+                net_save_slot(g_net.current_frame);
+                net_step_one_frame(g_net.current_frame, false, headless_run);
+                g_net.current_frame++;
+
+                if (!headless_run) {
+                    if (g_net.banner_round_frames > 0) g_net.banner_round_frames--;
+                    render_frame_to_fbo();
+                    int ww = init_w, wh = init_h;
+                    g_sdl.GetWindowSize(win, &ww, &wh);
+                    present_fbo_to_window(ww, wh);
+                    g_sdl.GL_SwapWindow(win);
+                }
+                fps_frames++;
+            } else {
+                g_net.stall_frames++;
+                /* Keep retransmitting latest local inputs while stalled so dropped packets recover immediately */
+                if (g_net.cfg.local_seat >= 0 && last_local_sent >= 0 && now - last_stall_resend >= 15000ULL) {
+                    net_send_inputs(last_local_sent);
+                    last_stall_resend = now;
+                }
+            }
+
+            /* High-precision 59.92Hz pacing (even headless paces cleanly when sparring with human or simulating RTT!) */
+            bool need_pace = (!headless_run) || (g_net.cfg.pace_60hz != 0) || (!is_local_ai && g_net.ai_connected) || (g_net.cfg.sim_rtt_ms > 0) || (!can_advance);
+            if (need_pace) {
+                if (headless_run && !can_advance) {
+                    g_sdl.Delay(1);
+                } else {
+                    next_tick += (uint64_t)llround(frame_sec * (double)freq);
+                    uint64_t t_now = g_sdl.GetPerformanceCounter();
+                    if (t_now < next_tick) {
+                        double rem_ms = (double)(next_tick - t_now) * 1000.0 / (double)freq;
+                        if (rem_ms > 2.0) g_sdl.Delay((uint32_t)(rem_ms - 1.5));
+                        while (g_sdl.GetPerformanceCounter() < next_tick) { /* spin final ~1ms */ }
+                    } else if ((double)(t_now - next_tick) / (double)freq > 0.1) {
+                        next_tick = t_now;
+                    }
+                }
+            }
+
+            double dt = (double)(g_sdl.GetPerformanceCounter() - fps_t0) / (double)freq;
+            if (!headless_run && dt >= 0.5) {
+                char title[384];
+                if (is_local_ai) {
+                    snprintf(title, sizeof(title),
+                             "YYH RANKED AI | %s vs %s | R%d (%d-%d) | 0ms Local | %.0f FPS",
+                             g_net.cfg.player_names[0], g_net.cfg.player_names[1],
+                             g_net.current_round, g_net.rounds_won[1], g_net.rounds_won[4],
+                             (double)fps_frames / dt);
+                } else {
+                    snprintf(title, sizeof(title),
+                             "YYH NETPLAY [%s] %s vs %s | R%d (%d-%d) | RTT:%.0fms Delay:%df RB:%d(max %df) | %s | %.0f FPS",
+                             g_net.cfg.ranked ? "RANKED" : "ROOM",
+                             g_net.cfg.player_names[0], g_net.cfg.player_names[1],
+                             g_net.current_round, g_net.rounds_won[1], g_net.rounds_won[4],
+                             g_net.rtt_ms, g_net.cfg.input_delay,
+                             g_net.rollback_count, g_net.max_rollback_depth,
+                             g_net.desync_detected ? "DESYNC!" : "SYNC OK",
+                             (double)fps_frames / dt);
+                }
+                g_sdl.SetWindowTitle(win, title);
+                fps_frames = 0;
+                fps_t0 = g_sdl.GetPerformanceCounter();
+            }
+        }
+
+        /* Graceful linger (~180ms) resending final inputs + checkpoint + BYE so peer finishes cleanly */
+        if (!is_local_ai) {
+            uint64_t linger_t0 = net_now_us();
+            uint64_t linger_send = 0;
+            while (net_now_us() - linger_t0 < 220000ULL) {
+                uint64_t ln = net_now_us();
+                net_sim_flush(ln);
+                net_poll_udp(ln);
+                if (ln - linger_send >= 20000ULL) {
+                    if (g_net.cfg.local_seat >= 0 && last_local_sent >= 0) net_send_inputs(last_local_sent);
+                    net_send_bye();
+                    linger_send = ln;
+                }
+                if ((g_net.peer_bye_mask & expect_mask) == expect_mask && ln - linger_t0 > 60000ULL) break;
+                g_sdl.Delay(5);
+            }
+        }
+    }
+
+    g_av_enable_mask = 3;
+    g_override_input = false;
+    net_write_result_json();
+    printf("[YYH-NET] Finished status=%s confirmed=%d rb=%d(max %df) rtt=%.1fms sim=%.3fms/f desync=%d\n",
+           g_net.end_status, g_net.confirmed_frame + 1, g_net.rollback_count, g_net.max_rollback_depth,
+           (g_net.rtt_samples > 0) ? (g_net.rtt_sum_ms / (double)g_net.rtt_samples) : g_net.rtt_ms,
+           (g_net.sim_ms_cnt > 0) ? (g_net.sim_ms_sum / (double)g_net.sim_ms_cnt) : 0.0,
+           (int)g_net.desync_detected);
+
+    if (!is_local_ai) net_udp_close();
+    if (g_net.ai_connected) {
+        char dresp[256];
+        ai_send_recv("{\"type\":\"done\",\"battle_frames\":0,\"rec\":[],\"fighters\":[]}", dresp, sizeof(dresp));
+        ai_socket_close();
+        g_net.ai_connected = false;
+    }
+
+    /* Celebratory Post-Match Victory / Defeat Screen Hold (non-headless completed matches only!)
+     * Prevents abrupt exit right after the final KO; lets the player admire the victory banner
+     * and exit cleanly via Enter / Space / ESC / Gamepad A or automatically after 5.5 seconds. */
+    if (!headless_run && g_net.match_finished && strcmp(g_net.end_status, "completed") == 0) {
+        g_net.ko_pending = false;
+        g_net.banner_round_frames = 0;
+        g_net_victory_active = true;
+        g_net_victory_sec = 0.0f;
+        g_net_victory_total = 5.5f;
+
+        int lt = net_local_team();
+        char vtitle[256];
+        snprintf(vtitle, sizeof(vtitle), "YYH NETPLAY [%s] — %s (%d - %d) | Press Enter / Space / ESC",
+                 g_net.cfg.ranked ? "RANKED" : "ROOM",
+                 (lt <= 0) ? "MATCH COMPLETE" : ((g_net.winner_team == lt) ? "VICTORY!" : "DEFEAT"),
+                 g_net.rounds_won[1], g_net.rounds_won[4]);
+        g_sdl.SetWindowTitle(win, vtitle);
+
+        uint64_t vt0 = net_now_us();
+        bool holding = true;
+        while (holding) {
+            g_net_victory_sec = (float)((double)(net_now_us() - vt0) / 1000000.0);
+            if (g_net_victory_sec >= g_net_victory_total) break;
+
+            SDL_Event vev;
+            while (g_sdl.PollEvent(&vev)) {
+                if (vev.type == SDL_QUIT) {
+                    holding = false;
+                } else if (vev.type == SDL_KEYDOWN && !vev.key.repeat) {
+                    int sc = vev.key.keysym.scancode;
+                    if (sc == SDL_SCANCODE_ESCAPE) {
+                        holding = false;
+                    } else if (g_net_victory_sec >= 0.45f &&
+                               (sc == SDL_SCANCODE_RETURN || sc == 88 || sc == SDL_SCANCODE_SPACE)) {
+                        holding = false;
+                    }
+                }
+            }
+            if (g_net_victory_sec >= 0.45f) {
+                g_sdl.GameControllerUpdate();
+                for (int gi = 0; gi < 4; ++gi) {
+                    if (!g_controllers[gi]) continue;
+                    if (g_sdl.GameControllerGetButton(g_controllers[gi], SDL_CONTROLLER_BUTTON_START) ||
+                        g_sdl.GameControllerGetButton(g_controllers[gi], SDL_CONTROLLER_BUTTON_A) ||
+                        g_sdl.GameControllerGetButton(g_controllers[gi], SDL_CONTROLLER_BUTTON_B)) {
+                        holding = false;
+                        break;
+                    }
+                }
+            }
+            if (!holding) break;
+
+            render_frame_to_fbo();
+            int ww = init_w, wh = init_h;
+            g_sdl.GetWindowSize(win, &ww, &wh);
+            present_fbo_to_window(ww, wh);
+            g_sdl.GL_SwapWindow(win);
+            g_sdl.Delay(16);
+        }
+        g_net_victory_active = false;
+    }
+
+    for (int i = 0; i < YYH_NET_RING_SIZE; ++i) {
+        free(g_net.ring[i].core_state);
+        g_net.ring[i].core_state = NULL;
+    }
+    free(g_net.input_log);
+    g_net.input_log = NULL;
+    return g_net.desync_detected ? 2 : 0;
+}
+
+/* ============================================================================
  * Path Discovery & Core Loading
  * ==========================================================================*/
 static HMODULE get_self_module(void) {
@@ -5498,6 +9001,8 @@ static bool load_gpgx_core(void) {
     CORE_SYM(serialize, "retro_serialize");
     CORE_SYM(unserialize, "retro_unserialize");
     CORE_SYM(get_vdp_state, "yyh_gpgx_get_vdp_state");
+    g_core.save_ext_state = (void (*)(YYH_CoreExtState *))GetProcAddress(g_core.dll, "yyh_gpgx_save_ext_state");
+    g_core.load_ext_state = (void (*)(const YYH_CoreExtState *))GetProcAddress(g_core.dll, "yyh_gpgx_load_ext_state");
 #undef CORE_SYM
     return true;
 }
@@ -5642,13 +9147,26 @@ static void update_window_title(SDL_Window *win, double fps) {
                          ? ((g_mod_stage_cnt > 0) ? "L4+L3 Mod HD" : "L4 Mod + Proc HD")
                          : ((g_mod_stage_cnt > 0) ? "L3 Mod HD-2D" : "Procedural HD-2D");
     const char *mode_lbl[3] = { hd_lbl, "Sony PVM CRT", "MD Raw" };
-    const char *st_name = (g_active_stage_idx >= 0 && g_active_stage_idx < 8)
-                          ? STAGE_TITLES[g_active_stage_idx] : "Menu";
+    const char *st_name = (is_stage_mod_active_for_stage(g_active_stage_idx) && g_stage_mod.name[0])
+                          ? g_stage_mod.name
+                          : ((g_active_stage_idx >= 0 && g_active_stage_idx < 8)
+                             ? STAGE_TITLES[g_active_stage_idx] : "Menu");
     char title[384];
     if (g_ai.enabled) {
+        const char *hud_tag = g_ai.last_hud[0] ? g_ai.last_hud : g_ai.mode;
+        char van_tag[96];
+        if (!g_ai.replay_mode && !g_ai.match_from_builder) {
+            if (g_in_battle_now && g_ai.vanilla_is_training)
+                snprintf(van_tag, sizeof(van_tag), "Vanilla Training");
+            else if (g_ai.has_launcher_ai)
+                snprintf(van_tag, sizeof(van_tag), "Vanilla %s", g_ai.vanilla_ai_takeover ? "AI:ON" : "ROM-CPU");
+            else
+                snprintf(van_tag, sizeof(van_tag), "Vanilla Menu");
+            hud_tag = van_tag;
+        }
         snprintf(title, sizeof(title),
                  "YYH HD-2D | %s | %s | %s | %.0f FPS | [F1]Mode [F5]Rematch [F6]Spr:%s%s [F9]Rand%s [F11]AI [Alt+Enter]Full",
-                 mode_lbl[g_render_mode], g_ai.last_hud[0] ? g_ai.last_hud : g_ai.mode, st_name, fps,
+                 mode_lbl[g_render_mode], hud_tag, st_name, fps,
                  g_sprite_cel_hd ? "Cel" : "Px",
                  (g_l4_char_cnt > 0) ? (g_l4_enable ? " [F7]L4:ON" : " [F7]L4:OFF") : "",
                  g_debug_hitboxes ? " [F10]HB:ON" : "");
@@ -5675,6 +9193,25 @@ static BOOL CALLBACK apply_win_icon_cb(HWND hwnd, LPARAM lparam) {
     return TRUE;
 }
 
+static BOOL CALLBACK force_show_win_cb(HWND hwnd, LPARAM lparam) {
+    (void)lparam;
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    if ((style & WS_CAPTION) != 0) {
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        UpdateWindow(hwnd);
+    }
+    return TRUE;
+}
+
+static void force_show_window_foreground(void) {
+    /* Defeat any inherited SW_HIDE STARTUPINFO from pythonw / background studio servers! */
+    EnumThreadWindows(GetCurrentThreadId(), force_show_win_cb, 0);
+}
+
 static void apply_embedded_window_icon(void) {
     HINSTANCE hinst = (HINSTANCE)get_self_module();
     HICON icons[2];
@@ -5699,6 +9236,232 @@ static void set_app_user_model_id(const wchar_t *app_id) {
 /* ============================================================================
  * Entry Point (Shared by Pure DLL Export & Optional Standalone Build)
  * ==========================================================================*/
+/* Headless OpenGL 3.3 visual verification harness for Netplay Scoreboard, Corner Ping & Anime Banners */
+static int run_preview_net_ui(const char *out_dir) {
+    g_mute_audio = true;
+    memset(&g_net, 0, sizeof(g_net));
+    g_net.cfg.enabled = true;
+    g_net.cfg.ranked = true;
+    g_net.cfg.player_count = 2;
+    g_net.cfg.local_seat = 0;
+    g_net.cfg.slots[0] = 4; /* Yusuke */
+    g_net.cfg.slots[3] = 6; /* Sensui */
+    g_net.cfg.teams[0] = 1;
+    g_net.cfg.teams[3] = 4;
+    g_net.cfg.stage = 6;
+    g_net.cfg.rounds_to_win = 2;
+    g_net.cfg.input_delay = 2;
+    g_net.cfg.transport = NET_TRANSPORT_RELAY;
+    strcpy(g_net.cfg.mode, "1v1");
+    g_net.rtt_ms = 48.0;
+    g_net.rtt_sum_ms = 48.0;
+    g_net.rtt_samples = 1;
+    g_net.rollback_count = 3;
+
+    if (!net_build_round_state()) {
+        fprintf(stderr, "[PREVIEW-NET-UI] net_build_round_state failed.\n");
+        return 1;
+    }
+    g_override_input = true;
+    g_override_mask[0] = g_override_mask[1] = g_override_mask[2] = g_override_mask[3] = 0;
+    for (int f = 0; f < 275; ++f) g_core.run();
+
+    char fn[512];
+    /* 1. Round 1 banner + Center Scoreboard (0-0) + Top-Right Ping */
+    g_net.current_round = 1;
+    g_net.rounds_won[1] = 0; g_net.rounds_won[4] = 0;
+    g_net.banner_round_frames = 75;
+    g_net.ko_pending = false;
+    g_net_victory_active = false;
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\net_ui_round1.png", out_dir);
+    save_scene_png(fn);
+
+    /* 2. FIGHT! banner + Scoreboard (1-0, 1P orb lit) */
+    g_net.current_round = 2;
+    g_net.rounds_won[1] = 1; g_net.rounds_won[4] = 0;
+    g_net.banner_round_frames = 22;
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\net_ui_fight.png", out_dir);
+    save_scene_png(fn);
+
+    /* 3. FINAL ROUND banner (1-1 tiebreaker, both orbs lit!) */
+    g_net.current_round = 3;
+    g_net.rounds_won[1] = 1; g_net.rounds_won[4] = 1;
+    g_net.banner_round_frames = 75;
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\net_ui_final_round.png", out_dir);
+    save_scene_png(fn);
+
+    /* 4. Mid-match K.O.! banner */
+    g_net.current_round = 1;
+    g_net.rounds_won[1] = 0; g_net.rounds_won[4] = 0;
+    g_net.banner_round_frames = 0;
+    g_net.ko_pending = true;
+    g_net.ko_winner_team = 1;
+    g_net.confirmed_frame = 200;
+    g_net.ko_confirmed_frame = 180;
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\net_ui_ko.png", out_dir);
+    save_scene_png(fn);
+
+    /* 5. Post-Match Celebratory VICTORY Showcase (2-0) */
+    g_net.current_round = 2;
+    g_net.rounds_won[1] = 2; g_net.rounds_won[4] = 0;
+    g_net.ko_pending = false;
+    g_net.winner_team = 1;
+    g_net.match_finished = true;
+    g_net.cfg.local_seat = 0;
+    g_net_victory_active = true;
+    g_net_victory_sec = 0.85f;
+    g_net_victory_total = 5.5f;
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\net_ui_victory.png", out_dir);
+    save_scene_png(fn);
+
+    /* 6. Post-Match DEFEAT Showcase (0-2 perspective) */
+    g_net.cfg.local_seat = 1;
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\net_ui_defeat.png", out_dir);
+    save_scene_png(fn);
+
+    g_net_victory_active = false;
+    g_net.cfg.enabled = false;
+    g_override_input = false;
+    printf("[PREVIEW-NET-UI] Saved 6 netplay UI screenshots to %s\n", out_dir);
+    return 0;
+}
+
+/* Headless OpenGL 3.3 E2E visual & WRAM verification harness for Vanilla-Menu OSD + Dynamic AI Binding */
+static int run_preview_vanilla_osd(const char *out_dir) {
+    g_mute_audio = true;
+    memset(&g_ai, 0, sizeof(g_ai));
+    g_ai.enabled = true;
+    g_ai.has_launcher_ai = true;
+    g_ai.vanilla_ai_takeover = true;
+    g_ai.match_from_builder = false;
+    g_ai.menu_entry_seen = true;
+    strcpy(g_ai.lang, "zh");
+    strcpy(g_ai.duel_ai_badge, "V3.0A");
+    strcpy(g_ai.crowd_ai_badge, "V1.5");
+    strcpy(g_ai.ai_badge, "V3.0A");
+    for (int i = 0; i < 4; ++i) {
+        g_ai.slot_pad_port[i] = -1;
+        g_ai.live_slot_pad_port[i] = -1;
+        g_ai.live_port_target_slot[i] = -1;
+        g_ai.vanilla_native_ctrl[i] = 0xFFu;
+    }
+
+    char fn[512];
+    /* 1. Boot cleanly to Practice Menu (same exact button sequence as verify_live_gl_match2.py) */
+    bs_step4(271, 0, 0, 0, 0);
+    bs_tap_p(0, ACT_START, 45); bs_tap_p(0, ACT_START, 45);
+    bs_tap_p(0, ACT_START, 45); bs_tap_p(0, ACT_START, 65);
+    bs_tap_p(0, ACT_START, 75); /* Mode Select */
+    bs_tap_p(0, ACT_DOWN,  25); bs_tap_p(0, ACT_START, 75); /* Practice Menu */
+
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\osd_1_practice_hub.png", out_dir);
+    save_scene_png(fn);
+
+    uint8_t *prac_snap = (uint8_t *)malloc(g_savestate_sz);
+    if (prac_snap) g_core.serialize(prac_snap, g_savestate_sz);
+
+    /* 2. Tag Match 2v2 ENTRY: 0 human -> P1 joins -> P2 joins -> F11 toggle OFF */
+    bs_tap_p(0, ACT_DOWN, 25); bs_tap_p(0, ACT_START, 65);
+    bs_tap_p(0, ACT_A, 30); /* P1 joins -> P2/P3/P4 AI takeover */
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\osd_2_entry_tag_p1.png", out_dir);
+    save_scene_png(fn);
+
+    uint8_t *entry_p1_snap = (uint8_t *)malloc(g_savestate_sz);
+    if (entry_p1_snap) g_core.serialize(entry_p1_snap, g_savestate_sz);
+
+    bs_tap_p(1, ACT_A, 30); /* P2 also joins -> P3/P4 AI takeover */
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\osd_3_entry_tag_p1p2.png", out_dir);
+    save_scene_png(fn);
+
+    g_ai.vanilla_ai_takeover = false; /* Simulate [F11] pause */
+    render_frame_to_fbo();
+    snprintf(fn, sizeof(fn), "%s\\osd_4_entry_f11_off.png", out_dir);
+    save_scene_png(fn);
+
+    /* 3. Re-enable AI takeover, start Tag Match 2v2 (1P + 3 CPU) and verify live WRAM binding + L4 + Toast! */
+    g_ai.vanilla_ai_takeover = true;
+    if (entry_p1_snap) g_core.unserialize(entry_p1_snap, g_savestate_sz);
+    bs_tap_p(0, ACT_START, 80);
+    YYH_VdpState vdp;
+    memset(&vdp, 0, sizeof(vdp));
+    bool entered_tag = false;
+    for (int att = 0; att < 25; ++att) {
+        g_core.get_vdp_state(&vdp);
+        if (ram_u16(vdp.work_ram, 0x8404) == 0x0100 && vdp.ntab == 0xC000 && ram_i16(vdp.work_ram, 0x8478) > 0) {
+            entered_tag = true;
+            break;
+        }
+        bs_tap_p(0, (att % 2 == 0) ? ACT_A : ACT_START, 40);
+    }
+    if (entered_tag) {
+        static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+        g_core.get_vdp_state(&vdp);
+        for (int s = 0; s < 4; ++s) g_ai.vanilla_native_ctrl[s] = ram_u8(vdp.work_ram, SB[s] + 0x76);
+        g_ai.vanilla_match_bound = true;
+        ai_apply_vanilla_binding(&vdp, true);
+        bs_step4(120, 0, 0, 0, 0); /* Advance into visible gameplay/intro with toast still active */
+        g_core.get_vdp_state(&vdp);
+        printf("[PREVIEW-VANILLA] TAG2V2 native_ctrl=[%u,%u,%u,%u] live_ctrl=[%u,%u,%u,%u] teams=[%u,%u,%u,%u] ai_ports=[%d,%d,%d,%d] port_slots=[%d,%d,%d,%d]\n",
+               g_ai.vanilla_native_ctrl[0], g_ai.vanilla_native_ctrl[1], g_ai.vanilla_native_ctrl[2], g_ai.vanilla_native_ctrl[3],
+               ram_u8(vdp.work_ram, 0x8476), ram_u8(vdp.work_ram, 0x8876), ram_u8(vdp.work_ram, 0x8C76), ram_u8(vdp.work_ram, 0x9076),
+               ram_u8(vdp.work_ram, 0x846F), ram_u8(vdp.work_ram, 0x886F), ram_u8(vdp.work_ram, 0x8C6F), ram_u8(vdp.work_ram, 0x906F),
+               (int)g_ai.live_ai_port[0], (int)g_ai.live_ai_port[1], (int)g_ai.live_ai_port[2], (int)g_ai.live_ai_port[3],
+               g_ai.live_port_target_slot[0], g_ai.live_port_target_slot[1], g_ai.live_port_target_slot[2], g_ai.live_port_target_slot[3]);
+        render_frame_to_fbo();
+        snprintf(fn, sizeof(fn), "%s\\osd_5_tag2v2_battle.png", out_dir);
+        save_scene_png(fn);
+        printf("[PREVIEW-VANILLA] TAG2V2 L4 hits=[%d,%d,%d,%d]\n",
+               (int)g_l4_draws[0].active, (int)g_l4_draws[1].active, (int)g_l4_draws[2].active, (int)g_l4_draws[3].active);
+    }
+
+    /* 4. Training Mode: verify dummy stays 0xFF (NEVER hijacked!) + toast! */
+    if (prac_snap) {
+        g_core.unserialize(prac_snap, g_savestate_sz);
+        bs_tap_p(0, ACT_DOWN, 25); bs_tap_p(0, ACT_DOWN, 25); bs_tap_p(0, ACT_START, 65);
+        bool entered_tr = false;
+        for (int att = 0; att < 25; ++att) {
+            g_core.get_vdp_state(&vdp);
+            if (ram_u16(vdp.work_ram, 0x8404) == 0x0100 && vdp.ntab == 0xC000 && ram_i16(vdp.work_ram, 0x8478) > 0) {
+                entered_tr = true;
+                break;
+            }
+            bs_tap_p(0, (att % 2 == 0) ? ACT_A : ACT_START, 40);
+        }
+        if (entered_tr) {
+            static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+            g_core.get_vdp_state(&vdp);
+            for (int s = 0; s < 4; ++s) g_ai.vanilla_native_ctrl[s] = ram_u8(vdp.work_ram, SB[s] + 0x76);
+            g_ai.vanilla_match_bound = true;
+            ai_apply_vanilla_binding(&vdp, true);
+            bs_step4(40, 0, 0, 0, 0);
+            g_core.get_vdp_state(&vdp);
+            printf("[PREVIEW-VANILLA] TRAINING is_training=%d A063=%u A065=%u live_ctrl=[%u,%u,%u,%u] ai_ports=[%d,%d,%d,%d]\n",
+                   (int)g_ai.vanilla_is_training, ram_u8(vdp.work_ram, 0xA063), ram_u8(vdp.work_ram, 0xA065),
+                   ram_u8(vdp.work_ram, 0x8476), ram_u8(vdp.work_ram, 0x8876), ram_u8(vdp.work_ram, 0x8C76), ram_u8(vdp.work_ram, 0x9076),
+                   (int)g_ai.live_ai_port[0], (int)g_ai.live_ai_port[1], (int)g_ai.live_ai_port[2], (int)g_ai.live_ai_port[3]);
+            render_frame_to_fbo();
+            snprintf(fn, sizeof(fn), "%s\\osd_6_training.png", out_dir);
+            save_scene_png(fn);
+        }
+    }
+
+    free(prac_snap);
+    free(entry_p1_snap);
+    g_override_input = false;
+    g_ai.enabled = false;
+    printf("[PREVIEW-VANILLA] Done.\n");
+    return 0;
+}
+
 static int yyh_hd_run_main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -5711,14 +9474,25 @@ static int yyh_hd_run_main(int argc, char **argv) {
     wchar_t mod_patch_path[MAX_PATH];
     mod_patch_path[0] = L'\0';
     const char *verify_dir = NULL;
+    const char *preview_net_ui_dir = NULL;
+    const char *preview_vanilla_dir = NULL;
     const char *ai_cfg_path = NULL;
+    const char *net_cfg_path = NULL;
     int max_frames = 0;
+    bool quick_battle = false;
+    int qb_p1 = 4, qb_p2 = 11, qb_stage = -1;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--verify-all") == 0 && i + 1 < argc) {
             verify_dir = argv[++i];
+        } else if (strcmp(argv[i], "--preview-net-ui") == 0 && i + 1 < argc) {
+            preview_net_ui_dir = argv[++i];
+        } else if (strcmp(argv[i], "--preview-vanilla-osd") == 0 && i + 1 < argc) {
+            preview_vanilla_dir = argv[++i];
         } else if (strcmp(argv[i], "--ai-cfg") == 0 && i + 1 < argc) {
             ai_cfg_path = argv[++i];
+        } else if (strcmp(argv[i], "--net-cfg") == 0 && i + 1 < argc) {
+            net_cfg_path = argv[++i];
         } else if (strcmp(argv[i], "--rom") == 0 && i + 1 < argc) {
             const char *rp = argv[++i];
             MultiByteToWideChar(CP_UTF8, 0, rp, -1, rom_path, MAX_PATH);
@@ -5739,6 +9513,13 @@ static int yyh_hd_run_main(int argc, char **argv) {
             g_hd_inspector = true;
         } else if (strcmp(argv[i], "--hd-packs") == 0 && i + 1 < argc) {
             MultiByteToWideChar(CP_UTF8, 0, argv[++i], -1, g_cli_hd_packs_w, 4096);
+        } else if (strcmp(argv[i], "--stage-mod") == 0 && i + 1 < argc) {
+            const char *sm_arg = argv[++i];
+            if (MultiByteToWideChar(CP_UTF8, 0, sm_arg, -1, g_cli_stage_mod_w, MAX_PATH) <= 0)
+                MultiByteToWideChar(CP_ACP, 0, sm_arg, -1, g_cli_stage_mod_w, MAX_PATH);
+        } else if (strcmp(argv[i], "--quick-battle") == 0 && i + 1 < argc) {
+            quick_battle = true;
+            sscanf(argv[++i], "%d,%d,%d", &qb_p1, &qb_p2, &qb_stage);
         } else if (strcmp(argv[i], "--mod-id") == 0 && i + 1 < argc) {
             const char *spec = argv[++i];
             const char *eq = strchr(spec, '=');
@@ -5751,7 +9532,17 @@ static int yyh_hd_run_main(int argc, char **argv) {
         }
     }
 
-    if (ai_cfg_path) {
+    if (net_cfg_path) {
+        if (!net_load_cfg_file(net_cfg_path)) return 1;
+        if (g_net.cfg.rom_utf8[0])
+            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.rom_utf8, -1, rom_path, MAX_PATH);
+        if (g_net.cfg.mod_patch_utf8[0] && !g_net.cfg.ranked && mod_patch_path[0] == L'\0')
+            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.mod_patch_utf8, -1, mod_patch_path, MAX_PATH);
+        if (g_net.cfg.hd_packs_utf8[0] && g_cli_hd_packs_w[0] == L'\0')
+            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.hd_packs_utf8, -1, g_cli_hd_packs_w, 4096);
+        if (g_net.cfg.stage_mod_dir_utf8[0] && !g_net.cfg.ranked && g_cli_stage_mod_w[0] == L'\0')
+            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.stage_mod_dir_utf8, -1, g_cli_stage_mod_w, MAX_PATH);
+    } else if (ai_cfg_path) {
         if (!ai_load_cfg_file(ai_cfg_path)) return 1;
         if (g_ai.rom_utf8[0])
             MultiByteToWideChar(CP_UTF8, 0, g_ai.rom_utf8, -1, rom_path, MAX_PATH);
@@ -5762,13 +9553,16 @@ static int yyh_hd_run_main(int argc, char **argv) {
     }
     {
         const char *env_hb = getenv("YYH_DEBUG_HITBOXES");
-        if (env_hb && env_hb[0] == '1') g_debug_hitboxes = true;
+        if (env_hb && env_hb[0] == '1' && !g_net.cfg.ranked) g_debug_hitboxes = true;
     }
 
-    bool headless_run = (verify_dir != NULL) ||
+    const char *env_hl = getenv("YYH_HEADLESS");
+    bool env_headless = (env_hl && env_hl[0] == '1');
+    bool headless_run = env_headless || (verify_dir != NULL) || (preview_net_ui_dir != NULL) || (preview_vanilla_dir != NULL) ||
+                        (g_net.cfg.enabled && g_net.cfg.chromeless) ||
                         (g_ai.enabled && (g_ai.chromeless || g_ai.test_frames > 0 || g_ai.replay_verify_out_utf8[0] != '\0'));
-    int init_w = g_ai.enabled ? (MD_W * g_ai.zoom) : VIRT_W;
-    int init_h = g_ai.enabled ? (ACT_H * g_ai.zoom) : VIRT_H;
+    int init_w = g_net.cfg.enabled ? (MD_W * g_net.cfg.zoom) : (g_ai.enabled ? (MD_W * g_ai.zoom) : VIRT_W);
+    int init_h = g_net.cfg.enabled ? (ACT_H * g_net.cfg.zoom) : (g_ai.enabled ? (ACT_H * g_ai.zoom) : VIRT_H);
 
     /* 1. Dynamically load SDL2.dll from bin dir */
     SetDllDirectoryW(g_bin_dir);
@@ -5805,6 +9599,7 @@ static int yyh_hd_run_main(int argc, char **argv) {
     if (!headless_run) {
         g_sdl.StopTextInput();
         apply_embedded_window_icon();
+        force_show_window_foreground();
     }
     SDL_GLContext glctx = g_sdl.GL_CreateContext(win);
     if (!glctx) {
@@ -5890,9 +9685,12 @@ static int yyh_hd_run_main(int argc, char **argv) {
     if (g_savestate_sz > 0) g_savestate_buf = (uint8_t *)malloc(g_savestate_sz);
 
     /* Headless automated verification path */
-    if (verify_dir) {
-        int rc = run_verify_all(verify_dir);
+    if (verify_dir || preview_net_ui_dir || preview_vanilla_dir) {
+        int rc = verify_dir ? run_verify_all(verify_dir)
+               : (preview_net_ui_dir ? run_preview_net_ui(preview_net_ui_dir)
+                                     : run_preview_vanilla_osd(preview_vanilla_dir));
         free(g_rom_copy); g_rom_copy = NULL; g_rom_copy_sz = 0;
+        free(g_ai.builder_state_buf);
         free(g_savestate_buf);
         g_core.unload_game();
         g_core.deinit();
@@ -5904,12 +9702,31 @@ static int yyh_hd_run_main(int argc, char **argv) {
     }
 
     /* 4. Open 44.1kHz Stereo WinMM Audio, Connect AI Launcher Bridge & Scan Controllers */
-    if (!headless_run && (!g_ai.enabled || g_ai.sound_on))
+    if (!headless_run && ((!g_ai.enabled && !g_net.cfg.enabled) || (g_ai.enabled && g_ai.sound_on) || (g_net.cfg.enabled && g_net.cfg.sound_on)))
         winmm_audio_init(audio_hz);
     else
         g_mute_audio = true;
     scan_controllers();
     SetConsoleOutputCP(65001);
+
+    /* Standalone 60fps Deterministic Rollback Netplay Mode */
+    if (g_net.cfg.enabled) {
+        int rc = run_netplay_session(win, init_w, init_h, target_fps, headless_run);
+        stage_mod_free_resources();
+        winmm_audio_close();
+        for (int i = 0; i < 4; ++i)
+            if (g_controllers[i]) g_sdl.GameControllerClose(g_controllers[i]);
+        free(g_rom_copy); g_rom_copy = NULL; g_rom_copy_sz = 0;
+        free(g_ai.builder_state_buf);
+        free(g_savestate_buf);
+        g_core.unload_game();
+        g_core.deinit();
+        g_sdl.GL_DeleteContext(glctx);
+        g_sdl.DestroyWindow(win);
+        g_sdl.Quit();
+        timeEndPeriod(1);
+        return rc;
+    }
 
     /* Standalone 60fps HD-2D Replay Player Mode */
     if (g_ai.enabled && g_ai.replay_mode) {
@@ -5946,13 +9763,42 @@ static int yyh_hd_run_main(int argc, char **argv) {
             }
         }
     } else {
+        if (quick_battle) {
+            /* Instant Playtest Mode: jump straight into 1P Human vs 2P CPU combat ON the active stage (<0.5s)! */
+            strcpy(g_ai.mode, "1v1");
+            g_ai.flexible_roster = true;
+            g_ai.s0 = (qb_p1 >= 1 && qb_p1 <= 11) ? qb_p1 : 4;
+            g_ai.s3 = (qb_p2 >= 1 && qb_p2 <= 11) ? qb_p2 : 11;
+            g_ai.stage = (qb_stage >= 0 && qb_stage <= 14 && (qb_stage & 1) == 0)
+                         ? qb_stage
+                         : (g_stage_mod.active ? g_stage_mod.base_stage_id : 6);
+            g_ai.slot_brain[0] = BRAIN_HUMAN;
+            g_ai.slot_brain[1] = BRAIN_NONE;
+            g_ai.slot_brain[2] = BRAIN_NONE;
+            g_ai.slot_brain[3] = BRAIN_ROM_CPU;
+            g_ai.slot_team[0] = 1;
+            g_ai.slot_team[3] = 4;
+            g_ai.slot_dev[0] = DEV_KB1_PAD0;
+            g_ai.slot_pad_port[0] = 0;
+            g_ai.slot_pad_port[1] = -1;
+            g_ai.slot_pad_port[2] = -1;
+            g_ai.slot_pad_port[3] = -1;
+            g_ai.rom_diff = 4; /* Hard CPU sparring partner */
+            g_ai.record_replay = false;
+            g_ai.seed = (unsigned)GetTickCount();
+            srand(g_ai.seed);
+            if (ai_ensure_builder_state()) {
+                ai_direct_build_match(false);
+            }
+            if (!headless_run) force_show_window_foreground();
+        }
         printf("===================================================================\n");
         printf("  Yu Yu Hakusho: Makyou Toitsusen — Procedural HD-2D + Modular HD Packs\n");
         printf("  1P Controls : WASD/Arrows=D-Pad | J=A K=B L=C | U=X I=Y O=Z | Enter=Start\n");
         printf("  Gamepad     : Plug-and-Play 6-Button Controller (Port 1 & Port 2)\n");
         printf("  Hotkeys     : [F1] Mode (HD-2D/CRT/Raw)  [F2] Bloom  [F3] Shadows\n");
-        printf("                [F4] HD/MD HUD  [F5] QuickSave  [F6] Cel/Pixel Sprites  [F8] QuickLoad\n");
-        printf("                [F11/Alt+Enter] Fullscreen  [F12] Screenshot  [Esc] Quit\n");
+        printf("                [F4] HD/MD HUD  [F5] QuickRematch/Save  [F6] Cel/Pixel  [Ctrl+F7] Hot-Reload\n");
+        printf("                [Ctrl+F8] Inspector  [F11/Alt+Enter] Fullscreen  [F12] Screenshot  [Esc] Quit\n");
         printf("===================================================================\n");
     }
 
@@ -6004,10 +9850,47 @@ static int yyh_hd_run_main(int argc, char **argv) {
                     g_hd_inspector = !g_hd_inspector;
                     printf("[YYH-HD] HD Frame Inspector: %s\n", g_hd_inspector ? "ON" : "OFF");
                 } else if (sc == SDL_SCANCODE_F5) {
-                    if (g_ai.enabled && !g_ai.compat_manual && g_ai.builder_state_buf) {
+                    if (g_ai.enabled && !g_ai.match_from_builder && g_ai.vanilla_start_valid && g_ai.vanilla_start_state) {
                         ai_check_live_controls_reload(true);
                         if (g_ai.was_in_battle || g_ai.rec_active || g_ai.ko_tail_active || g_ai.rec_len > 0)
                             ai_finalize_recording("rematch", g_ai.last_valid_fighters_json);
+                        if (g_core.unserialize(g_ai.vanilla_start_state, g_ai.vanilla_start_sz)) {
+                            memset(g_shadow_slots, 0, sizeof(g_shadow_slots));
+                            winmm_audio_reset();
+                            g_ai.was_in_battle = false;
+                            g_ai.in_battle_frames = 0;
+                            g_ai.round_patch_frames = 0;
+                            g_ai.intro_frames = g_ai.vanilla_playable_snapped ? 300 : 0;
+                            g_ai.init_x0 = 0;
+                            g_ai.q_idx = 5;
+                            memset(g_ai.q_pad, 0, sizeof(g_ai.q_pad));
+                            g_ai.rec_len = 0;
+                            g_ai.ko_tail_active = false;
+                            g_ai.ko_tail_frames = 0;
+                            g_ai.last_valid_fighters_json[0] = '\0';
+                            YYH_VdpState vdp_f5;
+                            memset(&vdp_f5, 0, sizeof(vdp_f5));
+                            g_core.get_vdp_state(&vdp_f5);
+                            if (vdp_f5.work_ram) {
+                                static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
+                                for (int s = 0; s < 4; ++s) {
+                                    if (ram_u16(vdp_f5.work_ram, SB[s] + 0x04) == 0x0100)
+                                        ram_write_u8(vdp_f5.work_ram, SB[s] + 0x76, g_ai.vanilla_native_ctrl[s]);
+                                }
+                                g_ai.vanilla_match_bound = true;
+                                ai_apply_vanilla_binding(&vdp_f5, false);
+                            }
+                            bool is_en = (strcmp(g_ai.lang, "en") == 0);
+                            osd_set_toast_utf8(is_en ? "INSTANT REMATCH (CURRENT MATCH)" : "已速重开当前局", false, 150);
+                            next_tick = g_sdl.GetPerformanceCounter();
+                        }
+                    } else if (g_ai.enabled && !g_ai.compat_manual && g_ai.builder_state_buf) {
+                        ai_check_live_controls_reload(true);
+                        if (g_ai.was_in_battle || g_ai.rec_active || g_ai.ko_tail_active || g_ai.rec_len > 0)
+                            ai_finalize_recording("rematch", g_ai.last_valid_fighters_json);
+                        ai_direct_build_match(false);
+                        next_tick = g_sdl.GetPerformanceCounter();
+                    } else if (quick_battle && g_ai.builder_state_buf) {
                         ai_direct_build_match(false);
                         next_tick = g_sdl.GetPerformanceCounter();
                     } else if (!g_ai.enabled && g_savestate_buf) {
@@ -6033,11 +9916,31 @@ static int yyh_hd_run_main(int argc, char **argv) {
                     printf("[YYH-HD] Debug Hitboxes: %s\n", g_debug_hitboxes ? "ON" : "OFF");
                 } else if (sc == SDL_SCANCODE_F11) {
                     if (g_ai.enabled) {
-                        int tp = g_ai.toggle_port - 1;
-                        if (tp < 0 || tp >= 4) tp = 1;
-                        g_ai.ai_port[tp] = !g_ai.ai_port[tp];
-                        ai_sync_legacy_flags();
-                        g_ai.q_idx = 5;
+                        if (!g_ai.match_from_builder) {
+                            if (g_ai.has_launcher_ai) {
+                                if (g_in_battle_now && g_ai.vanilla_is_training) {
+                                    bool is_en = (strcmp(g_ai.lang, "en") == 0);
+                                    osd_set_toast_utf8(is_en ? "TRAINING MODE | DUMMY STAYS VANILLA"
+                                                             : "训练模式 · 木桩保持原版不接管", false, 150);
+                                } else {
+                                    g_ai.vanilla_ai_takeover = !g_ai.vanilla_ai_takeover;
+                                    if (g_in_battle_now && g_ai.vanilla_match_bound) {
+                                        YYH_VdpState vdp_f11;
+                                        memset(&vdp_f11, 0, sizeof(vdp_f11));
+                                        g_core.get_vdp_state(&vdp_f11);
+                                        ai_apply_vanilla_binding(&vdp_f11, true);
+                                    }
+                                    printf("[YYH-HD] Vanilla-menu AI takeover: %s\n", g_ai.vanilla_ai_takeover ? "ON" : "OFF");
+                                }
+                            }
+                        } else {
+                            int tp = g_ai.toggle_port - 1;
+                            if (tp < 0 || tp >= 4) tp = 1;
+                            g_ai.ai_port[tp] = !g_ai.ai_port[tp];
+                            ai_sync_legacy_flags();
+                            ai_sync_live_from_builder();
+                            g_ai.q_idx = 5;
+                        }
                     } else {
                         g_fullscreen = !g_fullscreen;
                         g_sdl.SetWindowFullscreen(win, g_fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
@@ -6059,6 +9962,9 @@ static int yyh_hd_run_main(int argc, char **argv) {
             if (!ai_tick_before_run()) { running = false; break; }
         }
         g_core.run();
+        if (g_stage_mod.active) {
+            stage_mod_tick_mechanics();
+        }
         if (g_ai.enabled) {
             if (!ai_tick_after_run()) { running = false; break; }
         }
@@ -6098,6 +10004,7 @@ static int yyh_hd_run_main(int argc, char **argv) {
     }
 
     /* Clean Shutdown */
+    stage_mod_free_resources();
     if (g_ai.enabled) ai_socket_close();
     winmm_audio_close();
     for (int i = 0; i < 4; ++i)
@@ -6117,6 +10024,12 @@ static int yyh_hd_run_main(int argc, char **argv) {
 __declspec(dllexport) int __cdecl yyh_hd_run_ai_cfg(const char *cfg_path_utf8) {
     if (!cfg_path_utf8 || !cfg_path_utf8[0]) return 1;
     char *argv[3] = { "yyh_hd", "--ai-cfg", (char *)cfg_path_utf8 };
+    return yyh_hd_run_main(3, argv);
+}
+
+__declspec(dllexport) int __cdecl yyh_hd_run_net_cfg(const char *cfg_path_utf8) {
+    if (!cfg_path_utf8 || !cfg_path_utf8[0]) return 1;
+    char *argv[3] = { "yyh_hd", "--net-cfg", (char *)cfg_path_utf8 };
     return yyh_hd_run_main(3, argv);
 }
 

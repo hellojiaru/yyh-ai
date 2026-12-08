@@ -36,6 +36,12 @@ def build_agent_guide(base_url: str) -> dict[str, Any]:
             ".agents/skills/yyh-vanilla-fighter-mod/SKILL.md",
             ".agents/skills/yyh-skill-forge/SKILL.md",
         ],
+        "agent_skill_references": [
+            ".agents/skills/yyh-character-creator/references/action_catalog_49.md",
+            ".agents/skills/yyh-character-creator/references/specials_ultimate_and_voice_qa.md",
+            ".agents/skills/yyh-character-creator/references/acceptance_and_delivery_template.md",
+            "docs/角色工坊社区共创指南.md",
+        ],
         "compliance_policy": {
             "mode": "mod_only_in_ram_soft_patch",
             "zero_modified_roms_on_disk": True,

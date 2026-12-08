@@ -42,6 +42,7 @@ from .treasure_tables import (
     parse_animation_table,
     parse_fighter_hitbox_table,
 )
+from .voice_bank import compute_waveform_peaks, decode_dpcm_4bit
 
 # Virtual frame name convention for zero-disk-storage vanilla ROM frames
 VANILLA_FRAME_PREFIX = "rom_slot_"
@@ -281,6 +282,63 @@ def serialize_fighter_tbl90(physics: dict[str, Any], orig_rom: bytes, slot: int)
     return struct.pack(">7iH", walk_vx, jump_vy, gravity, jump_vx, dash_accel, dash_decel, dash_vx, dash_param)
 
 
+# Verified 1994 Z80 Voice Descriptor Table base (`vc = 0x06` sits at `0x0380A8`, stride 8 bytes)
+Z80_VOICE_DESC_BASE = 0x0380A8
+_VANILLA_VOICE_ROLE_BY_TAIL: dict[str, tuple[str, str]] = {
+    "14018000": ("普攻 / 气合短喊", "轻重攻 / 挥击 / 气合"),
+    "14c18000": ("必杀技喊招", "原版必杀技出招"),
+    "14c14000": ("受击 / 蓄势语音", "受击 / 击飞 / 蓄势"),
+    "14c1c000": ("超必杀 / 胜利高优", "超必杀 / 爆发 / 胜利"),
+}
+
+
+def decode_vanilla_voice_clip(rom_bytes: bytes, voice_code: int, slot_idx: int = 0) -> dict[str, Any]:
+    """Decode one official 1994 Z80 4-bit DPCM voice clip strictly in volatile RAM (never written to disk!)."""
+    vc = int(voice_code)
+    desc_off = Z80_VOICE_DESC_BASE + (vc - 6) * 8
+    if desc_off < 0 or desc_off + 8 > len(rom_bytes):
+        return {
+            "slot": slot_idx,
+            "voice_code": vc,
+            "code": f"0x{vc:02X}",
+            "name": f"原版语音 #{slot_idx + 1}",
+            "trigger": "原版 ROM 触发",
+            "role_tag": "原版语音",
+            "tail_bytes": b"\x14\xC1\x80\x00",
+            "bytes": 0,
+            "duration_s": 0.0,
+            "peaks": [0.0] * 48,
+            "dpcm_bytes": b"",
+        }
+    bank_hi = struct.unpack_from(">H", rom_bytes, desc_off)[0]
+    dir_ptr = struct.unpack_from("<H", rom_bytes, desc_off + 2)[0]
+    tail = bytes(rom_bytes[desc_off + 4 : desc_off + 8])
+    bank_base = int(bank_hi) << 8
+    dir_off = bank_base + (int(dir_ptr) - 0x8000)
+    dpcm_bytes = b""
+    if 0 <= dir_off and dir_off + 4 <= len(rom_bytes):
+        z_addr, d_len = struct.unpack_from("<HH", rom_bytes, dir_off)
+        data_off = bank_base + (int(z_addr) - 0x8000)
+        if 0 <= data_off and d_len > 0 and data_off + d_len <= len(rom_bytes):
+            dpcm_bytes = bytes(rom_bytes[data_off : data_off + d_len])
+    pcm = decode_dpcm_4bit(dpcm_bytes) if dpcm_bytes else np.zeros(0, dtype=np.float32)
+    peaks = compute_waveform_peaks(pcm, 48) if len(pcm) else [0.0] * 48
+    role_tag, trigger_desc = _VANILLA_VOICE_ROLE_BY_TAIL.get(tail.hex(), ("原版语音", "原版 ROM 触发"))
+    return {
+        "slot": slot_idx,
+        "voice_code": vc,
+        "code": f"0x{vc:02X}",
+        "name": f"原版轨 #{slot_idx + 1} · {role_tag}",
+        "trigger": f"{trigger_desc} (Z80 0x{vc:02X})",
+        "role_tag": role_tag,
+        "tail_bytes": tail,
+        "bytes": len(dpcm_bytes),
+        "duration_s": round(len(dpcm_bytes) / 4000.0, 2),
+        "peaks": peaks,
+        "dpcm_bytes": dpcm_bytes,
+    }
+
+
 def _decode_vanilla_kanji(rom_bytes: bytes, slot: int) -> np.ndarray:
     """Decode the fighter's 32x16 HUD nameplate live from the player's official ROM."""
     sinfo = ROM_FIGHTER_SLOTS[int(slot)]
@@ -376,6 +434,10 @@ def get_vanilla_fighter_bundle(slot: int, base_rom_path: str | None = None) -> d
 
     physics = parse_fighter_physics(rom, sl)
     skill_anim_choices = _build_fighter_skill_anim_choices(parsed_anim["anims"])
+    native_voices = [
+        decode_vanilla_voice_clip(rom, vc, idx)
+        for idx, vc in enumerate(sinfo["voice_codes"])
+    ]
 
     # Pick representative frames for phantom clone FX synthesis (never written to disk!)
     def _anim_first_frame(aids: tuple[int, ...]) -> np.ndarray:
@@ -417,6 +479,7 @@ def get_vanilla_fighter_bundle(slot: int, base_rom_path: str | None = None) -> d
         "frames_meta": frames_meta,
         "physics": physics,
         "voice_codes": list(sinfo["voice_codes"]),
+        "voices": native_voices,
         "skill_anim_choices": skill_anim_choices,
         "native_moves": VANILLA_NATIVE_MOVES.get(sl, []),
         "clone_pose_frames": clone_pose_frames,

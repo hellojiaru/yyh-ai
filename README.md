@@ -1,21 +1,21 @@
 <div align="center">
 
-# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL Fighting AI (`yyh-ai v2.1.0`)
+# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL Fighting AI (`yyh-ai v3.0.0`)
 
-**The first publicly playable Reinforcement Learning AI + 4-Player Flexible Multiplayer + Procedural HD-2D Engine + Unified Mods Hub & Character Studio for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (Sunset Fighters)**
-*All 11 Fighters · V2.7 Anti-Zoner 4-Tier 1v1 AI (`4f/8f/12f/16f`) · 1v3 Crowd Specialist (`87.9%` Blind Win Rate) · 1–4P Local Multiplayer & 4P FFA · Zero-Asset Procedural HD-2D & F10 Hardware Hitboxes · Character Studio v2.0 (Zero-Modified-ROM Soft-Patch) · Bit-Exact 60fps Replays · Pure CPU*
+**The first publicly playable Reinforcement Learning AI + Live 60fps GGPO Rollback Netplay + Unified Electron 3.0 Desktop Client + 3 Embedded AI Mod Studios (Character / HD / Stage) for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (Sunset Fighters)**
+*All 11 Fighters · V3.0 In-Round Adaptive 4-Tier Clean AI (`4f/8f/12f/16f`) · Live 60fps Rollback Netplay (`lobby.yyh-ai.com`) · 1994 Vanilla Menu AI Takeover & OSD · Character / HD / Stage Studios + 1-Click Agent Prompts · Ed25519 Signed Delta Auto-Updater (`updates.yyh-ai.com`) · Pure CPU*
 
-[![Version](https://img.shields.io/badge/Release-v2.1.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Website](https://img.shields.io/badge/Official%20Site-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
+[![Version](https://img.shields.io/badge/Release-v3.0.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#3-step-quick-start-no-python-no-gpu-required)
 [![HD-2D](https://img.shields.io/badge/Renderer-Procedural%20HD--2D%20OpenGL%203.3-ec4899.svg)](#-procedural-hd-2d-engine--zero-asset-ip-clean-architecture)
 [![UI Language](https://img.shields.io/badge/UI-English%20%7C%20%E4%B8%AD%E6%96%87-38bdf8.svg)](#3-step-quick-start-no-python-no-gpu-required)
-[![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.24ms%20%40%2060fps-22c55e.svg)](#fair-play-verification--technical-boundaries)
+[![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.33ms%20%40%2060fps-22c55e.svg)](#fair-play-verification--technical-boundaries)
 [![ROM Support](https://img.shields.io/badge/ROM-JP%20%7C%20Brazil%20%7C%20CN%20Verified-f59e0b.svg)](#rom-compatibility-no-rom-included)
-[![Replay](https://img.shields.io/badge/Replay-60fps%200--Desync%20·%20~20KB-a855f7.svg)](#-bit-exact-60fps-local-replay-library-yyhrepgz)
 [![QQ Group](https://img.shields.io/badge/QQ%20Group-958687155-12B7F5.svg)](#credits--contact)
 
-**English** · [**简体中文**](README_CN.md) · [**Download Portable Bundle (v2.1.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v2.1.0**](#-whats-new-in-v210) · [**Character Studio & Mods**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame) · [**QQ Group: 958687155**](#credits--contact)
+**English** · [**简体中文**](README_CN.md) · [**Official Site (yyh-ai.com)**](https://yyh-ai.com/#download) · [**Download Portable Bundle (v3.0.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v3.0.0**](#-whats-new-in-v300) · [**3 Mod Studios**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame) · [**QQ Group: 958687155**](#credits--contact)
 
 <br>
 
@@ -27,7 +27,31 @@
 
 ---
 
-## ✨ What's New in v2.1.0
+## ✨ What's New in v3.0.0
+
+> **Official Site**: [https://yyh-ai.com](https://yyh-ai.com) · **Public Rollback Lobby**: `https://lobby.yyh-ai.com` (`relay-hk.yyh-ai.com:19991`) · **Delta Update CDN**: `https://updates.yyh-ai.com`
+
+`v3.0.0` is our flagship generational milestone: **V3.0 In-Round Adaptive RL AI, the unified Electron 3.0 Desktop Client, live 60fps Zero-ROM GGPO Rollback Netplay, 3 Embedded AI Mod Studios (Character / HD / Stage), full 1994 Vanilla Menu AI Takeover + OSD, and Ed25519-signed incremental auto-updates**:
+
+### 1. New `V3.0` In-Round Adaptive 4-Tier Clean AI (`V3.0S / V3.0A / V3.0B / V3.0C`)
+- **16-Dim In-Round Tactical Memory (`InRoundAdaptTracker` + Adapt-FiLM / Adapt-LoRA)**: Adapts live within a single round against repeated throws, projectile/trap spam, anti-air traps, and guard stalemates using purely human-observable frame state, with instant off-lane recovery and self-healing Single-Lane rules;
+- **Pure-CPU ONNX Parity (`models/v30_duel.onnx`, `11.76 MB`)**: `~0.33 ms/step` on CPU via ONNX Runtime with `2.59e-4` max logit diff across all 352 combinations vs PyTorch and `0.00e+00` bit-exact `InRoundAdaptTracker` parity in `core/yyh_infer.py`.
+
+### 2. Unified Electron 3.0 Desktop Client & 3 Embedded AI Mod Studios (with `.agents/skills/`)
+- **100% Copyright-Clean Vanilla ROM Pixel Default + Instant HD Hot-Swap**: Decodes authentic 1994 portraits and 8 dual-plane stages directly from your local ROM on the fly, hot-swapping seamlessly to any enabled community HD pack without restarting;
+- **3 Lazy-Loaded Isolated Studios**: **Character Studio v2.0** (`character_studio/`, ships 100% original sample fighters `azure_fang`, `crimson_fist`, `cen_xian`, `lu_zhao` + 13 KB pure-JSON skill mods), **HD Pack Studio v1.1** (`hd_studio/`), and **Stage Studio v1.0** (`stage_studio/`, 2048×1024 dual-plane stages, 60fps OpenGL weather shaders, 68000 WRAM gimmicks & looping WAV BGM) — plus 1-click **Copy Agent Prompt** backed by bundled `.agents/skills/` playbooks.
+
+### 3. Live 60fps GGPO Rollback Netplay Lobby (Zero-ROM · Passwordless Ed25519)
+- Pre-configured for **`https://lobby.yyh-ai.com`** + Hong Kong BGP UDP relay **`relay-hk.yyh-ai.com:19991`** (exchanges controller bytes only — zero ROM transfer);
+- Features **1v1 Official Ranked (FT2 + V3.0 AI Warmup while queuing)**, **Custom Rooms** (public/passworded, SHA-256 Mod manifest handshake & spectating), dual-client WRAM consensus Elo settlement, and independent client visual decoupling (mix raw pixels and external HD packs with 0 desync).
+
+### 4. 1994 Vanilla Menu AI Takeover + L4 GPU Alt-Palette Remap + Ed25519 Delta Updater
+- **Direct `🕹 Vanilla Menu` Entry + Translucent Top OSD**: Boot straight into the 1994 title menu with HD packs, Mods, and automatic V3.0/V1.5 AI takeover on CPU slots (never hijacks Training dummy; press `F11` anytime to toggle); fixes 2v2 Tag team uniforms and multi-match L4 GPU palette remapping;
+- **Ed25519-Signed Two-Tier Delta Auto-Updater**: Click `v3.0.0` in the titlebar to check `https://updates.yyh-ai.com` (with automatic GitHub Releases fallback) — routine updates download only `~1–2 MB` with HTTP Range resume, SHA-256 verification, atomic rollback, and strict user-data protection.
+
+---
+
+## ✨ What's New in v2.1.0 (Previous Release)
 
 [Watch the v2.1.0 gameplay demo (60 fps MP4)](https://github.com/hellojiaru/yyh-ai/releases/download/v2.1.0/yyh_w4_readme_demo_60fps.mp4) · [Full Chinese showcase on Bilibili](https://www.bilibili.com/video/BV1TLkYz8Erz/)
 
@@ -136,7 +160,7 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ## 3-Step Quick Start (No Python, No GPU Required)
 
-1. **Download & Extract**: Grab **`YYH-AI-v2.1.0-Windows-x64.zip`** from [**Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 custom `.exe`, 0 ROMs, 0 savestates, 0 bundled IP art packs**).
+1. **Download & Extract**: Grab **`YYH-AI-v3.0.0-Windows-x64.zip`** from [**yyh-ai.com**](https://yyh-ai.com/#download) or [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 custom `.exe`, 0 ROMs, 0 savestates, 0 bundled IP art packs**).
 2. **Launch & Select Your ROM (Once)**: Double-click **`Launch_YYH_AI.bat`** (English) or **`运行启动器.bat`** (Chinese) — switch **`中文 | EN`** live anytime in the top-right corner. Click **Select / Change ROM** to point to your own legal `.md / .bin / .gen / .smd / .zip` copy. First launch generates local instant-entry cache once (~2–4s); every match afterward launches in **< 1 second**.
 3. **Pick a Mode, Controls & Fight**: Choose `1v1` / `2v2` / `1v3` / `4P FFA` (or click a 1-click **Quick** preset), configure 1–4 keyboards/gamepads in **Controller Pairing & Keybinds** (supports mid-match hot-reload), optionally import community packs in **Mods Hub**, and hit **`▶ Start Battle`**!
 
@@ -167,10 +191,10 @@ This repository and its releases **do not include or link to any copyrighted ROM
 
 ## AI Roster & Verified Benchmarks
 
-### AI Engines Available in `v2.1.0`
+### AI Engines Available in `v3.0.0`
 | HUD Badge | Role | Key Characteristics |
 | :---: | :--- | :--- |
-| **`V2.7S` / `V2.7A` / `V2.7B` / `V2.7C`** | **1v1 Anti-Zoner Community-Clean AI (New in v2.1)** | Bans Dash-B spam, instant `22`, and lane-trap throws · Anti-zoner & 3-range trap mastery · Native dizzy mash · 4 emergent niches · optional Single-Lane mode · `~0.24 ms/step` CPU ONNX |
+| **`V3.0S` / `V3.0A` / `V3.0B` / `V3.0C`** | **Flagship In-Round Adaptive Clean 1v1 AI (New in v3.0)** | 16-dim in-round tactical memory ("Three-Strikes" adaptation) · Bans Dash-B spam, instant `22`, and lane-trap throws · Self-healing Single-Lane · Native dizzy mash · `~0.33 ms/step` CPU ONNX |
 | **`V1.5`** *(core `V5.0`)* | **Multi-Target Crowd Specialist** | Standalone 6M-param attention architecture built for `1v3`, `2v2`, and `4P FFA` |
 | **`V1.6`** *(core `V6.4`)* | **Unrestricted 4-Style 1v1 AI** | Allows full legacy Dash-B pressure across 4 distinct personas (Rushdown / Zoning / Trickster / Counter) |
 | **`CP`** | **1994 Original ROM CPU** | Native built-in game CPU (`SUPER / HARD / NORMAL / EASY`) |

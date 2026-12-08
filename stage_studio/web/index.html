@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>幽游白书 · 魔强统一战 — 地图工坊 (YYH Stage Studio)</title>
+  <script>if (location.search.includes("embedded=1")) document.documentElement.classList.add("yyh-embedded");</script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- TOP IDE HEADER -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">ST</div>
+      <div>
+        <div class="brand-title">YYH Stage Studio <span class="badge-ver">v1.0</span></div>
+        <div class="brand-sub">自定义双层高清舞台 · GPU 天气光影 · 实时 68000 地形机关工坊 (.yyhstage)</div>
+      </div>
+    </div>
+
+    <div class="project-bar">
+      <select id="projectSelect" class="select-ctrl" title="切换当前地图工程"></select>
+      <button id="btnNewProject" class="btn btn-ghost">＋ 新建地图</button>
+      <button id="btnImportStage" class="btn btn-secondary">📥 导入 .yyhstage</button>
+    </div>
+
+    <button id="auditPill" class="audit-pill" title="点击查看 5 维质量体检">🏅 质检 --</button>
+
+    <div class="top-actions">
+      <div class="agent-prompt-wrap" id="agentPromptWrap">
+        <button id="btnTopCopyPrompt" class="btn btn-agent-prompt" title="一键复制地图工坊 AI Agent 快速启动提示词（可粘贴给 Codex / Claude Code / Antigravity / Cursor）">🤖 复制提示词</button>
+        <button id="btnTopPromptMenu" class="btn btn-agent-prompt btn-agent-caret" title="选择提示词模板或按当前板块复制" aria-haspopup="true" aria-expanded="false">▾</button>
+        <div id="agentPromptMenu" class="agent-prompt-menu hidden" role="menu">
+          <div class="apm-head">选择地图工坊 AI Agent 快速启动提示词</div>
+          <button type="button" class="apm-item" data-prompt-preset="new_stage">
+            <span class="apm-title">🏯 原创双层舞台地图（全流程）</span>
+            <span class="apm-sub">2048×1024 双层无缝视差→9种GPU天气→8种68000机关→WAV BGM→OpenGL验收</span>
+          </button>
+          <button type="button" class="apm-item" data-prompt-preset="remix_stage">
+            <span class="apm-title">♻️ 导入已有 .yyhstage 二次魔改</span>
+            <span class="apm-sub">从 stage_mods/ 或本地导入已有地图，改造画布、光影、规则与地形机关</span>
+          </button>
+          <button type="button" class="apm-item" data-prompt-preset="section">
+            <span class="apm-title" id="apmSectionTitle">🎯 仅针对当前板块：舞台画布</span>
+            <span class="apm-sub">携带当前地图工程与板块焦点，让 Agent 精准调优本板块</span>
+          </button>
+          <div class="apm-sep"></div>
+          <button type="button" class="apm-item" data-prompt-preset="preview">
+            <span class="apm-title">👁️ 预览 / 自定义提示词…</span>
+            <span class="apm-sub">查看完整提示词并可补充场景主题/机关想法后再复制</span>
+          </button>
+        </div>
+      </div>
+      <button id="btnTopSave" class="btn btn-ghost" title="保存当前配置 (Ctrl+S)">💾 保存配置</button>
+      <button id="btnTopExport" class="btn btn-primary" title="打包导出零版权合规 .yyhstage 模组">📦 导出 .yyhstage</button>
+      <button id="btnTopInstall" class="btn btn-accent" title="一键安装到主启动器 stage_mods/（Mods 中心 & 场地栏立即可选）">⚡ 安装至启动器</button>
+      <button id="btnTopPlaytest" class="btn btn-purple" title="直接启动可见窗口并瞬间进入当前地图 1v1 实战（F5 重开 · Ctrl+F7 热重载 · Esc 退出）">▶ 实机试玩</button>
+      <button id="btnTopStopPlaytest" class="btn btn-danger hidden" title="一键关闭当前正在运行的实机试玩窗口">⏹ 关闭试玩</button>
+    </div>
+  </header>
+
+  <!-- MAIN SHELL -->
+  <div class="workspace-shell">
+    <!-- LEFT DOCK -->
+    <nav class="left-dock">
+      <button class="dock-btn active" data-tab="layers">
+        <span class="dock-icon">🏯</span>
+        <span class="dock-lbl">舞台画布</span>
+      </button>
+      <button class="dock-btn" data-tab="visual">
+        <span class="dock-icon">🌦️</span>
+        <span class="dock-lbl">光影天气</span>
+      </button>
+      <button class="dock-btn" data-tab="gimmicks">
+        <span class="dock-icon">⚡</span>
+        <span class="dock-lbl">地形机关</span>
+      </button>
+      <button class="dock-btn" data-tab="audio">
+        <span class="dock-icon">🎵</span>
+        <span class="dock-lbl">音乐底板</span>
+      </button>
+      <button class="dock-btn" data-tab="publish">
+        <span class="dock-icon">🚀</span>
+        <span class="dock-lbl">质检发布</span>
+      </button>
+    </nav>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-stage">
+      <!-- EMPTY HERO STATE -->
+      <section id="emptyState" class="empty-hero hidden">
+        <div class="empty-card">
+          <div class="empty-icon">🏯</div>
+          <h2>欢迎来到 YYH 地图工坊 (Stage Studio)</h2>
+          <p class="muted-text">
+            打造 100% 零版权合规的全新战斗舞台 <code>.yyhstage</code>：支持 <strong>2048×1024 双层无缝视差画布</strong>、
+            <strong>9 种 60fps GPU 天气粒子着色器</strong>、<strong>8 种真实 68000 WRAM 地形机关</strong>（灵力涌泉 / 岩浆灼烧 / 弹射跳板 / 天雷轰击 / 寒冰滑道 / 狂暴祭坛）以及自定义循环 WAV BGM，一键安装进启动器「Mods 扩展中心」与「对战场地」下拉栏！
+          </p>
+          <div class="empty-actions">
+            <button id="btnHeroNew" class="btn btn-primary btn-lg">＋ 一键生成主题新地图</button>
+            <button id="btnHeroImport" class="btn btn-secondary btn-lg">📥 导入已有 .yyhstage 二次编辑</button>
+            <button id="btnHeroCopyPrompt" class="btn btn-agent-prompt-hero btn-lg">🤖 复制 Agent 快速启动提示词</button>
+          </div>
+          <div id="romStatusChip" class="rom-chip">正在检测引擎与本机认证 ROM 状态...</div>
+        </div>
+      </section>
+
+      <!-- WORKSPACE SPLIT: LEFT LIVE 60FPS ARENA CANVAS + RIGHT TAB INSPECTOR -->
+      <div id="studioBody" class="studio-split hidden">
+        <!-- LEFT/CENTER: PERMANENT LIVE 1280x768 STAGE PREVIEWER -->
+        <section class="preview-column">
+          <div class="preview-toolbar">
+            <div class="toolbar-group">
+              <span class="chip-title" id="stageHeaderName">未命名地图</span>
+              <span class="chip-tag mono" id="stageHeaderMeta">base=06 · 0 机关</span>
+            </div>
+            <div class="toolbar-group">
+              <label class="chk-inline"><input type="checkbox" id="chkAutoPan" checked /> 自动视差巡航</label>
+              <label class="chk-inline"><input type="checkbox" id="chkShowSeam" /> 接缝居中(+50%)</label>
+              <label class="chk-inline"><input type="checkbox" id="chkShowSafe" /> 安全区线框</label>
+              <label class="chk-inline"><input type="checkbox" id="chkShowZones" checked /> 显示机关区</label>
+              <select id="selLightSim" class="select-xs" title="模拟局内打光状态">
+                <option value="normal">☀ 正常打光</option>
+                <option value="super">🌙 必杀压暗</option>
+                <option value="flash">⚡ 受击闪白</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="canvas-stage-wrap">
+            <canvas id="stageCanvas" width="1280" height="768"></canvas>
+            <div class="canvas-hint-bar">
+              <div class="scroll-ctrl">
+                <span>镜头卷轴 X:</span>
+                <input type="range" id="rngCamX" min="0" max="2048" value="384" />
+                <span id="lblCamX" class="mono">384px</span>
+              </div>
+              <span class="muted-xs">点击画布中的发光地形机关可直接选中编辑 · 游戏中按 Ctrl+F7 免重启热重载</span>
+            </div>
+          </div>
+
+          <!-- QUICK METADATA STRIP UNDER CANVAS -->
+          <div class="meta-strip">
+            <div class="meta-field">
+              <label>中文地图名</label>
+              <input id="inpNameZh" class="input-ctrl" placeholder="如：焦热魔界 · 熔岩火山口" />
+            </div>
+            <div class="meta-field">
+              <label>English Name</label>
+              <input id="inpNameEn" class="input-ctrl" placeholder="Volcanic Caldera" />
+            </div>
+            <div class="meta-field meta-sm">
+              <label>版本</label>
+              <input id="inpVersion" class="input-ctrl" placeholder="1.0" />
+            </div>
+            <div class="meta-field meta-sm">
+              <label>作者</label>
+              <input id="inpAuthor" class="input-ctrl" placeholder="Community" />
+            </div>
+            <div class="meta-field meta-grow">
+              <label>地图简介</label>
+              <input id="inpDesc" class="input-ctrl" placeholder="特色地形、光影与玩法简介..." />
+            </div>
+          </div>
+        </section>
+
+        <!-- RIGHT INSPECTOR PANEL (5 TABS) -->
+        <aside class="inspector-column">
+          <!-- TAB 1: LAYERS & PROCEDURAL ART -->
+          <div id="tab-layers" class="tab-panel active">
+            <div class="panel-section">
+              <div class="sec-head">
+                <span>📐 离线参数/玩法预设模板（可选快速起稿）</span>
+              </div>
+              <div id="themeGrid" class="theme-grid"></div>
+              <div class="row-gap mt-6">
+                <label class="chk-inline"><input type="checkbox" id="chkThemeApplyRules" checked /> 同时应用该主题配套天气与机关</label>
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <div class="sec-head">
+                <span>🖼️ 双层画布上传与精修（支持 PNG / JPG）</span>
+                <a class="btn btn-xs btn-ghost" href="/api/v1/blueprint.png" download="yyh_stage_blueprint_2048x1024.png">📐 下载安全区标尺图</a>
+              </div>
+
+              <!-- Plane B card -->
+              <div class="layer-card">
+                <div class="layer-head">
+                  <strong>Plane B · 远景天空层 (2048×1024 RGB)</strong>
+                  <span id="infoPlaneB" class="muted-xs mono">--</span>
+                </div>
+                <div class="layer-actions">
+                  <label class="btn btn-xs btn-primary file-btn">上传远景<input type="file" id="filePlaneB" accept="image/*" hidden /></label>
+                  <button class="btn btn-xs btn-secondary" data-proc="plane_b:seamless">🔄 水平无缝融合</button>
+                  <button class="btn btn-xs btn-ghost" data-proc="plane_b:grade_dim">🌗 压暗提对比</button>
+                  <button class="btn btn-xs btn-ghost" data-proc="plane_b:resize_2048">📐 标准化 2048</button>
+                </div>
+              </div>
+
+              <!-- Plane A card -->
+              <div class="layer-card">
+                <div class="layer-head">
+                  <strong>Plane A · 前景地面与建筑层 (2048×1024 RGBA)</strong>
+                  <span id="infoPlaneA" class="muted-xs mono">--</span>
+                </div>
+                <div class="layer-actions">
+                  <label class="btn btn-xs btn-primary file-btn">上传前景<input type="file" id="filePlaneA" accept="image/*" hidden /></label>
+                  <button class="btn btn-xs btn-accent" data-proc="plane_a:strip_sky">✂️ 一键抠除天空</button>
+                  <button class="btn btn-xs btn-secondary" data-proc="plane_a:seamless">🔄 水平无缝融合</button>
+                  <button class="btn btn-xs btn-ghost" data-proc="plane_a:resize_2048">📐 标准化 2048</button>
+                </div>
+              </div>
+
+              <!-- Optional Overlay card -->
+              <div class="layer-card">
+                <div class="layer-head">
+                  <strong>Overlay · 可选前景氛围叠层 (1280×768 RGBA)</strong>
+                  <span id="infoOverlay" class="muted-xs mono">未配置</span>
+                </div>
+                <div class="layer-actions">
+                  <label class="btn btn-xs btn-ghost file-btn">上传叠层 PNG<input type="file" id="fileOverlay" accept="image/*" hidden /></label>
+                  <button id="btnDelOverlay" class="btn btn-xs btn-danger">清除叠层</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: ATMOSPHERE, SHADERS & WEATHER -->
+          <div id="tab-visual" class="tab-panel">
+            <div class="panel-section">
+              <div class="sec-head"><span>🎥 双层视差与自动流动背景</span></div>
+              <div class="slider-row">
+                <label>前景卷轴倍率 (Plane A)</label>
+                <input type="range" id="rngScrollA" min="0" max="2.0" step="0.05" />
+                <span id="valScrollA" class="mono">1.00</span>
+              </div>
+              <div class="slider-row">
+                <label>远景视差倍率 (Plane B)</label>
+                <input type="range" id="rngScrollB" min="0" max="2.0" step="0.05" />
+                <span id="valScrollB" class="mono">0.55</span>
+              </div>
+              <div class="slider-row">
+                <label>远景云层/岩浆自动流速 (px/s)</label>
+                <input type="range" id="rngAutoScrollB" min="-40" max="40" step="0.5" />
+                <span id="valAutoScrollB" class="mono">0.0</span>
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <div class="sec-head"><span>🌦️ 60fps GPU 实时天气与粒子着色器</span></div>
+              <div class="form-grid-2">
+                <div>
+                  <label class="block-lbl">天气粒子类型</label>
+                  <select id="selWeatherType" class="select-ctrl full-w"></select>
+                </div>
+                <div>
+                  <label class="block-lbl">粒子主色调</label>
+                  <input type="color" id="colWeather" class="color-ctrl full-w" value="#ff7a29" />
+                </div>
+              </div>
+              <div class="slider-row mt-8">
+                <label>天气粒子密度 / 强度</label>
+                <input type="range" id="rngWeatherInt" min="0" max="1.8" step="0.05" />
+                <span id="valWeatherInt" class="mono">0.80</span>
+              </div>
+              <div class="slider-row">
+                <label>天气流动速度</label>
+                <input type="range" id="rngWeatherSpd" min="0.2" max="2.5" step="0.05" />
+                <span id="valWeatherSpd" class="mono">1.00</span>
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <div class="sec-head"><span>🌅 环境调色、地面雾效与暗角</span></div>
+              <div class="form-grid-2">
+                <div>
+                  <label class="block-lbl">环境光色偏 (Tint)</label>
+                  <input type="color" id="colTint" class="color-ctrl full-w" value="#ffffff" />
+                </div>
+                <div>
+                  <label class="block-lbl">低空雾效色 (Fog)</label>
+                  <input type="color" id="colFog" class="color-ctrl full-w" value="#24120c" />
+                </div>
+              </div>
+              <div class="slider-row mt-8">
+                <label>亮度 (Brightness)</label>
+                <input type="range" id="rngBright" min="0.4" max="1.6" step="0.02" />
+                <span id="valBright" class="mono">1.00</span>
+              </div>
+              <div class="slider-row">
+                <label>对比度 (Contrast)</label>
+                <input type="range" id="rngContrast" min="0.5" max="1.6" step="0.02" />
+                <span id="valContrast" class="mono">1.00</span>
+              </div>
+              <div class="slider-row">
+                <label>饱和度 (Saturation)</label>
+                <input type="range" id="rngSat" min="0.0" max="1.8" step="0.02" />
+                <span id="valSat" class="mono">1.00</span>
+              </div>
+              <div class="slider-row">
+                <label>氛围雾浓度 (Fog)</label>
+                <input type="range" id="rngFogStr" min="0" max="0.7" step="0.02" />
+                <span id="valFogStr" class="mono">0.00</span>
+              </div>
+              <div class="slider-row">
+                <label>电影暗角 (Vignette)</label>
+                <input type="range" id="rngVig" min="0" max="0.8" step="0.02" />
+                <span id="valVig" class="mono">0.12</span>
+              </div>
+              <div class="row-gap mt-8">
+                <label class="chk-inline"><input type="checkbox" id="chkShowZoneOverlay" /> 局内显示机关调试框（默认关闭，保持纯手绘观感）</label>
+                <label class="chk-inline"><input type="checkbox" id="chkShowStageBanner" /> 开局显示地图名横幅</label>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: ARENA PHYSICS & TERRAIN GIMMICKS -->
+          <div id="tab-gimmicks" class="tab-panel">
+            <div class="panel-section">
+              <div class="sec-head"><span>⚙️ 场地全局物理与特殊规则（实机 68000 WRAM 生效）</span></div>
+              <div class="form-grid-2">
+                <div>
+                  <label class="block-lbl">战线模式 (Lane Mode)</label>
+                  <select id="selLaneMode" class="select-ctrl full-w">
+                    <option value="dual">经典双线对战 (Dual)</option>
+                    <option value="single_front">🔒 锁定前线 (单线决斗)</option>
+                    <option value="single_back">🔒 锁定后线 (远景单线)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block-lbl">开局初始灵力 (%)</label>
+                  <input type="number" id="numStartSp" class="input-ctrl full-w" min="0" max="100" step="5" value="0" />
+                </div>
+              </div>
+              <div class="slider-row mt-8">
+                <label>重力倍率 (0.5=低重浮空 · 1.5=重压)</label>
+                <input type="range" id="rngGravity" min="0.5" max="1.6" step="0.05" />
+                <span id="valGravity" class="mono">1.00×</span>
+              </div>
+              <div class="slider-row">
+                <label>全域横风 (-左吹 / +右吹)</label>
+                <input type="range" id="rngWind" min="-3.0" max="3.0" step="0.1" />
+                <span id="valWind" class="mono">0.0</span>
+              </div>
+              <div class="slider-row">
+                <label>被动灵力回复 (SP/秒)</label>
+                <input type="range" id="rngSpRegen" min="-15" max="45" step="1" />
+                <span id="valSpRegen" class="mono">0</span>
+              </div>
+              <div class="slider-row">
+                <label>被动生命回复/灼烧 (HP/秒)</label>
+                <input type="range" id="rngHpRegen" min="-12" max="15" step="0.5" />
+                <span id="valHpRegen" class="mono">0.0</span>
+              </div>
+              <div class="form-grid-2 mt-6">
+                <div>
+                  <label class="block-lbl">铁笼左边界 (0.0~0.35)</label>
+                  <input type="number" id="numCageL" class="input-ctrl full-w" min="0" max="0.35" step="0.02" value="0" />
+                </div>
+                <div>
+                  <label class="block-lbl">铁笼右边界 (0.65~1.0)</label>
+                  <input type="number" id="numCageR" class="input-ctrl full-w" min="0.65" max="1.0" step="0.02" value="1" />
+                </div>
+              </div>
+              <div class="row-gap mt-8">
+                <label class="chk-inline"><input type="checkbox" id="chkRedHpMode" /> 🔥 永久红血绝杀模式 (开局即发红血超杀)</label>
+                <label class="chk-inline"><input type="checkbox" id="chkHpLethal" /> 地形掉血可致死</label>
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <div class="sec-head">
+                <span>⚡ 交互式地形机关 (<span id="lblGimCount">0</span>/8)</span>
+                <button id="btnAddGimmick" class="btn btn-xs btn-primary">＋ 添加机关</button>
+              </div>
+              <div id="gimmickList" class="gimmick-list"></div>
+
+              <!-- Selected Gimmick Editor -->
+              <div id="gimmickEditor" class="gimmick-editor hidden">
+                <div class="sec-head">
+                  <strong id="gimEditTitle">编辑机关</strong>
+                  <button id="btnDelGimmick" class="btn btn-xs btn-danger">删除</button>
+                </div>
+                <div class="form-grid-2">
+                  <div>
+                    <label class="block-lbl">机关类型</label>
+                    <select id="selGimType" class="select-ctrl full-w"></select>
+                  </div>
+                  <div>
+                    <label class="block-lbl">机关名称</label>
+                    <input id="inpGimName" class="input-ctrl full-w" />
+                  </div>
+                  <div>
+                    <label class="block-lbl">生效战线</label>
+                    <select id="selGimLane" class="select-ctrl full-w">
+                      <option value="both">前+后双线 (Both)</option>
+                      <option value="front">仅前线 (Front)</option>
+                      <option value="back">仅后线 (Back)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block-lbl">地面发光色</label>
+                    <input type="color" id="colGimColor" class="color-ctrl full-w" />
+                  </div>
+                </div>
+                <div class="slider-row mt-8">
+                  <label>左边界 X (0~1)</label>
+                  <input type="range" id="rngGimX0" min="0" max="0.94" step="0.01" />
+                  <span id="valGimX0" class="mono">0.35</span>
+                </div>
+                <div class="slider-row">
+                  <label>右边界 X (0~1)</label>
+                  <input type="range" id="rngGimX1" min="0.06" max="1.0" step="0.01" />
+                  <span id="valGimX1" class="mono">0.65</span>
+                </div>
+                <div class="form-grid-3 mt-6">
+                  <div>
+                    <label class="block-lbl">强度 (Power)</label>
+                    <input type="number" id="numGimPower" class="input-ctrl full-w" step="0.5" />
+                  </div>
+                  <div>
+                    <label class="block-lbl">周期帧 (0=常驻)</label>
+                    <input type="number" id="numGimInterval" class="input-ctrl full-w" min="0" max="1800" step="30" />
+                  </div>
+                  <div>
+                    <label class="block-lbl">激活帧数</label>
+                    <input type="number" id="numGimActive" class="input-ctrl full-w" min="15" max="1800" step="15" />
+                  </div>
+                </div>
+                <p id="gimTypeDesc" class="muted-xs mt-6"></p>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: BASE STAGE & CUSTOM BGM -->
+          <div id="tab-audio" class="tab-panel">
+            <div class="panel-section">
+              <div class="sec-head"><span>🏛️ 原版基础舞台底板（决定默认 1994 MD BGM 与相机曲线）</span></div>
+              <select id="selBaseStage" class="select-ctrl full-w"></select>
+              <p id="lblBaseStageNote" class="muted-xs mt-6"></p>
+            </div>
+
+            <div class="panel-section">
+              <div class="sec-head">
+                <span>🎵 自定义循环战斗 BGM (支持 WAV / MP3 / OGG / FLAC)</span>
+                <span id="infoBgm" class="muted-xs mono">使用原版 MD 配乐</span>
+              </div>
+              <div class="row-gap">
+                <label class="btn btn-xs btn-primary file-btn">上传本地配乐<input type="file" id="fileBgm" accept=".wav,.mp3,.ogg,.flac,.m4a,audio/*" hidden /></label>
+                <button id="btnDelBgm" class="btn btn-xs btn-danger">恢复原版配乐</button>
+              </div>
+              <p class="muted-xs mt-6">支持本地上传任意 WAV / MP3 / OGG / FLAC 曲目（自动标准化为 44.1kHz 立体声）；引擎内置 SMPS-68K 精准静音，开启自定义 BGM 时会自动关闭原版背景音乐并 100% 保留原版拳脚/灵丸打击与角色语音。</p>
+              <audio id="bgmPlayer" controls class="bgm-player hidden mt-8"></audio>
+
+              <div class="mt-8">
+                <label class="block-lbl">音频模式</label>
+                <select id="selBgmMode" class="select-ctrl full-w">
+                  <option value="vanilla">原版 1994 MD 原声带 + 音效（不加载自定义 BGM）</option>
+                  <option value="mix">自定义 BGM + 自动关闭原版音乐，保留全部打击与语音（推荐）</option>
+                  <option value="override">纯自定义 BGM（关闭全部原版音效与语音）</option>
+                </select>
+              </div>
+              <div class="slider-row mt-8">
+                <label>自定义 BGM 音量</label>
+                <input type="range" id="rngBgmVol" min="0" max="1.2" step="0.05" />
+                <span id="valBgmVol" class="mono">0.78</span>
+              </div>
+              <div class="slider-row">
+                <label>原版打击与角色语音音量 (SFX)</label>
+                <input type="range" id="rngCoreMix" min="0" max="1.2" step="0.05" />
+                <span id="valCoreMix" class="mono">0.95</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 5: AUDIT, HEADLESS VERIFY & PUBLISH -->
+          <div id="tab-publish" class="tab-panel">
+            <div class="panel-section">
+              <div class="sec-head">
+                <span>🏅 5 维质量体检与零 ROM 合规门禁</span>
+                <button id="btnReAudit" class="btn btn-xs btn-ghost">重新体检</button>
+              </div>
+              <div id="auditSummary" class="audit-summary"></div>
+              <div id="auditList" class="audit-list"></div>
+            </div>
+
+            <div class="panel-section">
+              <div class="sec-head"><span>📸 真实 OpenGL 3.3 实机抓拍验收</span></div>
+              <div class="form-grid-2">
+                <div>
+                  <label class="block-lbl">1P 测试角色</label>
+                  <select id="selTestP1" class="select-ctrl full-w">
+                    <option value="yusuke">浦饭幽助 (Yusuke)</option>
+                    <option value="hiei">飞影 (Hiei)</option>
+                    <option value="kurama">藏马 (Kurama)</option>
+                    <option value="kuwabara">桑原 (Kuwabara)</option>
+                    <option value="sensui">仙水 (Sensui)</option>
+                    <option value="toguro">户愚吕弟 (Toguro)</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="block-lbl">2P 测试对手</label>
+                  <select id="selTestP2" class="select-ctrl full-w">
+                    <option value="toguro">户愚吕弟 (Toguro)</option>
+                    <option value="hiei">飞影 (Hiei)</option>
+                    <option value="sensui">仙水 (Sensui)</option>
+                    <option value="yusuke">浦饭幽助 (Yusuke)</option>
+                    <option value="jin">阵 (Jin)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="row-gap mt-8">
+                <button id="btnHeadlessShot" class="btn btn-primary">📸 一键无头实机抓拍 & 机关验收</button>
+                <button id="btnLivePlaytest" class="btn btn-purple">🎮 启动交互式真机窗口</button>
+              </div>
+              <div id="verifyResultBox" class="verify-box hidden mt-8">
+                <div id="verifyMetrics" class="muted-xs mono"></div>
+                <img id="verifyShotImg" class="verify-shot mt-6" alt="OpenGL 3.3 实机验收截图" />
+              </div>
+            </div>
+
+            <div class="panel-section">
+              <div class="sec-head"><span>🚀 导出、安装与社区订阅源</span></div>
+              <div class="row-gap">
+                <button id="btnPubInstall" class="btn btn-accent">⚡ 安装到启动器并设为当前场地</button>
+                <button id="btnPubExport" class="btn btn-primary">📦 下载 .yyhstage</button>
+                <button id="btnPubFeed" class="btn btn-secondary">🌐 生成 feed.json</button>
+              </div>
+              <textarea id="feedOut" class="code-area hidden mt-8" rows="7" readonly></textarea>
+              <div class="api-links mt-8">
+                <span>AI Agent API：</span>
+                <a href="/api/v1/agent-guide" target="_blank">/api/v1/agent-guide</a> ·
+                <a href="/api/v1/openapi.json" target="_blank">/api/v1/openapi.json</a> ·
+                <a href="/api/v1/catalog" target="_blank">/api/v1/catalog</a>
+              </div>
+              <div class="row-gap mt-8">
+                <button id="btnPubCopyPrompt" class="btn btn-xs btn-accent">📋 复制 AI Agent 快速启动提示词</button>
+                <button id="btnPubPreviewPrompt" class="btn btn-xs btn-ghost">👁️ 预览提示词</button>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </main>
+  </div>
+
+  <!-- MODAL: NEW PROJECT -->
+  <div id="modalNew" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>＋ 新建自定义地图工程</h3>
+        <button class="btn-icon" data-close="modalNew">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="block-lbl">工程 ID（英文/数字/下划线，用作 .yyhstage 文件名）</label>
+        <input id="newProjId" class="input-ctrl full-w" placeholder="例如：volcanic_caldera" />
+        <div class="form-grid-2 mt-8">
+          <div>
+            <label class="block-lbl">地图中文名</label>
+            <input id="newProjNameZh" class="input-ctrl full-w" placeholder="焦热魔界 · 熔岩火山口" />
+          </div>
+          <div>
+            <label class="block-lbl">作者署名</label>
+            <input id="newProjAuthor" class="input-ctrl full-w" value="Community" />
+          </div>
+        </div>
+        <label class="block-lbl mt-8">初始主题模板（一键生成 2048×1024 无缝底图 + 配套光影与机关）</label>
+        <select id="newProjTheme" class="select-ctrl full-w"></select>
+        <label class="chk-inline mt-8"><input type="checkbox" id="newProjOverwrite" /> 如已存在同名工程则覆盖</label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalNew">取消</button>
+        <button id="btnConfirmNew" class="btn btn-primary">创建地图工程</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: IMPORT .yyhstage -->
+  <div id="modalImport" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>📥 导入已有 .yyhstage 二次编辑</h3>
+        <button class="btn-icon" data-close="modalImport">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="block-lbl">方式一：从启动器已安装的 stage_mods/ 直接导入</label>
+        <select id="impInstalledSel" class="select-ctrl full-w"></select>
+        <hr class="sep" />
+        <label class="block-lbl">方式二：选择本地 .yyhstage 压缩包文件</label>
+        <input type="file" id="impLocalFile" accept=".yyhstage,.zip" class="input-ctrl full-w" />
+        <label class="block-lbl mt-8">新工程 ID（留空则沿用原地图 ID）</label>
+        <input id="impNewId" class="input-ctrl full-w" placeholder="my_stage_remix" />
+        <label class="chk-inline mt-8"><input type="checkbox" id="impOverwrite" checked /> 覆盖同名工程</label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalImport">取消</button>
+        <button id="btnConfirmImport" class="btn btn-primary">立即导入解包</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AI AGENT QUICK-START PROMPT PREVIEW -->
+  <div id="modalAgentPrompt" class="modal-backdrop hidden">
+    <div class="modal-card modal-prompt-wide">
+      <div class="modal-head">
+        <h3>🤖 地图工坊 · AI Agent 快速启动提示词</h3>
+        <button class="btn-icon" data-close="modalAgentPrompt">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted-xs" style="margin:0 0 8px">复制下方提示词发给你的 AI Agent（Codex / Claude Code / Antigravity / Cursor 等），可在末尾补充你的舞台主题、天气与机关想法。</p>
+        <div class="apm-tabs" id="stagePromptModalTabs">
+          <button type="button" class="btn btn-xs btn-ghost active" data-mp="new_stage">🏯 原创舞台全流程</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-mp="remix_stage">♻️ 导入二次魔改</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-mp="section" id="btnModalPresetSection">🎯 当前板块：舞台画布</button>
+        </div>
+        <textarea id="txtAgentPromptModal" class="code-area" rows="14" style="width:100%;font-size:12px;line-height:1.5"></textarea>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" data-close="modalAgentPrompt">关闭</button>
+        <button id="btnCopyAgentPromptModal" class="btn btn-primary">📋 一键复制提示词</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

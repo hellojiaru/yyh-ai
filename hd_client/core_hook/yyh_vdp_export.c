@@ -102,3 +102,57 @@ YYH_EXPORT void yyh_gpgx_get_vdp_state(YYH_VdpState *out) {
     }
     out->reserved = 0;
 }
+
+/* Extended rollback determinism context: captures Genesis-Plus-GX runtime fields that
+ * stock state_save()/state_load() omit or reset (notably v_counter, which vdp_reset()
+ * sets to bitmap.viewport.h causing the first post-unserialize frame to skip VINT!). */
+typedef struct {
+    uint16_t v_counter;
+    uint8_t  odd_frame;
+    uint8_t  interlaced;
+    uint8_t  im2_flag;
+    uint8_t  pad0[3];
+    uint32_t mcycles_vdp;
+    uint32_t dma_endCycles;
+    uint32_t hvc_latch;
+    int32_t  viewport_changed;
+    int32_t  m68k_refresh_cycles;
+    uint32_t m68k_poll_pc;
+    uint32_t m68k_poll_cycle;
+    uint32_t m68k_poll_detected;
+    uint32_t m68k_pref_addr;
+    uint32_t m68k_pref_data;
+} YYH_CoreExtState;
+
+YYH_EXPORT void yyh_gpgx_save_ext_state(YYH_CoreExtState *out) {
+    if (!out) return;
+    out->v_counter           = v_counter;
+    out->odd_frame           = odd_frame;
+    out->interlaced          = interlaced;
+    out->im2_flag            = im2_flag;
+    out->pad0[0] = out->pad0[1] = out->pad0[2] = 0;
+    out->mcycles_vdp         = mcycles_vdp;
+    out->dma_endCycles       = dma_endCycles;
+    out->hvc_latch           = hvc_latch;
+    out->viewport_changed    = bitmap.viewport.changed;
+    out->m68k_refresh_cycles = m68k.refresh_cycles;
+    out->m68k_poll_pc        = m68k.poll.pc;
+    out->m68k_poll_cycle     = m68k.poll.cycle;
+    out->m68k_poll_detected  = m68k.poll.detected;
+    out->m68k_pref_addr      = m68k.pref_addr;
+    out->m68k_pref_data      = m68k.pref_data;
+}
+
+YYH_EXPORT void yyh_gpgx_load_ext_state(const YYH_CoreExtState *in) {
+    if (!in) return;
+    /* Restore ONLY exact VDP/68k timing counters omitted by stock state_load().
+     * Do NOT overwrite bitmap.viewport.changed, m68k.poll, or m68k.pref_addr (which
+     * m68k_set_reg(PC) intentionally invalidates to force clean opcode prefetch)! */
+    v_counter           = in->v_counter;
+    odd_frame           = in->odd_frame;
+    interlaced          = in->interlaced;
+    im2_flag            = in->im2_flag;
+    dma_endCycles       = in->dma_endCycles;
+    hvc_latch           = in->hvc_latch;
+    m68k.refresh_cycles = in->m68k_refresh_cycles;
+}

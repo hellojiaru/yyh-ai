@@ -1,0 +1,224 @@
+"""High-performance Async UDP Relay for YYH-NET v1 Rollback Netplay.
+
+Routes tiny ~50-byte session-tagged rollback packets between matched players & spectators
+without ever touching, storing, or inspecting any game ROM or Mod assets.
+Tracks per-seat packet liveness for Ranked disconnect / rage-quit adjudication.
+"""
+from __future__ import annotations
+
+import asyncio
+import struct
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+YYH_NET_MAGIC = b"YYHN"
+YYH_NET_PROTO_VER = 1
+YYH_NET_HDR_SIZE = 24
+
+NET_MSG_HELLO = 1
+NET_MSG_HELLO_ACK = 2
+NET_MSG_INPUT = 3
+NET_MSG_PING = 4
+NET_MSG_PONG = 5
+NET_MSG_BYE = 6
+NET_MSG_RELAY_REG = 7
+NET_MSG_RELAY_ACK = 8
+
+
+@dataclass
+class RelayEndpoint:
+    seat: int
+    addr: tuple[str, int]
+    first_seen: float
+    last_seen: float
+    packets_in: int = 0
+    bytes_in: int = 0
+    saw_bye: bool = False
+
+
+@dataclass
+class RelaySession:
+    token_hex: str
+    token_bytes: bytes
+    match_id: str
+    player_count: int = 2
+    created_at: float = field(default_factory=time.time)
+    last_activity: float = field(default_factory=time.time)
+    seats: dict[int, RelayEndpoint] = field(default_factory=dict)
+    spectators: dict[tuple[str, int], float] = field(default_factory=dict)
+    cached_hellos: dict[int, bytes] = field(default_factory=dict)
+    input_history: list[bytes] = field(default_factory=list)
+    total_packets: int = 0
+    total_bytes: int = 0
+
+    def peer_mask(self) -> int:
+        m = 0
+        for s in self.seats:
+            if 0 <= s < 4:
+                m |= (1 << s)
+        return m
+
+
+class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
+    def __init__(self) -> None:
+        self.transport: asyncio.DatagramTransport | None = None
+        self.sessions: dict[bytes, RelaySession] = {}
+        self.total_packets_forwarded: int = 0
+        self.total_bytes_forwarded: int = 0
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def register_session(self, token_hex: str, match_id: str, player_count: int = 2) -> RelaySession:
+        tok_b = bytes.fromhex(token_hex)
+        if len(tok_b) != 16:
+            raise ValueError("session_token must be 32 hex chars (16 bytes)")
+        sess = RelaySession(
+            token_hex=token_hex.lower(),
+            token_bytes=tok_b,
+            match_id=match_id,
+            player_count=player_count,
+        )
+        self.sessions[tok_b] = sess
+        return sess
+
+    def unregister_session(self, token_hex: str) -> None:
+        try:
+            self.sessions.pop(bytes.fromhex(token_hex), None)
+        except ValueError:
+            pass
+
+    def prune_stale(self, max_idle_sec: float = 900.0) -> int:
+        now = time.time()
+        stale = [k for k, s in self.sessions.items() if now - s.last_activity > max_idle_sec]
+        for k in stale:
+            self.sessions.pop(k, None)
+        return len(stale)
+
+    def get_session_liveness(self, token_hex: str) -> dict[str, Any]:
+        try:
+            sess = self.sessions.get(bytes.fromhex(token_hex))
+        except ValueError:
+            sess = None
+        if sess is None:
+            return {"exists": False, "seats": {}}
+        now = time.time()
+        return {
+            "exists": True,
+            "match_id": sess.match_id,
+            "total_packets": sess.total_packets,
+            "total_bytes": sess.total_bytes,
+            "spectator_count": len(sess.spectators),
+            "seats": {
+                str(seat): {
+                    "packets_in": ep.packets_in,
+                    "bytes_in": ep.bytes_in,
+                    "last_seen": ep.last_seen,
+                    "idle_sec": round(max(0.0, now - ep.last_seen), 3),
+                    "saw_bye": ep.saw_bye,
+                }
+                for seat, ep in sess.seats.items()
+            },
+        }
+
+    def get_stats(self) -> dict[str, Any]:
+        return {
+            "active_sessions": len(self.sessions),
+            "total_packets_forwarded": self.total_packets_forwarded,
+            "total_bytes_forwarded": self.total_bytes_forwarded,
+        }
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        if len(data) < YYH_NET_HDR_SIZE or self.transport is None:
+            return
+        if data[:4] != YYH_NET_MAGIC or data[4] != YYH_NET_PROTO_VER:
+            return
+
+        msg_type = data[5]
+        sender_seat = data[6]
+        token_b = data[8:24]
+
+        sess = self.sessions.get(token_b)
+        if sess is None:
+            return
+
+        now = time.time()
+        sess.last_activity = now
+        sess.total_packets += 1
+        sess.total_bytes += len(data)
+
+        # Register / refresh sender endpoint
+        is_new_spec = False
+        if sender_seat == 0xFF:
+            is_new_spec = addr not in sess.spectators
+            sess.spectators[addr] = now
+        elif sender_seat < 4:
+            ep = sess.seats.get(sender_seat)
+            if ep is None:
+                ep = RelayEndpoint(seat=sender_seat, addr=addr, first_seen=now, last_seen=now)
+                sess.seats[sender_seat] = ep
+            else:
+                ep.addr = addr
+                ep.last_seen = now
+            ep.packets_in += 1
+            ep.bytes_in += len(data)
+            if msg_type == NET_MSG_BYE:
+                ep.saw_bye = True
+
+        # Handle Relay Registration ACK
+        if msg_type == NET_MSG_RELAY_REG:
+            seq = struct.unpack_from("<I", data, 28)[0] if len(data) >= 32 else 0
+            ack = bytearray(32)
+            ack[0:4] = YYH_NET_MAGIC
+            ack[4] = YYH_NET_PROTO_VER
+            ack[5] = NET_MSG_RELAY_ACK
+            ack[6] = 0xFE
+            ack[7] = 0x02  # relay_forwarded bit
+            ack[8:24] = token_b
+            ack[24] = sess.player_count
+            ack[25] = sess.peer_mask()
+            struct.pack_into("<HI", ack, 26, 0, seq)
+            self.transport.sendto(bytes(ack), addr)
+            # Replay cached player HELLOs + early inputs to spectators so even late-joining specs sync from Frame 0!
+            if sender_seat == 0xFF:
+                for h_pkt in sess.cached_hellos.values():
+                    self.transport.sendto(h_pkt, addr)
+                if is_new_spec and sess.input_history:
+                    for hist_pkt in sess.input_history:
+                        self.transport.sendto(hist_pkt, addr)
+            return
+
+        # Spectators are receive-only
+        if sender_seat == 0xFF:
+            return
+
+        # Forward to all other player seats in this session
+        fwd = bytearray(data)
+        fwd[7] |= 0x02  # mark relay_forwarded
+        fwd_bytes = bytes(fwd)
+
+        if msg_type in (NET_MSG_HELLO, NET_MSG_HELLO_ACK) and sender_seat < 4:
+            sess.cached_hellos[sender_seat] = fwd_bytes
+        elif msg_type == NET_MSG_INPUT and len(sess.input_history) < 20000:
+            sess.input_history.append(fwd_bytes)
+
+        for other_seat, other_ep in list(sess.seats.items()):
+            if other_seat == sender_seat:
+                continue
+            self.transport.sendto(fwd_bytes, other_ep.addr)
+            self.total_packets_forwarded += 1
+            self.total_bytes_forwarded += len(fwd_bytes)
+
+        # Fan-out confirmed/redundant input & handshake frames to live spectators!
+        if sess.spectators and msg_type in (NET_MSG_HELLO, NET_MSG_HELLO_ACK, NET_MSG_INPUT, NET_MSG_BYE):
+            dead_specs = []
+            for spec_addr, spec_ts in list(sess.spectators.items()):
+                if now - spec_ts > 30.0:
+                    dead_specs.append(spec_addr)
+                    continue
+                self.transport.sendto(fwd_bytes, spec_addr)
+                self.total_packets_forwarded += 1
+                self.total_bytes_forwarded += len(fwd_bytes)
+            for ds in dead_specs:
+                sess.spectators.pop(ds, None)

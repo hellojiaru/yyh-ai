@@ -455,12 +455,23 @@ def compile_project_voice_bank(
     }
 
 
-def preview_slot_wav_bytes(voices_dir: Path, slot_cfg: dict[str, Any], slot: int, mode: str = "dpcm") -> bytes:
+def preview_slot_wav_bytes(
+    voices_dir: Path,
+    slot_cfg: dict[str, Any],
+    slot: int,
+    mode: str = "dpcm",
+    wav_filename: str | None = None,
+) -> bytes:
     """Return browser-playable WAV bytes for a slot: either processed raw 8kHz (`raw`) or authentic MD Z80 4-bit DPCM (`dpcm`)."""
-    meta = VOICE_SLOTS[slot]
-    wp = voices_dir / f"{slot:02d}_{meta['key']}.wav"
+    if wav_filename:
+        wp = voices_dir / wav_filename
+        label = slot_cfg.get("label", f"槽位 #{slot}")
+    else:
+        meta = VOICE_SLOTS[slot]
+        wp = voices_dir / f"{slot:02d}_{meta['key']}.wav"
+        label = meta["name"]
     if not wp.exists():
-        raise FileNotFoundError(f"语音槽位 #{slot} ({meta['name']}) 尚未上传音频")
+        raise FileNotFoundError(f"语音槽位 #{slot} ({label}) 尚未上传音频")
     mono, sr = decode_audio_bytes_to_mono_f32(wp.read_bytes())
     pcm = process_voice_clip(
         mono,
@@ -477,3 +488,89 @@ def preview_slot_wav_bytes(voices_dir: Path, slot_cfg: dict[str, Any], slot: int
     dpcm, _ = encode_dpcm_4bit(pcm)
     dec = decode_dpcm_4bit(dpcm)
     return encode_mono_f32_to_wav_bytes(dec, sr=TARGET_SR)
+
+
+def compile_custom_voice_subset(
+    voices_dir: Path,
+    slot_specs: list[dict[str, Any]],
+    voices_cfg: list[dict[str, Any]],
+) -> tuple[bytes, dict[int, int], dict[int, dict[str, Any]], float]:
+    """Compile ONLY user-uploaded custom WAV overrides for a Vanilla Mod into a compact <=32KB Z80 DPCM bank.
+
+    ZERO vanilla ROM audio bytes are included! Untouched slots are omitted from the bank so `mod_patcher.py`
+    leaves their original 1994 ROM Z80 descriptors completely intact.
+    Returns `(bank_bytes, slot_to_dir_idx, per_slot_diag, trimmed_scale)`.
+    """
+    cfg_by_slot = {int(c["slot"]): c for c in (voices_cfg or []) if isinstance(c, dict) and "slot" in c}
+    custom_items: list[tuple[int, dict[str, Any], dict[str, Any], np.ndarray]] = []
+    for sp in slot_specs:
+        sl = int(sp["slot"])
+        wp = voices_dir / str(sp["filename"])
+        if not wp.exists():
+            continue
+        cfg = cfg_by_slot.get(sl, {
+            "slot": sl,
+            "key": sp["key"],
+            "label": sp.get("name", f"槽位 #{sl}"),
+            "trim_start_ms": 0,
+            "trim_end_ms": 0,
+            "gain_db": 0.0,
+            "pitch_semitones": 0.0,
+            "pre_emphasis": 0.25,
+            "auto_trim_silence": True,
+        })
+        mono, sr = decode_audio_bytes_to_mono_f32(wp.read_bytes())
+        pcm = process_voice_clip(
+            mono,
+            sr,
+            trim_start_ms=float(cfg.get("trim_start_ms", 0)),
+            trim_end_ms=float(cfg.get("trim_end_ms", 0)),
+            auto_trim_silence=bool(cfg.get("auto_trim_silence", True)),
+            pitch_semitones=float(cfg.get("pitch_semitones", 0.0)),
+            gain_db=float(cfg.get("gain_db", 0.0)),
+            pre_emphasis=float(cfg.get("pre_emphasis", 0.25)),
+        )
+        custom_items.append((sl, sp, cfg, pcm))
+
+    if not custom_items:
+        return b"", {}, {}, 1.0
+
+    dir_bytes = len(custom_items) * 4
+    budget = MAX_BANK_BYTES - dir_bytes
+    total_est = sum((len(pcm) + 1) // 2 for _, _, _, pcm in custom_items)
+    scale = (budget - 64) / float(total_est) if total_est > budget else 1.0
+
+    clips: list[bytes] = []
+    slot_to_dir_idx: dict[int, int] = {}
+    per_slot_diag: dict[int, dict[str, Any]] = {}
+    for dir_idx, (sl, sp, cfg, pcm) in enumerate(custom_items):
+        if scale < 1.0:
+            keep = max(400, int(len(pcm) * scale))
+            pcm = pcm[:keep].copy()
+            fn = min(120, len(pcm))
+            pcm[-fn:] *= np.linspace(1.0, 0.0, fn, dtype=np.float32)
+        dpcm, dec_u8 = encode_dpcm_4bit(pcm)
+        dec_f = (dec_u8.astype(np.float32) - 128.0) / 128.0
+        m = min(len(pcm), len(dec_f))
+        ref = pcm[:m]
+        noise = ref - dec_f[:m]
+        snr = float(10.0 * np.log10((float(np.mean(ref ** 2)) + 1e-9) / (float(np.mean(noise ** 2)) + 1e-9)))
+        clips.append(dpcm)
+        slot_to_dir_idx[sl] = dir_idx
+        per_slot_diag[sl] = {
+            "bytes": len(dpcm),
+            "duration_s": round(len(dpcm) / 4000.0, 2),
+            "snr_db": round(snr, 1),
+            "peaks": compute_waveform_peaks(dec_f, 48),
+        }
+
+    bank = bytearray()
+    cur_off = 0x8000 + dir_bytes
+    for dpcm in clips:
+        bank.extend(struct.pack("<HH", cur_off, len(dpcm)))
+        cur_off += len(dpcm)
+    for dpcm in clips:
+        bank.extend(dpcm)
+
+    assert len(bank) <= MAX_BANK_BYTES, f"Z80 Voice Bank overflow: {len(bank)} > {MAX_BANK_BYTES}"
+    return bytes(bank), slot_to_dir_idx, per_slot_diag, round(scale, 3)

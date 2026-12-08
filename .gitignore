@@ -51,3 +51,19 @@ hd_client/assets/portraits/
 *.res
 __pycache__/
 *.pyc
+# Electron runtime & design variants
+electron_client/node_modules/
+electron_client/assets/variants/
+
+# HD & Stage Studio local projects & user stage mods
+hd_studio/projects/
+stage_studio/projects/
+stage_mods/*.yyhstage
+stage_mods/archived/
+!stage_mods/README.md
+
+# Online server local runtime DB / private keys / updater temp
+online_server/data/
+release_keys/
+_update_staging/
+_update_backup/

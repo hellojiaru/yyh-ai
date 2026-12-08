@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>幽游白书 · 魔强统一战 — 高清工坊 (YYH HD Pack Studio)</title>
+  <script>if (location.search.includes("embedded=1")) document.documentElement.classList.add("yyh-embedded");</script>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- TOP IDE HEADER -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">HD</div>
+      <div>
+        <div class="brand-title">YYH HD Pack Studio <span class="badge-ver">v1.1</span></div>
+        <div class="brand-sub">原版 11 角色 + 自定义 .yyhchar 角色 · L4/L3 全可视化高清工坊</div>
+      </div>
+    </div>
+
+    <div class="project-bar">
+      <select id="projectSelect" class="select-ctrl" title="切换当前高清包工程"></select>
+      <button id="btnNewProject" class="btn btn-ghost" title="创建新的空白或初始化高清包工程">＋ 新建工程</button>
+      <button id="btnImportPack" class="btn btn-secondary" title="解包已安装高清包或本地 .yyhpack/.zip 进行二次精修">📥 导入已有高清包</button>
+    </div>
+
+    <button id="auditPill" class="audit-pill" title="点击查看 5 维质量体检与差异报告">🏅 质检 --</button>
+
+    <div class="top-actions">
+      <div class="agent-prompt-wrap" id="agentPromptWrap">
+        <button id="btnTopCopyPrompt" class="btn btn-agent-prompt" title="一键复制高清工坊 AI Agent 快速启动提示词（可粘贴给 Codex / Claude Code / Antigravity / Cursor）">🤖 复制提示词</button>
+        <button id="btnTopPromptMenu" class="btn btn-agent-prompt btn-agent-caret" title="选择提示词模板或按当前板块复制" aria-haspopup="true" aria-expanded="false">▾</button>
+        <div id="agentPromptMenu" class="agent-prompt-menu hidden" role="menu">
+          <div class="apm-head">选择高清工坊 AI Agent 快速启动提示词</div>
+          <button type="button" class="apm-item" data-prompt-preset="custom_hd">
+            <span class="apm-title">✨ 角色 L4 赛璐璐高清包（全流程）</span>
+            <span class="apm-sub">支持原版 11 角色与自定义 .yyhchar：4×4 网格→护白衣切片→2P-4P→OpenGL 验收</span>
+          </button>
+          <button type="button" class="apm-item" data-prompt-preset="remix_patch">
+            <span class="apm-title">🩹 导入已有高清包二次精修（增量补丁）</span>
+            <span class="apm-sub">解包 yyh_hd_complete_v2 等底包→局部替换精修→导出轻量补丁 .yyhpack</span>
+          </button>
+          <button type="button" class="apm-item" data-prompt-preset="section">
+            <span class="apm-title" id="apmSectionTitle">🎯 仅针对当前板块：角色 L4</span>
+            <span class="apm-sub">携带当前工程、角色/舞台焦点，让 Agent 精准处理本板块</span>
+          </button>
+          <div class="apm-sep"></div>
+          <button type="button" class="apm-item" data-prompt-preset="preview">
+            <span class="apm-title">👁️ 预览 / 自定义提示词…</span>
+            <span class="apm-sub">查看完整提示词并可补充画风/角色需求后再复制</span>
+          </button>
+        </div>
+      </div>
+      <button id="btnTopExportPatch" class="btn btn-ghost" title="仅导出已修改帧/头像/舞台的轻量增量补丁包">🩹 导出补丁</button>
+      <button id="btnTopExportFull" class="btn btn-primary" title="打包并下载完整 .yyhpack 高清扩展包">📦 导出完整包</button>
+      <button id="btnTopInstall" class="btn btn-accent" title="一键编译并安装至主启动器 hd_packs/（游戏中按 Ctrl+F7 可热重载）">⚡ 安装至启动器</button>
+      <button id="btnTopPlaytest" class="btn btn-purple" title="直接启动 yyh_hd.dll 实机检验当前角色与舞台">▶ 实机预览</button>
+    </div>
+  </header>
+
+  <!-- MAIN SHELL -->
+  <div class="workspace-shell">
+    <!-- LEFT DOCK -->
+    <nav class="left-dock">
+      <button class="dock-btn active" data-tab="fighters">
+        <span class="dock-icon">🥋</span>
+        <span class="dock-lbl">角色 L4</span>
+      </button>
+      <button class="dock-btn" data-tab="portraits">
+        <span class="dock-icon">🖼️</span>
+        <span class="dock-lbl">头像 L3</span>
+      </button>
+      <button class="dock-btn" data-tab="stages">
+        <span class="dock-icon">🏯</span>
+        <span class="dock-lbl">舞台 L3</span>
+      </button>
+      <button class="dock-btn" data-tab="diff">
+        <span class="dock-icon">🧩</span>
+        <span class="dock-lbl">差异质检</span>
+      </button>
+      <button class="dock-btn" data-tab="publish">
+        <span class="dock-icon">🚀</span>
+        <span class="dock-lbl">发布/API</span>
+      </button>
+    </nav>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-stage">
+      <!-- EMPTY STATE BANNER (when no project selected) -->
+      <section id="emptyState" class="empty-hero hidden">
+        <div class="empty-card">
+          <div class="empty-icon">✨</div>
+          <h2>欢迎来到 YYH 高清工坊 (HD Pack Studio)</h2>
+          <p class="muted-text">
+            支持对 <strong>11 名原版角色</strong> 与 <strong>任意自定义 <code>.yyhchar</code> 角色</strong> 进行独立 L4 高清化、
+            编辑 8 张 2048×1024 双层高清舞台与 256×256 战斗头像，并可<strong>一键导入已制作的高清包进行二次精修</strong>与增量补丁导出。
+          </p>
+          <div class="empty-actions">
+            <button id="btnHeroImport" class="btn btn-primary btn-lg">📥 导入已有高清包二次修改</button>
+            <button id="btnHeroNew" class="btn btn-secondary btn-lg">＋ 从零新建高清包工程</button>
+            <button id="btnHeroCopyPrompt" class="btn btn-agent-prompt-hero btn-lg">🤖 复制 Agent 快速启动提示词</button>
+          </div>
+          <div id="romStatusChip" class="rom-chip">正在检测本机认证 ROM 状态...</div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 1: FIGHTERS L4 STUDIO (VANILLA 11 + CUSTOM .yyhchar!)
+           ================================================================ -->
+      <section id="tab-fighters" class="tab-panel active">
+        <div class="split-3col">
+          <!-- Left: Roster + Pose List -->
+          <aside class="pane pane-left">
+            <div class="pane-head">
+              <span>角色列表 (原版 + 新角色)</span>
+              <div class="btn-row-xs">
+                <button id="btnAddVanilla" class="btn btn-xs btn-ghost" title="添加原版角色或 2P/3P/4P 皮肤">＋原版</button>
+                <button id="btnAddCustom" class="btn btn-xs btn-purple" title="添加角色工坊或 char_mods/ 中的自定义新角色">＋新角色</button>
+              </div>
+            </div>
+            <div id="rosterList" class="roster-list"></div>
+
+            <div class="pane-head sub-head">
+              <span id="poseListTitle">动作帧 (0)</span>
+              <select id="poseFilter" class="select-xs">
+                <option value="all">全部帧</option>
+                <option value="modified">仅已修改</option>
+                <option value="hd">已有高清</option>
+                <option value="missing">待制作</option>
+              </select>
+            </div>
+            <input id="poseSearch" class="input-ctrl search-box" placeholder="搜索帧号 / 动作名 (如 idle, 001, 必杀)..." />
+            <div id="poseList" class="scroll-list"></div>
+          </aside>
+
+          <!-- Center: Onion-Skin Interactive Canvas + 60fps Animation Player -->
+          <div class="pane pane-center">
+            <div class="center-mode-bar">
+              <div class="seg-tabs">
+                <button id="btnModeAlign" class="seg-btn active">🎯 单帧洋葱皮精修</button>
+                <button id="btnModeAnim" class="seg-btn">🎬 60fps 动作连播</button>
+              </div>
+              <div id="poseMetaBar" class="pose-meta-chips">请选择左侧角色与动作帧</div>
+            </div>
+
+            <!-- Alignment Controls Bar -->
+            <div id="alignToolbar" class="canvas-toolbar">
+              <label class="tb-ctrl">洋葱皮参考 <input id="rngOnion" type="range" min="0" max="100" value="45" /></label>
+              <label class="tb-ctrl">缩放 <input id="rngZoom" type="range" min="2" max="8" step="0.5" value="4" /><span id="lblZoom">4.0x</span></label>
+              <label class="tb-ctrl">对比分屏 <input id="rngSplit" type="range" min="0" max="100" value="100" /></label>
+              <label class="chk-inline"><input id="chkGuides" type="checkbox" checked /> 地面/外框线</label>
+              <label class="chk-inline"><input id="chkFlipH" type="checkbox" /> 镜像预览</label>
+              <select id="selRulerFighter" class="select-xs" title="在同地面基线并排叠加原版角色剪影，一眼校准人物身高比例">
+                <option value="">身高标尺: 关闭</option>
+                <option value="yusuke">标尺: 浦饭幽助 (标准)</option>
+                <option value="toguro">标尺: 户愚吕(弟) (大体型)</option>
+                <option value="hiei">标尺: 飞影 (小体型)</option>
+                <option value="kuwabara">标尺: 桑原 (高体型)</option>
+              </select>
+              <select id="selBgMode" class="select-xs">
+                <option value="dark">深色背景</option>
+                <option value="checker">透明棋盘</option>
+                <option value="green">绿幕检视</option>
+              </select>
+            </div>
+
+            <!-- Animation Player Controls Bar -->
+            <div id="animToolbar" class="canvas-toolbar hidden">
+              <select id="selAnimSeq" class="select-ctrl" style="max-width:260px"></select>
+              <button id="btnAnimPlay" class="btn btn-xs btn-primary">▶ 播放</button>
+              <button id="btnAnimPrev" class="btn btn-xs btn-ghost">⏮</button>
+              <button id="btnAnimNext" class="btn btn-xs btn-ghost">⏭</button>
+              <select id="selAnimSpeed" class="select-xs">
+                <option value="0.25">0.25x 慢放</option>
+                <option value="0.5">0.5x</option>
+                <option value="1" selected>1.0x (60fps)</option>
+              </select>
+              <span id="lblAnimFrame" class="mono muted-xs">帧 0/0</span>
+            </div>
+
+            <!-- Interactive Viewport -->
+            <div class="canvas-wrap" id="poseCanvasWrap">
+              <canvas id="poseCanvas" width="760" height="520"></canvas>
+              <div class="canvas-hint">拖拽画面微调 <code>off_x / off_y</code> · 滚轮缩放 <code>draw_w / draw_h</code> · 拖拽 PNG 到此直接替换当前帧</div>
+            </div>
+          </div>
+
+          <!-- Right: Upload, Calibration, Processing & Batch Tools -->
+          <aside class="pane pane-right">
+            <div class="card">
+              <div class="card-title">📤 导入 / 替换当前高清帧</div>
+              <div id="poseDropzone" class="dropzone">
+                点击选择或拖入 PNG / JPG / WebP
+                <input id="filePoseUpload" type="file" accept="image/*" hidden />
+              </div>
+              <div class="opt-grid">
+                <label class="field-sm">背景抠图
+                  <select id="selStripBg" class="select-xs">
+                    <option value="none">不抠图(保留透明)</option>
+                    <option value="auto" selected>自动检测白/绿底</option>
+                    <option value="white">强制去白底</option>
+                    <option value="green">强制去绿幕</option>
+                  </select>
+                </label>
+                <label class="chk-inline"><input id="chkDefringe" type="checkbox" checked /> 自动清白边</label>
+                <label class="chk-inline"><input id="chkAutoCalib" type="checkbox" checked /> 1:1 自动稳脚</label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">📐 精确对齐与比例校准 (MD 单位)</div>
+              <div class="num-grid">
+                <label>水平偏移 off_x <input id="inOffX" type="number" step="0.25" class="input-xs" /></label>
+                <label>脚底偏移 off_y <input id="inOffY" type="number" step="0.25" class="input-xs" /></label>
+                <label>绘制宽度 draw_w <input id="inDrawW" type="number" step="0.25" class="input-xs" /></label>
+                <label>绘制高度 draw_h <input id="inDrawH" type="number" step="0.25" class="input-xs" /></label>
+              </div>
+              <div class="btn-grid-2 mt-6">
+                <button id="btnApplyCalib" class="btn btn-xs btn-primary">💾 保存对齐</button>
+                <button id="btnAutoCalibOne" class="btn btn-xs btn-secondary">📐 自动贴地</button>
+              </div>
+              <div class="btn-grid-3 mt-6">
+                <button class="btn btn-xs btn-ghost pose-op-btn" data-op="defringe">✨ 去白边</button>
+                <button class="btn btn-xs btn-ghost pose-op-btn" data-op="strip_white">⬜ 抠白底</button>
+                <button class="btn btn-xs btn-ghost pose-op-btn" data-op="strip_green">🟩 抠绿幕</button>
+                <button class="btn btn-xs btn-ghost pose-op-btn" data-op="flip_h">↔ 镜像</button>
+                <button class="btn btn-xs btn-ghost pose-op-btn" data-op="reset">↩ 还原底包</button>
+                <button id="btnDeletePoseHd" class="btn btn-xs btn-danger">🗑 清除HD</button>
+              </div>
+              <hr class="sep" />
+              <div class="muted-xs" style="margin-bottom:4px">🌐 全角色全局微调（批量应用到全部 HD 帧）</div>
+              <div class="num-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
+                <label style="min-width:0">缩放× <input id="inBatchScale" type="number" step="0.02" value="1.00" class="input-xs" style="width:100%;min-width:0" /></label>
+                <label style="min-width:0">ΔX <input id="inBatchDx" type="number" step="0.5" value="0" class="input-xs" style="width:100%;min-width:0" /></label>
+                <label style="min-width:0">ΔY <input id="inBatchDy" type="number" step="0.5" value="0" class="input-xs" style="width:100%;min-width:0" /></label>
+              </div>
+              <button id="btnBatchTransform" class="btn btn-xs btn-secondary full-w mt-6">🌐 应用比例/偏移到全角色</button>
+            </div>
+
+            <div class="card">
+              <div class="card-title">🎨 色调与明暗精修</div>
+              <div class="grade-sliders">
+                <label>亮度 <input id="rngBright" type="range" min="0.5" max="1.6" step="0.02" value="1.0" /><span id="valBright">1.00</span></label>
+                <label>对比 <input id="rngContrast" type="range" min="0.5" max="1.6" step="0.02" value="1.0" /><span id="valContrast">1.00</span></label>
+                <label>饱和 <input id="rngSat" type="range" min="0.0" max="1.8" step="0.02" value="1.0" /><span id="valSat">1.00</span></label>
+                <label>色相 <input id="rngHue" type="range" min="-180" max="180" step="2" value="0" /><span id="valHue">0°</span></label>
+              </div>
+              <div class="btn-grid-2 mt-6">
+                <button id="btnGradeOne" class="btn btn-xs btn-secondary">应用到当前帧</button>
+                <button id="btnGradeAll" class="btn btn-xs btn-ghost">批量应用全角色</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">⚡ 批量工作流 & 外部工具联动</div>
+              <div class="btn-col">
+                <button id="btnExportRefGrids" class="btn btn-xs btn-primary">🧩 下载 4×4 参考网格包 (.zip · 供画师/AI)</button>
+                <button id="btnImportSpriteSheet" class="btn btn-xs btn-accent">✂️ 导入 4×4 整图切分（护白衣智能抠图）</button>
+                <button id="btnGenAltSkin" class="btn btn-xs btn-purple">🎭 一键生成 2P / 3P / 4P 异色皮肤</button>
+                <button id="btnBatchUpload" class="btn btn-xs btn-secondary">📁 批量导入多张 PNG（按文件名自动匹配）</button>
+                <input id="fileBatchUpload" type="file" accept="image/*" multiple hidden />
+                <button id="btnBatchDefringe" class="btn btn-xs btn-ghost">✨ 全角色一键去白边</button>
+                <button id="btnBatchCalib" class="btn btn-xs btn-ghost">📐 全角色一键 1:1 稳脚校准</button>
+                <button id="btnExportRefs" class="btn btn-xs btn-ghost">📤 导出单帧 4x 参考图到本地目录</button>
+                <button id="btnOpenSheet" class="btn btn-xs btn-ghost">🖼️ 查看角色总览图 (Contact Sheet)</button>
+                <button id="btnVerifyFighter" class="btn btn-xs btn-secondary">📸 无头实机 OpenGL 战斗抓拍验收</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 2: PORTRAITS L3 STUDIO (11 VANILLA + CUSTOM .yyhchar!)
+           ================================================================ -->
+      <section id="tab-portraits" class="tab-panel">
+        <div class="panel-header-bar">
+          <div>
+            <h3>🖼️ 高清战斗头像工坊 (256×256 RGBA)</h3>
+            <span class="muted-xs">左侧为 ROM / Mod 原版 32×32 参考头像，右侧为 256×256 高清头像与实时 HUD 效果预览</span>
+          </div>
+          <div class="btn-row-xs">
+            <button id="btnInitAll11Portraits" class="btn btn-xs btn-secondary">＋ 补齐全部 11 位原版角色</button>
+          </div>
+        </div>
+        <div id="portraitsGrid" class="portraits-grid"></div>
+      </section>
+
+      <!-- ================================================================
+           TAB 3: STAGES L3 DUAL-PLANE STUDIO (8 STAGES, 2048x1024)
+           ================================================================ -->
+      <section id="tab-stages" class="tab-panel">
+        <div class="split-3col stage-layout">
+          <aside class="pane pane-left-narrow">
+            <div class="pane-head"><span>全部 8 张双层舞台</span></div>
+            <div id="stagesList" class="scroll-list"></div>
+          </aside>
+
+          <div class="pane pane-center">
+            <div class="canvas-toolbar">
+              <strong id="stageTitleBar">暗黑武术会 (Stage 00)</strong>
+              <label class="tb-ctrl">视差卷轴 <input id="rngStageScroll" type="range" min="0" max="2048" value="0" /></label>
+              <label class="chk-inline"><input id="chkStageSeam" type="checkbox" /> 接缝居中检视</label>
+              <label class="chk-inline"><input id="chkStageGuide" type="checkbox" checked /> 安全区线框</label>
+              <select id="selStageLight" class="select-xs">
+                <option value="day">☀️ 白天标准</option>
+                <option value="dusk">🌅 黄昏暖光</option>
+                <option value="night">🌙 黑夜压光</option>
+                <option value="flash">⚡ 必杀闪白</option>
+              </select>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="stageCanvas" width="960" height="480"></canvas>
+              <div id="stageNoteHint" class="canvas-hint">Plane B (远景 0.5x 视差) + Plane A (前景 1.0x 透明层)</div>
+            </div>
+          </div>
+
+          <aside class="pane pane-right">
+            <div class="card">
+              <div class="card-title">🌄 Plane B 远景层 (2048×1024 RGB)</div>
+              <div id="dropPlaneB" class="dropzone">点击或拖入 Plane B 图片<input id="filePlaneB" type="file" accept="image/*" hidden /></div>
+              <div class="btn-grid-2 mt-6">
+                <button class="btn btn-xs btn-ghost stage-op-btn" data-plane="plane_b" data-op="seamless">🔄 水平无缝融合</button>
+                <button class="btn btn-xs btn-ghost stage-op-btn" data-plane="plane_b" data-op="grade">🌑 压光突显人物</button>
+                <button class="btn btn-xs btn-ghost stage-op-btn" data-plane="plane_b" data-op="reset">↩ 还原底包</button>
+                <button class="btn btn-xs btn-danger stage-op-btn" data-plane="plane_b" data-op="delete">🗑 移除层</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">🏟️ Plane A 前景层 (2048×1024 RGBA)</div>
+              <div id="dropPlaneA" class="dropzone">点击或拖入 Plane A 透明图片<input id="filePlaneA" type="file" accept="image/*" hidden /></div>
+              <div class="btn-grid-2 mt-6">
+                <button class="btn btn-xs btn-ghost stage-op-btn" data-plane="plane_a" data-op="seamless">🔄 水平无缝融合</button>
+                <button class="btn btn-xs btn-ghost stage-op-btn" data-plane="plane_a" data-op="strip_white">⬜ 抠除天空白底</button>
+                <button class="btn btn-xs btn-ghost stage-op-btn" data-plane="plane_a" data-op="grade">🌑 压光突显人物</button>
+                <button class="btn btn-xs btn-ghost stage-op-btn" data-plane="plane_a" data-op="reset">↩ 还原底包</button>
+              </div>
+              <button class="btn btn-xs btn-danger full-w mt-6 stage-op-btn" data-plane="plane_a" data-op="delete">🗑 移除 Plane A</button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 4: DIFF & 5-DIMENSION QUALITY AUDIT
+           ================================================================ -->
+      <section id="tab-diff" class="tab-panel">
+        <div class="two-col-scroll">
+          <div class="card">
+            <div class="card-title-row">
+              <span>🏅 五维质量体检报告 (Quality Audit)</span>
+              <button id="btnRefreshAudit" class="btn btn-xs btn-secondary">🔄 重新体检</button>
+            </div>
+            <div id="auditSummaryBox"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <span>🧩 增量改动清单（用于轻量补丁包 Patch Pack）</span>
+              <button id="btnRefreshDiff" class="btn btn-xs btn-ghost">🔄 刷新差异</button>
+            </div>
+            <div id="diffSummaryBox"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================
+           TAB 5: PUBLISH, PLAYTEST & AGENT API HUB
+           ================================================================ -->
+      <section id="tab-publish" class="tab-panel">
+        <div class="two-col-scroll">
+          <div class="card">
+            <div class="card-title">📋 扩展包元数据 (`pack.json`)</div>
+            <div class="form-grid">
+              <label>中文名称 <input id="metaNameZh" class="input-ctrl" /></label>
+              <label>英文名称 <input id="metaNameEn" class="input-ctrl" /></label>
+              <label>版本号 <input id="metaVersion" class="input-ctrl" /></label>
+              <label>作者 <input id="metaAuthor" class="input-ctrl" /></label>
+              <label>默认优先级 (数值越大越靠前) <input id="metaPriority" type="number" class="input-ctrl" /></label>
+              <label class="span-2">中文简介 <textarea id="metaDescZh" class="input-ctrl" rows="2"></textarea></label>
+              <label class="span-2">英文简介 <textarea id="metaDescEn" class="input-ctrl" rows="2"></textarea></label>
+            </div>
+            <button id="btnSaveMeta" class="btn btn-primary mt-8">💾 保存元数据</button>
+
+            <hr class="sep" />
+            <div class="card-title">🚀 导出、安装与真机验证</div>
+            <div class="btn-grid-2">
+              <button id="btnPubExportFull" class="btn btn-primary">📦 下载完整包 (.yyhpack)</button>
+              <button id="btnPubExportPatch" class="btn btn-secondary">🩹 下载轻量补丁包 (.yyhpack)</button>
+              <button id="btnPubInstallFull" class="btn btn-accent">⚡ 安装完整包至启动器</button>
+              <button id="btnPubInstallPatch" class="btn btn-accent">⚡ 安装补丁包至启动器</button>
+            </div>
+            <div class="playtest-box mt-8">
+              <div class="card-title">🎮 OpenGL 3.3 实机验证 (`yyh_hd.dll` · 自动叠层已启用高清底包)</div>
+              <div class="playtest-row">
+                <select id="selPtFighter" class="select-ctrl" title="P1 测试角色"></select>
+                <select id="selPtOpponent" class="select-xs" title="P2 对手角色">
+                  <option value="yusuke">对手: 浦饭幽助</option>
+                  <option value="toguro" selected>对手: 户愚吕(弟)</option>
+                  <option value="hiei">对手: 飞影</option>
+                  <option value="kurama">对手: 藏马</option>
+                  <option value="kuwabara">对手: 桑原</option>
+                  <option value="genkai">对手: 幻海</option>
+                  <option value="sensui">对手: 仙水</option>
+                </select>
+                <select id="selPtStage" class="select-ctrl" title="测试舞台"></select>
+              </div>
+              <div class="playtest-row mt-6">
+                <select id="selPtAction" class="select-ctrl" title="自动跳过开场「始め」硬直并抓拍指定动作">
+                  <option value="idle">动作预设: 待机站姿 (Idle)</option>
+                  <option value="attack">动作预设: 冲刺普攻 (→+A)</option>
+                  <option value="special_b">动作预设: 飞行道具/必杀 B (↓↘→+B)</option>
+                  <option value="special_a">动作预设: 突进必杀 A (↓↘→+A)</option>
+                  <option value="special_dd_b">动作预设: 地面/大范围必杀 (↓↓+B)</option>
+                </select>
+                <select id="selPtMode" class="select-xs">
+                  <option value="full">完整包模式</option>
+                  <option value="patch">补丁叠加模式</option>
+                </select>
+              </div>
+              <div class="btn-grid-2 mt-6">
+                <button id="btnPtLive" class="btn btn-purple">▶ 启动交互式高清窗口</button>
+                <button id="btnPtHeadless" class="btn btn-secondary">📸 无头实机战斗抓拍</button>
+              </div>
+              <div id="ptResultBox" class="mt-8"></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title">🤖 AI Agent API 与社区订阅片段</div>
+            <p class="muted-text">
+              支持直接让 <strong>Antigravity / Claude Code / Codex / Cursor / ComfyUI 脚本</strong> 通过本地 REST API 全自动操作高清工坊：
+            </p>
+            <div class="api-links">
+              <div><strong>Agent 指南：</strong> <a id="lnkAgentGuide" href="/api/v1/agent-guide" target="_blank">/api/v1/agent-guide</a></div>
+              <div><strong>OpenAPI 3.1：</strong> <a id="lnkOpenApi" href="/api/v1/openapi.json" target="_blank">/api/v1/openapi.json</a></div>
+              <div><strong>全量目录：</strong> <a href="/api/v1/catalog" target="_blank">/api/v1/catalog</a></div>
+            </div>
+            <label class="mt-8 block-lbl">一键复制发给 AI Agent 的提示词：</label>
+            <textarea id="txtAgentPrompt" class="code-box" rows="5" readonly></textarea>
+            <button id="btnCopyPrompt" class="btn btn-xs btn-secondary mt-6">📋 复制 Agent 提示词</button>
+
+            <label class="mt-12 block-lbl">社区订阅源 `feed.json` 标准片段（导出后自动填入 SHA-256）：</label>
+            <textarea id="txtFeedJson" class="code-box" rows="8" readonly></textarea>
+            <button id="btnGenFeed" class="btn btn-xs btn-ghost mt-6">🔄 生成最新 feed.json 片段</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL HOST -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div class="modal-box" id="modalBox">
+      <div class="modal-head">
+        <strong id="modalTitle">对话框</strong>
+        <button id="modalClose" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div id="modalFoot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

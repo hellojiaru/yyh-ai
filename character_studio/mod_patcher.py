@@ -71,10 +71,11 @@ from .project_io import (
     load_frame_npy,
     load_project_json,
     project_dir,
+    project_voice_slot_specs,
     sanitize_project_id,
 )
 from .treasure_tables import build_anim_table_bytes, serialize_fighter_hitbox_table
-from .voice_bank import VOICE_SLOTS, compile_project_voice_bank, default_voices_config
+from .voice_bank import VOICE_SLOTS, compile_custom_voice_subset, compile_project_voice_bank, default_voices_config
 
 TILE_BANK_ADDR = 0x00140000
 SLOT3_TBL90_ADDR = 0x0001255A
@@ -680,16 +681,21 @@ def _compile_vanilla_skill_mod_into_slot(
         wt = max(1, min(20, int(physics["weight"])))
         add_chunk(init_addr + 0x44, struct.pack(">H", wt))
 
-    # 5. Optional Custom Z80 Voice Bank (ONLY if user explicitly added original WAVs; else keep 100% native voices!)
+    # 5. Optional Custom Z80 Voice Overrides (per-slot partial override! Untouched slots keep 100% authentic 1994 ROM voices!)
     vb_data: bytes | None = None
+    slot_to_dir_idx: dict[int, int] = {}
+    native_codes = list(sinfo["voice_codes"])
     if voices_dir is not None and voices_dir.exists() and any(voices_dir.glob("*.wav")):
-        with tempfile.TemporaryDirectory() as vtd:
-            tmp_vb = Path(vtd) / "voice_bank.bin"
-            vrep = compile_project_voice_bank(voices_dir, data.get("voices", default_voices_config()), tmp_vb)
-            if vrep.get("trimmed_scale", 1.0) < 1.0:
-                warnings.append(f"Z80 语音库总时长略超 32KB 上限，已按 {vrep['trimmed_scale']:.2f}x 比例自动淡出裁切")
-            if tmp_vb.exists():
-                vb_data = tmp_vb.read_bytes()
+        specs = project_voice_slot_specs(data)
+        vb_sub, slot_to_dir_idx, _diags, trimmed_scale = compile_custom_voice_subset(
+            voices_dir,
+            specs,
+            data.get("voices", default_voices_config()),
+        )
+        if trimmed_scale < 1.0:
+            warnings.append(f"Z80 自定义语音总时长略超 32KB 上限，已按 {trimmed_scale:.2f}x 比例自动淡出裁切")
+        if vb_sub:
+            vb_data = vb_sub
     elif prebuilt_voice_bank:
         vb_data = prebuilt_voice_bank
 
@@ -699,14 +705,25 @@ def _compile_vanilla_skill_mod_into_slot(
     if vb_data and len(vb_data) <= 0x8000:
         add_chunk(arena["voice"], vb_data)
         bank_hi = (arena["voice"] >> 8) & 0xFFFF
-        for vi in range(8):
-            vc = int(voice_codes[vi])
-            desc_off = 0x0380A8 + (vc - 6) * 8
-            desc_bytes = struct.pack(">H", bank_hi) + struct.pack("<H", 0x8000 + vi * 4) + _VOICE_DESC_TAILS[vi]
-            add_chunk(desc_off, desc_bytes)
+        if slot_to_dir_idx:
+            # Patch ONLY the specifically overridden native voice codes, keeping all untouched original ROM voices intact!
+            for sl_idx, dir_idx in sorted(slot_to_dir_idx.items()):
+                if 0 <= sl_idx < len(native_codes):
+                    vc = int(native_codes[sl_idx])
+                    desc_off = 0x0380A8 + (vc - 6) * 8
+                    orig_tail = bytes(orig_rom[desc_off + 4 : desc_off + 8])
+                    desc_bytes = struct.pack(">H", bank_hi) + struct.pack("<H", 0x8000 + dir_idx * 4) + orig_tail
+                    add_chunk(desc_off, desc_bytes)
+        else:
+            # Legacy full 8-slot prebuilt_voice_bank fallback
+            for vi in range(min(8, len(voice_codes))):
+                vc = int(voice_codes[vi])
+                desc_off = 0x0380A8 + (vc - 6) * 8
+                desc_bytes = struct.pack(">H", bank_hi) + struct.pack("<H", 0x8000 + vi * 4) + _VOICE_DESC_TAILS[vi]
+                add_chunk(desc_off, desc_bytes)
+            skill_voice_codes = list(voice_codes)
         voice_patched = True
         voice_bank_bytes = len(vb_data)
-        skill_voice_codes = list(voice_codes)
 
     # 6. Modular 68000 Skill Engine + FX Bank (ONLY compiled when skill_mode is `replace` or `hybrid` with active skills!)
     eng_labels: dict[str, int] | None = None

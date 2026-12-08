@@ -83,9 +83,9 @@ from multiplayer_config import (
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 from launcher_help import open_advanced_settings_dialog, open_help_guide_dialog
 
-LAUNCHER_VERSION = "2.1.0"
-LAUNCHER_BUILD_DATE = "2026-12-05"
-ENABLE_ONLINE_UPDATER = False
+LAUNCHER_VERSION = "3.0.0"
+LAUNCHER_BUILD_DATE = "2026-12-08"
+ENABLE_ONLINE_UPDATER = True
 
 # Ensure bundled portable Windows runtime finds local Tcl/Tk libraries cleanly on any PC
 _BUNDLED_TCL = ROOT / "runtime" / "tcl"
@@ -806,18 +806,194 @@ def import_char_mod_file(src_path: Path, *, mods_root: Path | None = None) -> di
     return install_char_mod_bytes_launcher(Path(src_path).read_bytes(), mods_root=mods_root or CHAR_MODS_DIR)
 
 
+# ---- Stage Mod Packages (.yyhstage -> Zero-ROM Custom Arena & Terrain Gimmicks) ----
+STAGE_MODS_DIR = ROOT / "stage_mods"
+
+
+def _sanitize_stage_mod_id(raw: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", str(raw or "").strip()).strip("._-")
+    return cleaned[:64] or "stage_mod"
+
+
+def scan_stage_mods_launcher(mods_root: Path | None = None) -> list[dict[str, Any]]:
+    """Pure-stdlib scan of installed copyright-free `.yyhstage` Stage Mods under `stage_mods/`."""
+    base = mods_root if mods_root is not None else STAGE_MODS_DIR
+    out: list[dict[str, Any]] = []
+    if not base.is_dir():
+        return out
+    for fp in sorted(base.glob("*.yyhstage"), key=lambda p: p.name.lower()):
+        try:
+            with zipfile.ZipFile(fp, "r") as zf:
+                names = set(zf.namelist())
+                if "stage.json" not in names:
+                    continue
+                d = json.loads(zf.read("stage.json").decode("utf-8"))
+                vis = d.get("visual") if isinstance(d.get("visual"), dict) else {}
+                rul = d.get("rules") if isinstance(d.get("rules"), dict) else {}
+                gims = [g for g in (d.get("gimmicks") or []) if isinstance(g, dict) and g.get("enabled", True)]
+                sid = _sanitize_stage_mod_id(d.get("id") or fp.stem)
+                bs = int(d.get("base_stage_id", 6))
+                if bs not in (0, 2, 4, 6, 8, 10, 12, 14):
+                    bs = 6
+                out.append({
+                    "id": sid,
+                    "filename": fp.name,
+                    "path": str(fp.resolve()),
+                    "name": str(d.get("name") or sid),
+                    "name_en": str(d.get("name_en") or d.get("name") or sid),
+                    "version": str(d.get("version") or "1.0"),
+                    "author": str(d.get("author") or "Community"),
+                    "description": str(d.get("description") or ""),
+                    "description_en": str(d.get("description_en") or d.get("description") or ""),
+                    "base_stage_id": bs,
+                    "weather_type": str(vis.get("weather_type") or "none"),
+                    "lane_mode": str(rul.get("lane_mode") or "dual"),
+                    "gimmick_count": len(gims),
+                    "has_bgm": "bgm.wav" in names,
+                    "size_kb": round(fp.stat().st_size / 1024.0, 1),
+                })
+        except Exception:
+            continue
+    return out
+
+
+def install_stage_mod_bytes_launcher(
+    zip_bytes: bytes,
+    *,
+    mods_root: Path | None = None,
+    override_id: str | None = None,
+) -> dict[str, Any]:
+    """Pure-stdlib validation & installation of a `.yyhstage` Stage Mod into `stage_mods/`."""
+    base = mods_root if mods_root is not None else STAGE_MODS_DIR
+    base.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+        stage_member: zipfile.ZipInfo | None = None
+        for info in zf.infolist():
+            raw_n = info.filename.replace("\\", "/")
+            if raw_n.startswith("/") or (len(raw_n) >= 2 and raw_n[1] == ":"):
+                raise ValueError(f"安全拦截：地图 Mod 包内含非法绝对路径 ({info.filename})！")
+            parts = [seg for seg in raw_n.split("/") if seg and seg != "."]
+            if any(seg == ".." for seg in parts):
+                raise ValueError(f"安全拦截：地图 Mod 包内含非法路径穿越 ({info.filename})！")
+            if info.is_dir() or not parts:
+                continue
+            fname = parts[-1].lower()
+            ext = Path(fname).suffix.lower()
+            if ext in _CHAR_MOD_FORBIDDEN_EXTS:
+                raise ValueError(f"安全拦截：地图 Mod 包中禁止包含可执行/脚本文件 ({info.filename})！")
+            if ext in _CHAR_MOD_ROM_EXTS or (ext == ".md" and fname != "readme.md"):
+                raise ValueError(f"合规拦截：地图 Mod 包中严禁包含 ROM 镜像文件 ({info.filename})！")
+            if ext == ".bin" and info.file_size >= 512:
+                with zf.open(info, "r") as bf:
+                    hdr = bf.read(512)
+                if b"SEGA MEGA DRIVE" in hdr or b"SEGA GENESIS" in hdr:
+                    raise ValueError(f"合规拦截：检测到疑似 MD ROM 镜像文件 ({info.filename})！")
+            if fname == "stage.json" and len(parts) <= 2:
+                stage_member = info
+        if stage_member is None:
+            raise ValueError("无效的 .yyhstage 地图 Mod：缺少 stage.json")
+        d = json.loads(zf.read(stage_member).decode("utf-8"))
+        mod_id = _sanitize_stage_mod_id(override_id or (d.get("id") if isinstance(d, dict) else "") or "stage_mod")
+        dst = base / f"{mod_id}.yyhstage"
+        dst.write_bytes(zip_bytes)
+        gims = [g for g in (d.get("gimmicks") or []) if isinstance(g, dict) and g.get("enabled", True)] if isinstance(d, dict) else []
+        return {
+            "ok": True,
+            "id": mod_id,
+            "path": str(dst.resolve()),
+            "name": str((d.get("name") if isinstance(d, dict) else None) or mod_id),
+            "name_en": str((d.get("name_en") if isinstance(d, dict) else None) or (d.get("name") if isinstance(d, dict) else None) or mod_id),
+            "gimmick_count": len(gims),
+            "size_kb": round(len(zip_bytes) / 1024.0, 1),
+        }
+
+
+def import_stage_mod_file(src_path: Path, *, mods_root: Path | None = None) -> dict[str, Any]:
+    """Validate and install a `.yyhstage` Stage Mod into `stage_mods/`."""
+    return install_stage_mod_bytes_launcher(Path(src_path).read_bytes(), mods_root=mods_root or STAGE_MODS_DIR)
+
+
+def remove_stage_mod_launcher(mod_id: str, *, mods_root: Path | None = None) -> Path | bool:
+    """Safe non-destructive archive removal of a Stage Mod into `stage_mods/archived/`."""
+    base = mods_root if mods_root is not None else STAGE_MODS_DIR
+    clean_id = _sanitize_stage_mod_id(mod_id)
+    p = base / f"{clean_id}.yyhstage"
+    if not p.exists():
+        return False
+    arch_dir = base / "archived"
+    arch_dir.mkdir(parents=True, exist_ok=True)
+    dst = arch_dir / p.name
+    if dst.exists():
+        dst.unlink()
+    p.replace(dst)
+    return dst
+
+
+def resolve_stage_mod_path(stage_spec: str | Path | None, *, mods_root: Path | None = None) -> Path | None:
+    """Resolve `stage_mod:<id>`, installed Stage Mod ID, or explicit `.yyhstage` path."""
+    if not stage_spec:
+        return None
+    s = str(stage_spec).strip()
+    if not s:
+        return None
+    if s.lower().startswith("stage_mod:"):
+        s = s[len("stage_mod:") :].strip()
+    p = Path(s)
+    if p.is_file() and p.suffix.lower() == ".yyhstage":
+        return p.resolve()
+    base = mods_root if mods_root is not None else STAGE_MODS_DIR
+    cand = base / (s if s.lower().endswith(".yyhstage") else f"{s}.yyhstage")
+    if cand.is_file():
+        return cand.resolve()
+    return None
+
+
+def extract_stage_mod_for_runtime(yyhstage_path: Path) -> tuple[Path, dict[str, Any]]:
+    """Extract a `.yyhstage` archive to an ephemeral cache dir for `yyh_hd.dll` (`stage_mod=<dir>`)."""
+    raw = Path(yyhstage_path).read_bytes()
+    digest = hashlib.sha1(raw).hexdigest()[:10]
+    mod_id = _sanitize_stage_mod_id(Path(yyhstage_path).stem)
+    out_dir = Path(tempfile.gettempdir()) / f"yyh_stage_rt_{mod_id}_{digest}"
+    stage_json_p = out_dir / "stage.json"
+    if stage_json_p.is_file():
+        try:
+            return out_dir, json.loads(stage_json_p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    out_dir.mkdir(parents=True, exist_ok=True)
+    allowed = {"stage.json", "plane_b.png", "plane_a.png", "overlay.png", "thumbnail.png", "bgm.wav"}
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+        for m in zf.infolist():
+            if m.is_dir():
+                continue
+            parts = [seg for seg in m.filename.replace("\\", "/").split("/") if seg and seg != "."]
+            if not parts or any(seg == ".." for seg in parts):
+                continue
+            fl = parts[-1].lower()
+            if fl in allowed and len(parts) <= 2:
+                (out_dir / fl).write_bytes(zf.read(m))
+    if not stage_json_p.is_file():
+        raise ValueError(f"无效的地图 Mod ({yyhstage_path.name}): 缺少 stage.json")
+    cfg = json.loads(stage_json_p.read_text(encoding="utf-8"))
+    return out_dir, cfg
+
+
 def import_any_mod_archive(
     src_path: Path,
     *,
     lang: str = "zh",
     packs_root: Path | None = None,
     mods_root: Path | None = None,
+    stage_mods_root: Path | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Auto-classify & safely import either an HD Pack (.zip/.yyhpack) or Character Mod (.yyhchar/.zip)."""
+    """Auto-classify & safely import an HD Pack (.zip/.yyhpack), Character Mod (.yyhchar), or Stage Mod (.yyhstage)."""
     ms = _get_mod_subs_mod()
-    kind, char_bytes = ms.inspect_local_mod_archive(Path(src_path))
-    if kind == "char_mod" and char_bytes is not None:
-        info = install_char_mod_bytes_launcher(char_bytes, mods_root=mods_root or CHAR_MODS_DIR)
+    kind, mod_bytes = ms.inspect_local_mod_archive(Path(src_path))
+    if kind == "stage_mod" and mod_bytes is not None:
+        info = install_stage_mod_bytes_launcher(mod_bytes, mods_root=stage_mods_root or STAGE_MODS_DIR)
+        return "stage_mod", info
+    if kind == "char_mod" and mod_bytes is not None:
+        info = install_char_mod_bytes_launcher(mod_bytes, mods_root=mods_root or CHAR_MODS_DIR)
         return "char_mod", info
     info = import_hd_pack_zip(Path(src_path), packs_root=packs_root, lang=lang)
     return "hd_pack", info
@@ -1743,17 +1919,17 @@ VALID_STAGE_IDS = {sid for sid, _ in STAGE_INFO if sid >= 0}
 
 STYLE_INFO: tuple[tuple[int, str, str], ...] = (
     (-1, "随机分身（每局自动切换 4 种涌现生态位）", "RAND"),
-    (0, "全能纳什（V2.7生态位0 · 均衡压制巅峰）", "NASH"),
-    (1, "破Boss反压（V2.7生态位1 · 抗高压反打）", "ANTI"),
-    (2, "破防进攻（V2.7生态位2 · 撕裂防线）", "BRKR"),
-    (3, "乱战奇袭（V2.7生态位3 · 多变节奏）", "WILD"),
+    (0, "全能纳什（V3.0生态位0 · 均衡压制巅峰）", "NASH"),
+    (1, "破Boss反压（V3.0生态位1 · 抗高压反打）", "ANTI"),
+    (2, "破防进攻（V3.0生态位2 · 撕裂防线）", "BRKR"),
+    (3, "乱战奇袭（V3.0生态位3 · 多变节奏）", "WILD"),
 )
 STYLE_INFO_EN: tuple[tuple[int, str, str], ...] = (
     (-1, "Random Persona (Auto-rotate 4 emergent niches)", "RAND"),
-    (0, "All-Rounder (V2.7 Niche 0 · Nash peak)", "NASH"),
-    (1, "Anti-Boss (V2.7 Niche 1 · Anti-pressure)", "ANTI"),
-    (2, "Guard-Breaker (V2.7 Niche 2 · Offense)", "BRKR"),
-    (3, "Wildcard (V2.7 Niche 3 · Unpredictable)", "WILD"),
+    (0, "All-Rounder (V3.0 Niche 0 · Nash peak)", "NASH"),
+    (1, "Anti-Boss (V3.0 Niche 1 · Anti-pressure)", "ANTI"),
+    (2, "Guard-Breaker (V3.0 Niche 2 · Offense)", "BRKR"),
+    (3, "Wildcard (V3.0 Niche 3 · Unpredictable)", "WILD"),
 )
 STYLE_SHORT: dict[int, str] = {sid: short for sid, _, short in STYLE_INFO if sid >= 0}
 
@@ -1813,16 +1989,16 @@ I18N: dict[str, dict[str, str]] = {
         "mode_ai_vs_ai_desc": "AI 自动同时接管 1P 与 2P 展开 60fps 实战内战，随时按 F11 可接管 1P 亲自上阵。",
         "chk_1v3_human": "1v3 开局直接由我操控 1P（按 F11 可随时呼叫 AI 救场）",
         "card2_title": "2. 选择 AI 强度",
-        "preset_v22_master_title": "V2.7 抗远程宗师 · 4f 巅峰",
-        "preset_v22_master_desc": "抗飞道+抗三段凌空刃特训 + 原生黄星摇醒 + 补齐桑原近距凌空刃（打全开放V6.4 61.8% / +38.7 HP 创新高，正面 61.8% 击败 V2.6）。",
-        "preset_v22_pro_title": "V2.7 抗远程高手 · 8f（推荐试打）",
-        "preset_v22_pro_desc": "社区纯净规范 + 8帧拟人立回 + 18% 远程/凌空刃同步蒸馏（对三段凌空刃未防挨打砍半 -48%，格挡率飙升至 41.4%）。",
-        "preset_v22_veteran_title": "V2.7 抗远程进阶 · 12f",
-        "preset_v22_veteran_desc": "12帧常规人类反应节奏，支持摇醒眩晕、前冲穿刀破远程与涌现4分身，适合中阶玩家日常切磋。",
-        "preset_v22_casual_title": "V2.7 抗远程休闲 · 16f",
-        "preset_v22_casual_desc": "16帧宽松反应窗口，留有充足破防空间，且远距会主动穿波推进不站桩。",
+        "preset_v22_master_title": "V3.0 旗舰宗师 · 4f 巅峰",
+        "preset_v22_master_desc": "单局「事不过三」深度自适应 + 错线 0 空挥秒归位 + 单线自愈 + 超杀命中飙升至 81–86%（正面 62.7% / +27.6 HP 击败 V2.8，8 大人类压测全胜）。",
+        "preset_v22_pro_title": "V3.0 旗舰高手 · 8f（推荐试打）",
+        "preset_v22_pro_desc": "社区纯净规范 + 8帧拟人立回 + 2.0h 24% 自适应/远程/陷阱深度蒸馏（局中变招吃招率骤降 60%，15/16 抗远程与抗凌空刃全胜）。",
+        "preset_v22_veteran_title": "V3.0 旗舰进阶 · 12f",
+        "preset_v22_veteran_desc": "12帧常规人类反应节奏，支持单局在线适应、错线秒归位、原生黄星摇醒与涌现4分身（vs V6.4纯净 63.6%）。",
+        "preset_v22_casual_title": "V3.0 旗舰休闲 · 16f",
+        "preset_v22_casual_desc": "16帧宽松反应窗口，留有充足破防空间，全档抗远程与单线抗凌空刃均达 100% 胜率（vs 最高电脑 88.6%）。",
         "preset_pragmatic_title": "旧版功利派 (V3.3)",
-        "preset_pragmatic_desc": "旧版全开放规则（含冲B压制），以极限胜率为唯一目标，可用于与 V2.7 纯净版对照体验。",
+        "preset_pragmatic_desc": "旧版全开放规则（含冲B压制），以极限胜率为唯一目标，可用于与 V3.0 纯净版对照体验。",
         "preset_agile_title": "旧版灵活派 (V6.4)",
         "preset_agile_desc": "旧版全开放规则 + 4流派风格模型，招式华丽但含高频冲B压制。",
         "preset_sparring_title": "旧版陪练 (V2.3)",
@@ -1873,6 +2049,7 @@ I18N: dict[str, dict[str, str]] = {
         "mod_btn_disable_all": "全部禁用",
         "mod_bar_hd": "已启用 {on} / {tot} 个高清扩展包（禁用后保留本地文件，随时可重新启用）",
         "mod_bar_char": "已启用 {on} / {tot} 个角色 Mod（禁用后暂不出现在选人栏，文件保留随时可启用）",
+        "mod_bar_stage": "已启用 {on} / {tot} 个自定义地图 Mod（启用后直接出现在主界面「对战场地」下拉栏，支持双层高清、天气与地形机关）",
         "subs_inst_on": "✔ 已安装 · 已启用",
         "subs_inst_off": "○ 已安装 · 已禁用",
         "hdp_dlg_title": "选择高清扩展包压缩包 (.zip / .yyhpack)",
@@ -1910,22 +2087,35 @@ I18N: dict[str, dict[str, str]] = {
         "cm_unverified_rom_title": "需要已认证官方原版 ROM",
         "cm_unverified_rom_msg": "你当前对局选择了角色 Mod，但所选 ROM 未通过官方原版签名校验！\n\n为确保合规，角色 Mod 仅支持在玩家自备的已认证官方原版 ROM（日版 71CEAC6F / 巴西官方 FE3FB8EE / 认证中文 3AFFA6CC）上以内存软补丁方式加载。\n请先切换为已认证官方 ROM，或在选人栏改选原版角色后再启动。",
         "lbl_mods_hub": "Mods 扩展:",
-        "btn_mods_hub": "🧩 Mods 扩展中心（高清 / 角色 / 订阅）",
-        "mods_sum_vanilla": "纯净默认（内置程序化 HD-2D · 原版 11 角色）",
+        "btn_mods_hub": "🧩 Mods 扩展中心（高清 / 角色 / 地图 / 订阅）",
+        "mods_sum_vanilla": "纯净默认（内置程序化 HD-2D · 原版 11 角色 · 原版 8 场地）",
         "mods_sum_hd": "高清 {n} 包（{layers}）",
         "mods_sum_hd_proc": "高清: 内置程序化",
-        "mods_sum_char": "角色 Mod: {n} 个就绪（不占原版位）",
+        "mods_sum_char": "角色 Mod: {n} 个就绪",
         "mods_sum_char_van": "角色: 原版 11 人",
+        "mods_sum_stage": "地图 Mod: {n} 张就绪",
         "mods_sum_subs": "订阅 {n} 源",
-        "mods_hub_title": "Mods 扩展中心（高清材质 · 角色 Mod · 社区订阅）",
+        "mods_hub_title": "Mods 扩展中心（高清材质 · 角色 Mod · 地图 Mod · 社区订阅）",
         "mods_hub_hdr": "🧩 Mods 扩展中心 · Unified Mods Hub",
-        "mods_hub_badge": "高清 {hd_on}/{hd_tot} · 角色 {cm_on}/{cm_tot} · 订阅 {sub_cnt} 源",
+        "mods_hub_badge": "高清 {hd_on}/{hd_tot} · 角色 {cm_on}/{cm_tot} · 地图 {sm_on}/{sm_tot} · 订阅 {sub_cnt}",
         "mods_tab_hd": "🎨 高清材质 ({n})",
         "mods_tab_char": "⚔️ 角色 Mod ({n})",
-        "mods_tab_subs": "🌐 订阅源列表 ({n})",
-        "mods_btn_import_any": "+ 本地导入 Mod (.zip / .yyhchar)",
-        "mods_any_dlg_title": "选择本地高清扩展包或角色 Mod (.zip / .yyhpack / .yyhchar)",
-        "mods_any_dlg_ft1": "所有支持的 Mod 包 (*.zip;*.yyhpack;*.yyhchar)",
+        "mods_tab_stage": "🏯 地图 Mod ({n})",
+        "mods_tab_subs": "🌐 订阅源 ({n})",
+        "mods_btn_import_any": "+ 本地导入 Mod (.zip / .yyhchar / .yyhstage)",
+        "mods_any_dlg_title": "选择本地高清包、角色 Mod 或地图 Mod (.zip / .yyhpack / .yyhchar / .yyhstage)",
+        "mods_any_dlg_ft1": "所有支持的 Mod 包 (*.zip;*.yyhpack;*.yyhchar;*.yyhstage)",
+        "sm_sub": "🏯 零 ROM 原创地图模组：已启用的 .yyhstage 地图将直接加入主界面「对战场地」下拉栏！在 HD-2D 模式下完整呈现 2048×1024 双层无缝高清画布、GPU 实时天气粒子、自定义循环 WAV 配乐与 68000 WRAM 实时地形机关（绝不覆盖原版 8 场地）。",
+        "sm_empty_hint": "尚未安装自定义地图 Mod。\n点击下方【+ 本地导入 Mod】导入社区 .yyhstage，或点击【🏯 地图工坊】一键创作带天气与地形机关的原创战斗舞台！",
+        "sm_btn_studio": "🏯 打开地图工坊",
+        "sm_btn_folder": "打开地图目录",
+        "sm_btn_refresh": "刷新列表",
+        "sm_btn_remove": "移出列表",
+        "sm_dlg_ft1": "地图工坊 Mod 包 (*.yyhstage;*.zip)",
+        "sm_import_ok_title": "地图 Mod 导入成功",
+        "sm_import_ok_msg": "已成功导入自定义地图 Mod：\n\n{name}（{kb} KB，{gims} 个地形机关，0 字节原版 ROM）\n\n已加入主界面「对战场地」下拉框并自动选中，点击【▶ 启动实战】即可进入新地图激战！",
+        "sm_rm_title": "移出地图 Mod",
+        "sm_rm_msg": "确定将地图 Mod「{name}」从已加载列表移出吗？\n\n安全保护：不会永久删除你的 .yyhstage 文件，将自动移至 stage_mods/archived/ 归档备份，随时可重新导入。",
         "mods_hd_disabled_hint": "提示：当前环境未检测到高清渲染核心（yyh_hd.dll），高清扩展包可正常管理，但在启用高清客户端后才会渲染生效。",
         "subs_sub": "🔒 通用空白订阅器（出厂零预设外链）：可粘贴任意社区订阅链接（支持 GameBanana 游戏/分类/Mod 页面链接、标准 feed.json 订阅源或 .zip/.yyhchar 直链），自动拉取列表并安全白名单校验安装（严禁 ROM 与任何可执行文件）。",
         "subs_url_placeholder": "粘贴订阅链接（如 https://gamebanana.com/...、feed.json 或 .zip 直链）",
@@ -1941,6 +2131,7 @@ I18N: dict[str, dict[str, str]] = {
         "subs_source_err": "拉取失败：{exc}",
         "subs_kind_hd": "高清扩展",
         "subs_kind_char": "角色 Mod",
+        "subs_kind_stage": "地图 Mod",
         "subs_kind_auto": "社区 Mod",
         "subs_btn_install": "⬇ 下载并安装",
         "subs_btn_reinstall": "↻ 重新安装",
@@ -1953,6 +2144,7 @@ I18N: dict[str, dict[str, str]] = {
         "subs_dl_verify": "下载完成，正在执行校验与安全检查...",
         "subs_dl_ok_hd": "✅ 已下载并启用高清扩展包「{name}」（{layers}）！",
         "subs_dl_ok_char": "✅ 已下载并挂载角色 Mod「{name}」（{kb} KB，0 字节原版 ROM），已自动选入 1P！",
+        "subs_dl_ok_stage": "✅ 已下载并启用地图 Mod「{name}」（{kb} KB，{gims} 个地形机关），已选入当前对战场地！",
         "subs_dl_err_title": "下载或安装失败",
         "subs_dl_err_msg": "安装「{name}」时出错：\n\n{exc}",
         "subs_rm_confirm_title": "移除订阅源",
@@ -1966,8 +2158,8 @@ I18N: dict[str, dict[str, str]] = {
         "entry_quick": "快捷直进（推荐）",
         "entry_manual": "手动进局（原版菜单）",
         "entry_hint_quick": "说明：自动跳过片头与选人菜单，按上方选好的角色/场地 1 秒直接开打（局中可按 F5 秒重开、F9 随机换将）。",
-        "entry_hint_manual": "说明：从原版标题画面启动，自行在游戏菜单内选模式与角色（上方角色/场地选择不生效），进战斗后 AI 自动接管；适合改版 ROM 兼容或想体验完整原版菜单流程。",
-        "chk_compat": "手动进局",
+        "entry_hint_manual": "说明：从 1994 原版标题菜单自由开局（支持连战/练习/2v2/锦标赛/训练），全程保持 L4 高清皮肤并自动用 AI 接管 CPU 席位（顶部有 OSD 提示，F11 随时切原版 CPU，F5 速重开当前局）。",
+        "chk_compat": "原版菜单",
         "right1_title": "AI 自动接管与画面标识说明",
         "right2_title": "当前按键速查（键盘 & Xbox/PS 手柄即插即用）",
         "guide_1v1": "• 自动接管：开战后自动进入对局（无需游戏内选人），你操控【1P】，AI 自动接管【2P 对手席】。",
@@ -2155,16 +2347,16 @@ I18N: dict[str, dict[str, str]] = {
         "mode_ai_vs_ai_desc": "Watch 60fps AI vs AI duels across fighting styles — press F11 anytime to jump in as 1P!",
         "chk_1v3_human": "Start 1v3 as Human 1P (press F11 anytime to summon AI rescue)",
         "card2_title": "2. AI Difficulty",
-        "preset_v22_master_title": "V2.7 Anti-Zoner Grandmaster (4f Peak)",
-        "preset_v22_master_desc": "Anti-zoner & 3-range Dimension Sword mastery + native dizzy mash + record 61.8% (+38.7 HP) vs unrestricted V6.4 and 61.8% vs V2.6.",
-        "preset_v22_pro_title": "V2.7 Anti-Zoner Pro (8f · Recommended)",
-        "preset_v22_pro_desc": "Community clean rules + 8f human-like cadence + anti-zoner/dimension-sword distillation (cuts unblocked 3-range sword hits by 48%).",
-        "preset_v22_veteran_title": "V2.7 Anti-Zoner Veteran (12f)",
-        "preset_v22_veteran_desc": "12f natural human neutral timing with native dizzy mash, dash-through anti-zoning, and emergent 4-niche variety.",
-        "preset_v22_casual_title": "V2.7 Anti-Zoner Casual (16f)",
-        "preset_v22_casual_desc": "Relaxed 16f reaction pace with generous openings while actively closing through projectiles.",
+        "preset_v22_master_title": "V3.0 Champion Grandmaster (4f Peak)",
+        "preset_v22_master_desc": "Deep in-round 'Three-Strikes' neural adaptation + 0.0 off-lane whiffs & single-lane self-heal + 81–86% Super accuracy (62.7% / +27.6 HP vs V2.8, 8/8 human stress 100%).",
+        "preset_v22_pro_title": "V3.0 Champion Pro (8f · Recommended)",
+        "preset_v22_pro_desc": "Community clean rules + 8f human-like cadence + 2.0h 24% meta-adapt/zoner/trap distillation (-60% mid-round switch hits, 100% 1L anti-Dimension-Sword).",
+        "preset_v22_veteran_title": "V3.0 Champion Veteran (12f)",
+        "preset_v22_veteran_desc": "12f natural human neutral timing with in-round adaptation, instant lane rejoin, native dizzy mash & 4-niche variety (63.6% vs V6.4 Clean).",
+        "preset_v22_casual_title": "V3.0 Champion Casual (16f)",
+        "preset_v22_casual_desc": "Relaxed 16f reaction pace with generous openings while countering projectiles & Dimension Sword at 100% WR (88.6% vs SuperCPU).",
         "preset_pragmatic_title": "Legacy Pragmatic (V3.3)",
-        "preset_pragmatic_desc": "Legacy unrestricted bot (uses Dash-B pressure) for A/B comparison against V2.7.",
+        "preset_pragmatic_desc": "Legacy unrestricted bot (uses Dash-B pressure) for A/B comparison against V3.0.",
         "preset_agile_title": "Legacy Agile (V6.4)",
         "preset_agile_desc": "Legacy unrestricted 4-style bot (uses high-frequency Dash-B pressure).",
         "preset_sparring_title": "Legacy Sparring (V2.3)",
@@ -2215,6 +2407,7 @@ I18N: dict[str, dict[str, str]] = {
         "mod_btn_disable_all": "Disable All",
         "mod_bar_hd": "{on} / {tot} HD Pack(s) enabled (disabled packs stay on disk for 1-click re-enable)",
         "mod_bar_char": "{on} / {tot} Character Mod(s) enabled (disabled mods stay saved & hidden from roster)",
+        "mod_bar_stage": "{on} / {tot} Stage Mod(s) enabled (enabled arenas appear in Stage dropdown with HD layers, weather & gimmicks)",
         "subs_inst_on": "✔ Installed · Enabled",
         "subs_inst_off": "○ Installed · Disabled",
         "hdp_dlg_title": "Select HD Mod Pack Archive (.zip / .yyhpack)",
@@ -2252,22 +2445,35 @@ I18N: dict[str, dict[str, str]] = {
         "cm_unverified_rom_title": "Verified Official ROM Required",
         "cm_unverified_rom_msg": "A Character Mod is selected in this match, but the chosen ROM is not a verified Official ROM.\n\nFor compliance, Character Mods only soft-patch verified Official ROMs (Japan 71CEAC6F / Brazil FE3FB8EE / Verified CN 3AFFA6CC) strictly in memory. Please switch to a verified Official ROM or pick official fighters.",
         "lbl_mods_hub": "Mods Hub:",
-        "btn_mods_hub": "🧩 Mods Hub (HD Packs / Fighters / Feeds)",
-        "mods_sum_vanilla": "Clean Default (Procedural HD-2D · Official 11 Fighters)",
+        "btn_mods_hub": "🧩 Mods Hub (HD / Fighters / Stages / Feeds)",
+        "mods_sum_vanilla": "Clean Default (Procedural HD-2D · 11 Fighters · 8 Stages)",
         "mods_sum_hd": "HD {n} Pack(s) ({layers})",
         "mods_sum_hd_proc": "HD: Procedural",
-        "mods_sum_char": "Char Mods: {n} Ready (No Displacement)",
+        "mods_sum_char": "Fighters: +{n} Mod(s)",
         "mods_sum_char_van": "Fighters: Official 11",
+        "mods_sum_stage": "Stages: +{n} Mod(s)",
         "mods_sum_subs": "{n} Feed(s)",
-        "mods_hub_title": "Unified Mods Hub (HD Packs · Character Mods · Feeds)",
-        "mods_hub_hdr": "🧩 Unified Mods Hub · HD / Fighters / Subscriptions",
-        "mods_hub_badge": "HD {hd_on}/{hd_tot} · Fighters {cm_on}/{cm_tot} · Feeds {sub_cnt}",
+        "mods_hub_title": "Unified Mods Hub (HD Packs · Character Mods · Stage Mods · Feeds)",
+        "mods_hub_hdr": "🧩 Unified Mods Hub · HD / Fighters / Stages / Feeds",
+        "mods_hub_badge": "HD {hd_on}/{hd_tot} · Fighters {cm_on}/{cm_tot} · Stages {sm_on}/{sm_tot} · Feeds {sub_cnt}",
         "mods_tab_hd": "🎨 HD Packs ({n})",
         "mods_tab_char": "⚔️ Character Mods ({n})",
-        "mods_tab_subs": "🌐 Subscriptions ({n})",
-        "mods_btn_import_any": "+ Import Local Mod (.zip / .yyhchar)",
-        "mods_any_dlg_title": "Select Local HD Pack or Character Mod (.zip / .yyhpack / .yyhchar)",
-        "mods_any_dlg_ft1": "All Supported Mod Archives (*.zip;*.yyhpack;*.yyhchar)",
+        "mods_tab_stage": "🏯 Stage Mods ({n})",
+        "mods_tab_subs": "🌐 Feeds ({n})",
+        "mods_btn_import_any": "+ Import Local Mod (.zip / .yyhchar / .yyhstage)",
+        "mods_any_dlg_title": "Select Local HD Pack, Character Mod, or Stage Mod (.zip / .yyhpack / .yyhchar / .yyhstage)",
+        "mods_any_dlg_ft1": "All Supported Mod Archives (*.zip;*.yyhpack;*.yyhchar;*.yyhstage)",
+        "sm_sub": "Zero-ROM Custom Stage Mods: ALL enabled .yyhstage arenas appear directly in the main Stage selector! In HD-2D mode, custom stages render 2048x1024 dual-plane seamless art, real-time GPU weather, optional looping WAV BGM, and live 68000 WRAM terrain gimmicks without replacing the 8 official stages.",
+        "sm_empty_hint": "No custom Stage Mods installed yet.\nClick [+ Import Local Mod] to load a .yyhstage package, or launch [🏯 Open Stage Studio] to craft your own arena with weather & terrain gimmicks!",
+        "sm_btn_studio": "🏯 Open Stage Studio",
+        "sm_btn_folder": "Open Stages Folder",
+        "sm_btn_refresh": "Refresh",
+        "sm_btn_remove": "Unload",
+        "sm_dlg_ft1": "Stage Mod Archive (*.yyhstage;*.zip)",
+        "sm_import_ok_title": "Stage Mod Imported",
+        "sm_import_ok_msg": "Imported custom Stage Mod:\n\n{name} ({kb} KB, {gims} gimmick(s), 0 ROM bytes)\n\nAdded to the main Stage selector and selected automatically. Click [Start Battle] to play!",
+        "sm_rm_title": "Unload Stage Mod",
+        "sm_rm_msg": "Remove Stage Mod '{name}' from the active list?\n\nYour .yyhstage file will NOT be permanently deleted — it will be safely archived to stage_mods/archived/ so you can re-import it anytime.",
         "mods_hd_disabled_hint": "Note: HD renderer core (yyh_hd.dll) is not present in this build; HD packs can still be managed and will activate once the HD client is available.",
         "subs_sub": "Neutral Empty-Shell Feed Client (zero preloaded links): paste any user-chosen subscription URL (GameBanana game/category/mod page, standard feed.json, or direct .zip/.yyhchar URL) to browse and safely install with strict whitelist validation (ROMs & executables are blocked).",
         "subs_url_placeholder": "Paste subscription URL (e.g. https://gamebanana.com/..., feed.json, or .zip)",
@@ -2283,6 +2489,7 @@ I18N: dict[str, dict[str, str]] = {
         "subs_source_err": "Fetch failed: {exc}",
         "subs_kind_hd": "HD Pack",
         "subs_kind_char": "Char Mod",
+        "subs_kind_stage": "Stage Mod",
         "subs_kind_auto": "Community Mod",
         "subs_btn_install": "⬇ Download & Install",
         "subs_btn_reinstall": "↻ Reinstall",
@@ -2295,6 +2502,7 @@ I18N: dict[str, dict[str, str]] = {
         "subs_dl_verify": "Download complete — verifying checksum & security rules...",
         "subs_dl_ok_hd": "✅ Installed & enabled HD Pack '{name}' ({layers})!",
         "subs_dl_ok_char": "✅ Installed & mounted Character Mod '{name}' ({kb} KB, 0 ROM bytes) on 1P!",
+        "subs_dl_ok_stage": "✅ Installed & enabled Stage Mod '{name}' ({kb} KB, {gims} gimmicks) and selected it for battle!",
         "subs_dl_err_title": "Download / Install Failed",
         "subs_dl_err_msg": "Could not install '{name}':\n\n{exc}",
         "subs_rm_confirm_title": "Remove Subscription",
@@ -2309,7 +2517,7 @@ I18N: dict[str, dict[str, str]] = {
         "entry_manual": "Manual Entry (Original Menus)",
         "entry_hint_quick": "Skips intro & select menus and jumps straight into battle with your chosen roster/stage in ~1s (F5 Rematch / F9 Random).",
         "entry_hint_manual": "Boots from the original title screen so you navigate menus & pick fighters in-game (above dropdowns are skipped); AI takes over automatically once battle starts. Best for ROM hacks or full menu flow.",
-        "chk_compat": "Manual Entry",
+        "chk_compat": "Vanilla Menu",
         "right1_title": "AI Auto-Takeover & HUD Badge Guide",
         "right2_title": "Active Controls (Keyboard & Xbox/PS Gamepad Ready)",
         "guide_1v1": "• Auto-Takeover: Skips menus into battle in 0.3s. You control [1P] and AI takes over [2P].",
@@ -2611,68 +2819,68 @@ class DifficultyPreset:
 PRESETS: tuple[DifficultyPreset, ...] = (
     DifficultyPreset(
         key="v22_master",
-        title="V2.7 抗远程宗师 · 4f 巅峰",
-        desc="抗远程飞道 + 抗三段凌空刃特训 + 原生黄星摇醒 + 补齐桑原近距凌空刃 + 4帧巅峰立回。",
+        title="V3.0 旗舰宗师 · 4f 巅峰",
+        desc="单局「事不过三」深度自适应 + 错线 0 空挥秒归位 + 单线自愈 + 超杀命中 81–86% + 4帧巅峰立回。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
+        duel_ckpt_rel="models/v30_final/v30final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v30_final/v30final_champion_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v27_duel.onnx",
+        duel_onnx_rel="models/v30_duel.onnx",
         temperature=0.35,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.7",
+        duel_hud_tag="V3.0",
         supports_styles=True,
         decision_freq=4,
         clean_rules=True,
     ),
     DifficultyPreset(
         key="v22_pro",
-        title="V2.7 抗远程高手 · 8f（推荐试打）",
-        desc="社区纯净规范 + 8帧拟人立回 + 远程/凌空刃同步蒸馏 + 原生黄星摇醒 + 涌现4分身。",
+        title="V3.0 旗舰高手 · 8f（推荐试打）",
+        desc="社区纯净规范 + 8帧拟人立回 + 2.0h 24% 单局自适应/弹幕/陷阱深度蒸馏 + 单线自愈 + 涌现4分身。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
+        duel_ckpt_rel="models/v30_final/v30final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v30_final/v30final_champion_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v27_duel.onnx",
+        duel_onnx_rel="models/v30_duel.onnx",
         temperature=0.35,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.7",
+        duel_hud_tag="V3.0",
         supports_styles=True,
         decision_freq=8,
         clean_rules=True,
     ),
     DifficultyPreset(
         key="v22_veteran",
-        title="V2.7 抗远程进阶 · 12f",
-        desc="12帧常规人类反应节奏，完整保留原生黄星摇醒、前冲穿刀破远程与涌现4分身。",
+        title="V3.0 旗舰进阶 · 12f",
+        desc="12帧常规人类反应节奏，完整保留单局在线自适应、错线秒归位、原生黄星摇醒与涌现4分身。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
+        duel_ckpt_rel="models/v30_final/v30final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v30_final/v30final_champion_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v27_duel.onnx",
+        duel_onnx_rel="models/v30_duel.onnx",
         temperature=0.38,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.7",
+        duel_hud_tag="V3.0",
         supports_styles=True,
         decision_freq=12,
         clean_rules=True,
     ),
     DifficultyPreset(
         key="v22_casual",
-        title="V2.7 抗远程休闲 · 16f",
-        desc="16帧宽松反应节奏，留有充足破防空间，且远距会主动穿波推进不发呆。",
+        title="V3.0 旗舰休闲 · 16f",
+        desc="16帧宽松反应节奏，留有充足破防空间，具备单局适应、错线秒归位与 100% 抗远程/凌空刃。",
         ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
-        duel_ckpt_rel="models/v27_antizoner/v27_final_4tier.pt",
-        duel_fallback_ckpt_rel="models/v27_antizoner/v27_antizoner_6h5_final.pt",
+        duel_ckpt_rel="models/v30_final/v30final_4tier.pt",
+        duel_fallback_ckpt_rel="models/v30_final/v30final_champion_6h5_final.pt",
         onnx_rel="models/v50_crowd.onnx",
-        duel_onnx_rel="models/v27_duel.onnx",
+        duel_onnx_rel="models/v30_duel.onnx",
         temperature=0.40,
         human_pause=0.0,
         hud_tag="V5.0",
-        duel_hud_tag="V2.7",
+        duel_hud_tag="V3.0",
         supports_styles=True,
         decision_freq=16,
         clean_rules=True,
@@ -2720,6 +2928,14 @@ PRESETS: tuple[DifficultyPreset, ...] = (
 PRESET_MAP: dict[str, DifficultyPreset] = {p.key: p for p in PRESETS}
 # CLI backward-compatible aliases
 PRESET_ALIASES: dict[str, str] = {
+    "v30_master": "v22_master",
+    "v30_pro": "v22_pro",
+    "v30_veteran": "v22_veteran",
+    "v30_casual": "v22_casual",
+    "v28_master": "v22_master",
+    "v28_pro": "v22_pro",
+    "v28_veteran": "v22_veteran",
+    "v28_casual": "v22_casual",
     "v27_master": "v22_master",
     "v27_pro": "v22_pro",
     "v27_veteran": "v22_veteran",
@@ -2958,8 +3174,12 @@ def stage_spec_to_rom_val(spec: str | int | None) -> int:
 
 
 def infer_ai_badge(ckpt_path: Path, mode: str) -> str:
-    """Derive short crisp 3-4 char arcade HUD version tag (e.g. V2.7, V3.3, V6.4)."""
+    """Derive short crisp 3-4 char arcade HUD version tag (e.g. V3.0, V3.3, V6.4)."""
     name = ckpt_path.stem.lower()
+    if "v30" in name:
+        return "V3.0"
+    if "v28" in name:
+        return "V2.8"
     if "v27" in name:
         return "V2.7"
     if "v26" in name:
@@ -3842,7 +4062,7 @@ def decode_snapshot(msg: dict[str, Any]):
             lane_off, stun_cur, stun_max, dizzy_timer, hiei_ptr,
         ) = raw
         lane_trans = (motion == 0x0F)
-        airborne = bool(flags & 0x08) and not lane_trans
+        airborne = bool(flags & 0x08) and (not lane_trans) and (motion != 0x13)
         buff_flags = 1 if (char_id == HIEI_ROLE_ID and hiei_ptr == HIEI_BUFF_PTR_VAL) else 0
         fighters.append((
             int(slot), int(char_id), int(team), int(hp), max(0, int(spirit)),
@@ -3907,6 +4127,17 @@ class LiveAIAgent:
             torch.from_numpy(self._mode_vec_np)
             if (self._mode_vec_np is not None and not self.is_onnx)
             else None
+        )
+        # V3.0 Self-Healing Single-Lane fallback: if fighters ever end up on opposite lanes, engage Dual-Lane rejoin!
+        self._mode_vec_dual_np: Any = (
+            np.array([encode_mode_vec(False, self.decision_freq, self.clean_rules)], dtype=np.float32)
+            if (self.single_lane and self.v2_mode_dim > 0 and encode_mode_vec is not None)
+            else self._mode_vec_np
+        )
+        self._mode_vec_dual_tensor: Any = (
+            torch.from_numpy(self._mode_vec_dual_np)
+            if (self._mode_vec_dual_np is not None and not self.is_onnx)
+            else self._mode_vec_tensor
         )
         self.requested_style = int(style_id)
         self.active_style = -1
@@ -4180,12 +4411,14 @@ class LiveAIAgent:
             out_cats=self.cats,
             out_obj_cats=self.obj_cats,
         )
+        same_lane_now = (own[17] < 0) == (foe[17] < 0)
         if n_total_enemies == 1 and (self.clean_rules or self.single_lane) and apply_human_rules_mask is not None:
             apply_human_rules_mask(
                 mask_np,
                 own[1],
                 airborne=own_air,
                 single_lane=self.single_lane,
+                same_lane=same_lane_now,
                 ban_dash_b=self.clean_rules,
                 post_dash_frames=self.round_frame - self.last_dash_fwd_frame,
                 ban_post_move_22=self.clean_rules,
@@ -4343,18 +4576,21 @@ class LiveAIAgent:
                     av_t = torch.from_numpy(av_np)
             if self.num_styles > 0 and self.active_style < 0:
                 self.pick_style()
+            eff_mv_np = self._mode_vec_dual_np if (self.single_lane and not same_lane_now) else self._mode_vec_np
+            eff_mv_t = self._mode_vec_dual_tensor if (self.single_lane and not same_lane_now) else self._mode_vec_tensor
             if self.is_onnx:
                 logits_np, self.onnx_hidden = self.model.step_duel(
                     sc_np, ca_np, oc_np, mk_np, self.onnx_hidden,
                     style_id=self.active_style,
-                    mode_vec=self._mode_vec_np,
+                    mode_vec=eff_mv_np,
+                    adapt_vec=av_np,
                 )
             else:
                 if self.num_styles > 0 and self._style_tensor is None:
                     self.pick_style()
                 logits_t, _, self.base_hidden = self.model.step(
                     torch.from_numpy(sc_np), torch.from_numpy(ca_np), torch.from_numpy(oc_np), torch.from_numpy(mk_np),
-                    self.base_hidden, act_only=True, style_id=self._style_tensor, mode_vec=self._mode_vec_tensor, adapt_vec=av_t,
+                    self.base_hidden, act_only=True, style_id=self._style_tensor, mode_vec=eff_mv_t, adapt_vec=av_t,
                 )
                 logits_np = logits_t.numpy()
 
@@ -4876,8 +5112,29 @@ class LiveBattleSession:
                     s1 = char_spec_to_rom_idx(self.cp1_char)
                     s2 = char_spec_to_rom_idx(self.cp2_char)
                     s3 = char_spec_to_rom_idx(self.cp3_char)
-                ai_badge = infer_ai_badge(self.ckpt_path, self.mode)
-            stage_val = stage_spec_to_rom_val(self.stage)
+                ai_badge = BRAIN_INFO.get(self.preset_key, ("", "", "", ""))[3] or infer_ai_badge(self.ckpt_path, self.mode)
+                if ai_badge == "V3.0":
+                    _f2t = {4: "V3.0S", 8: "V3.0A", 12: "V3.0B", 16: "V3.0C"}
+                    ai_badge = _f2t.get(int(self.decision_freq or 0), "V3.0")
+                elif ai_badge == "V2.8":
+                    _f2t = {4: "V2.8S", 8: "V2.8A", 12: "V2.8B", 16: "V2.8C"}
+                    ai_badge = _f2t.get(int(self.decision_freq or 0), "V2.8")
+                elif ai_badge == "V2.7":
+                    _f2t = {4: "V2.7S", 8: "V2.7A", 12: "V2.7B", 16: "V2.7C"}
+                    ai_badge = _f2t.get(int(self.decision_freq or 0), "V2.7")
+            runtime_stage_mod_dir: Path | None = None
+            runtime_stage_mod_cfg: dict[str, Any] | None = None
+            raw_st_spec = str(self.stage or "random").strip()
+            if raw_st_spec.lower().startswith("stage_mod:") or raw_st_spec.lower().endswith(".yyhstage"):
+                sm_p = resolve_stage_mod_path(raw_st_spec)
+                if sm_p is not None and sm_p.is_file():
+                    runtime_stage_mod_dir, runtime_stage_mod_cfg = extract_stage_mod_for_runtime(sm_p)
+                    bs_id = int(runtime_stage_mod_cfg.get("base_stage_id", 6))
+                    stage_val = bs_id if bs_id in VALID_STAGE_IDS else 6
+                else:
+                    stage_val = -1
+            else:
+                stage_val = stage_spec_to_rom_val(self.stage)
 
             # Dynamic Free-Slot Multi-Mod Allocation (0 vanilla fighter displacement! Up to 4 simultaneous Mods!)
             runtime_mod_patch: Path | None = None
@@ -5014,6 +5271,9 @@ class LiveBattleSession:
                     f"seed={random.randint(1, 2_000_000)}",
                     f"hud_label={self.mode.upper()} {ai_badge}",
                     f"ai_badge={ai_badge}",
+                    f"lang={self.lang}",
+                    f"duel_ai_badge={(multi_rt.duel_badge if (use_flex and multi_rt is not None) else ai_badge)}",
+                    f"crowd_ai_badge={(multi_rt.crowd_badge if (use_flex and multi_rt is not None) else ('V1.5' if (ROOT / 'models/v50_crowd.onnx').exists() else ai_badge))}",
                 ]
                 if use_flex:
                     cfg_lines.append("flexible_roster=1")
@@ -5025,6 +5285,8 @@ class LiveBattleSession:
                         cfg_lines.append(f"slot_badge_{si}={slot_badges[si]}")
                 if self.hd_pack_dirs:
                     cfg_lines.append("hd_packs=" + ";".join(str(Path(p).resolve()) for p in self.hd_pack_dirs))
+                if runtime_stage_mod_dir is not None:
+                    cfg_lines.append(f"stage_mod={runtime_stage_mod_dir.resolve()}")
                 if runtime_mod_patch is not None:
                     cfg_lines.append(f"mod_patch={runtime_mod_patch.resolve()}")
                 for mslot1, mlabel in sorted(live_mod_hud_names.items()):
@@ -5293,7 +5555,16 @@ class LiveBattleSession:
                         ai_flags = msg.get("ai_ports")
                         if not isinstance(ai_flags, list) or len(ai_flags) < 4:
                             ai_flags = [bool(msg.get("ai_p1")), bool(msg.get("ai_p2")), False, False]
-                        pads_dict, act_tags, dec_meta = multi_rt.step(ai_flags, fighters, objects)
+                        port_slots_raw = msg.get("port_slots")
+                        port_slots = port_slots_raw if isinstance(port_slots_raw, list) else None
+                        vanilla_menu = bool(msg.get("vanilla_menu", False))
+                        pads_dict, act_tags, dec_meta = multi_rt.step(
+                            ai_flags,
+                            fighters,
+                            objects,
+                            port_slots=port_slots,
+                            vanilla_menu=vanilla_menu,
+                        )
                         p1_act, p1_top3 = dec_meta.get(0, (None, None))
                         p2_act, p2_top3 = dec_meta.get(1, (None, None))
                         recorder.append_decision(fighters, p1_act, p1_top3, p2_act, p2_top3)
@@ -5310,6 +5581,14 @@ class LiveBattleSession:
                         p2_act = None
                         p2_top3 = None
                         act_tags = []
+                        port_slots_raw = msg.get("port_slots")
+                        if isinstance(port_slots_raw, list) and len(port_slots_raw) >= 2:
+                            if msg.get("ai_p1") and 0 <= int(port_slots_raw[0]) <= 3 and agent_p1.target_slot != int(port_slots_raw[0]):
+                                agent_p1.target_slot = int(port_slots_raw[0])
+                                agent_p1.reset()
+                            if msg.get("ai_p2") and 0 <= int(port_slots_raw[1]) <= 3 and agent_p2.target_slot != int(port_slots_raw[1]):
+                                agent_p2.target_slot = int(port_slots_raw[1])
+                                agent_p2.reset()
 
                         if msg.get("ai_p1"):
                             p1_pads, tag1 = agent_p1.decide(fighters, objects)
@@ -5702,6 +5981,8 @@ def run_gui(
     hd_pack_order_state: list[str] = [str(x) for x in raw_hd_order] if isinstance(raw_hd_order, list) else []
     raw_disabled_cms = settings.get("disabled_char_mods")
     disabled_char_mods_state: list[str] = [str(x) for x in raw_disabled_cms] if isinstance(raw_disabled_cms, list) else []
+    raw_disabled_sms = settings.get("disabled_stage_mods")
+    disabled_stage_mods_state: list[str] = [str(x) for x in raw_disabled_sms] if isinstance(raw_disabled_sms, list) else []
     active_char_mod_state: dict[str, str] = {"id": str(initial_char_mod or settings.get("active_char_mod") or "").strip()}
     mod_subscriptions_state: list[dict[str, str]] = _get_mod_subs_mod().normalize_saved_subscriptions(
         settings.get("mod_subscriptions")
@@ -5755,7 +6036,9 @@ def run_gui(
             "enabled_hd_packs": list(enabled_hd_packs_state),
             "hd_pack_order": list(hd_pack_order_state),
             "disabled_char_mods": list(disabled_char_mods_state),
+            "disabled_stage_mods": list(disabled_stage_mods_state),
             "active_char_mod": active_char_mod_state["id"],
+            "stage": stage_label_to_id.get(stage_var.get(), "random"),
             "mod_subscriptions": [dict(s) for s in mod_subscriptions_state],
             **({"update": dict(update_settings_state)} if update_settings_state else {}),
             "compat_manual": bool(compat_manual_var.get()),
@@ -5991,7 +6274,20 @@ def run_gui(
         return out
 
     def _build_stage_map(lang_code: str) -> dict[str, str]:
-        return {name: ("random" if sid < 0 else str(sid)) for sid, name in get_stage_list(lang_code)}
+        out: dict[str, str] = {}
+        van_list = get_stage_list(lang_code)
+        if van_list:
+            out[van_list[0][1]] = "random"
+        dis_sm = set(disabled_stage_mods_state)
+        for sm in scan_stage_mods_launcher():
+            if sm["id"] in dis_sm:
+                continue
+            snm = sm["name_en"] if lang_code == "en" else sm["name"]
+            stag = "Stage Mod" if lang_code == "en" else "地图Mod"
+            out[f"🏯 ★ {snm} [{stag}]"] = f"stage_mod:{sm['id']}"
+        for sid, name in van_list[1:]:
+            out[name] = str(sid)
+        return out
 
     def _build_brain_map(lang_code: str) -> tuple[dict[str, str], dict[str, str]]:
         l2k: dict[str, str] = {}
@@ -6027,7 +6323,9 @@ def run_gui(
     init_mode = init_mode_raw if init_mode_raw in ("1v1", "2v2", "1v3", "ffa") else "1v1"
     mode_var = tk.StringVar(value=init_mode)
     single_lane_var = tk.BooleanVar(value=bool(settings.get("single_lane", False)))
-    stage_var = tk.StringVar(value=list(stage_label_to_id.keys())[0])
+    _saved_stage_spec = str(settings.get("stage") or "random").strip()
+    _init_stage_id_to_lbl = {sid: lbl for lbl, sid in stage_label_to_id.items()}
+    stage_var = tk.StringVar(value=_init_stage_id_to_lbl.get(_saved_stage_spec, list(stage_label_to_id.keys())[0]))
     key_scheme_var = tk.StringVar(value="custom")
 
     # --- Left Card 1: Unified Flexible Match Mode & Per-Seat Roster Matrix ---
@@ -6108,11 +6406,11 @@ def run_gui(
     lbl_stage.pack(side="left")
     cb_stage = ttk.Combobox(r_stage, textvariable=stage_var, values=list(stage_label_to_id.keys()), state="readonly", width=24, font=FONT_SMALL, style="Dark.TCombobox")
     cb_stage.pack(side="left", fill="x", expand=True)
-    cb_stage.bind("<<ComboboxSelected>>", lambda e: e.widget.selection_clear())
+    cb_stage.bind("<<ComboboxSelected>>", lambda e: (e.widget.selection_clear(), _maybe_persist()))
 
     chk_single_lane = tk.Checkbutton(
         r_stage,
-        text=("Single Lane" if init_lang == "en" else "单线模式 (1v1 V2.7)"),
+        text=("Single Lane" if init_lang == "en" else "单线模式 (1v1 V3.0)"),
         variable=single_lane_var,
         font=FONT_SMALL,
         bg=CARD,
@@ -7209,6 +7507,19 @@ def run_gui(
         refresh_takeover_guide()
         refresh_mods_summary()
 
+    def refresh_stage_dropdown(*, select_stage_mod_id: str | None = None) -> None:
+        cur = lang_var.get()
+        prev_st = stage_label_to_id.get(stage_var.get(), "random")
+        new_stage_map = _build_stage_map(cur)
+        stage_label_to_id.clear()
+        stage_label_to_id.update(new_stage_map)
+        id_to_st_lbl = {sid: lbl for lbl, sid in new_stage_map.items()}
+        new_vals = list(new_stage_map.keys())
+        cb_stage.configure(values=new_vals)
+        target = f"stage_mod:{select_stage_mod_id}" if select_stage_mod_id else prev_st
+        stage_var.set(id_to_st_lbl.get(target, new_vals[0]))
+        refresh_mods_summary()
+
     def refresh_mods_summary() -> None:
         all_packs = scan_hd_packs()
         installed_ids = {p["id"] for p in all_packs}
@@ -7223,8 +7534,13 @@ def run_gui(
         if active_char_mod_state["id"] and resolve_char_mod_path(active_char_mod_state["id"]) is None:
             active_char_mod_state["id"] = ""
 
+        sm_all = scan_stage_mods_launcher()
+        sm_ids = {m["id"] for m in sm_all}
+        disabled_stage_mods_state[:] = [x for x in disabled_stage_mods_state if x in sm_ids]
+        sm_cnt = sum(1 for m in sm_all if m["id"] not in disabled_stage_mods_state)
+
         sub_cnt = len(mod_subscriptions_state)
-        if not active_hd and cm_cnt == 0 and sub_cnt == 0:
+        if not active_hd and cm_cnt == 0 and sm_cnt == 0 and sub_cnt == 0:
             mods_summary_var.set(L("mods_sum_vanilla"))
             lbl_mods_summary.configure(fg=MUTED)
             return
@@ -7244,11 +7560,14 @@ def run_gui(
         else:
             parts.append(L("mods_sum_char_van"))
 
+        if sm_cnt > 0:
+            parts.append(L("mods_sum_stage", n=sm_cnt))
+
         if sub_cnt > 0:
             parts.append(L("mods_sum_subs", n=sub_cnt))
 
         mods_summary_var.set(" · ".join(parts))
-        lbl_mods_summary.configure(fg=GREEN if (active_hd or cm_cnt > 0) else ACCENT_HI)
+        lbl_mods_summary.configure(fg=GREEN if (active_hd or cm_cnt > 0 or sm_cnt > 0) else ACCENT_HI)
 
     def open_mods_hub_dialog(initial_tab: str = "hd") -> None:
         cur_lang = lang_var.get()
@@ -7264,7 +7583,7 @@ def run_gui(
         sw_d, sh_d = dlg.winfo_screenwidth(), dlg.winfo_screenheight()
         dlg.minsize(min(sx(820), max(680, sw_d - 100)), min(sx(520), max(440, sh_d - 120)))
 
-        active_tab = {"key": initial_tab if initial_tab in ("hd", "char", "subs") else "hd"}
+        active_tab = {"key": initial_tab if initial_tab in ("hd", "char", "stage", "subs") else "hd"}
         selected_sub_filter = {"url": ""}  # "" = all subscribed sources
         dl_state = {"active": False, "cancel": False}
         fetch_state = {"active": False}
@@ -7283,11 +7602,11 @@ def run_gui(
         badge_var = tk.StringVar(value="")
         tk.Label(top_f, textvariable=badge_var, font=FONT_SMALL, bg=HDR_BG, fg=GOLD).pack(side="right")
 
-        # ---- Segmented 3-Tab Navigation Bar ----
+        # ---- Segmented 4-Tab Navigation Bar ----
         tab_bar = tk.Frame(dlg, bg="#0d1424", padx=16, pady=8)
         tab_bar.pack(fill="x", side="top")
         tab_btns: dict[str, tk.Button] = {}
-        tab_order = ("hd", "char", "subs")
+        tab_order = ("hd", "char", "stage", "subs")
 
         def _update_header_and_tabs() -> None:
             hd_all = scan_hd_packs()
@@ -7299,6 +7618,10 @@ def run_gui(
             if active_char_mod_state["id"] and resolve_char_mod_path(active_char_mod_state["id"]) is None:
                 active_char_mod_state["id"] = ""
             cm_on = sum(1 for m in cm_all if m["id"] not in disabled_char_mods_state)
+            sm_all = scan_stage_mods_launcher()
+            sm_ids = {m["id"] for m in sm_all}
+            disabled_stage_mods_state[:] = [x for x in disabled_stage_mods_state if x in sm_ids]
+            sm_on = sum(1 for m in sm_all if m["id"] not in disabled_stage_mods_state)
             sub_cnt = len(mod_subscriptions_state)
             badge_var.set(
                 L(
@@ -7307,11 +7630,14 @@ def run_gui(
                     hd_tot=len(hd_all),
                     cm_on=cm_on,
                     cm_tot=len(cm_all),
+                    sm_on=sm_on,
+                    sm_tot=len(sm_all),
                     sub_cnt=sub_cnt,
                 )
             )
             tab_btns["hd"].configure(text=L("mods_tab_hd", n=len(hd_all)))
             tab_btns["char"].configure(text=L("mods_tab_char", n=len(cm_all)))
+            tab_btns["stage"].configure(text=L("mods_tab_stage", n=len(sm_all)))
             tab_btns["subs"].configure(text=L("mods_tab_subs", n=sub_cnt))
             for tk_key, btn in tab_btns.items():
                 if tk_key == active_tab["key"]:
@@ -7413,6 +7739,16 @@ def run_gui(
                     active_char_mod_state["id"] = ""
             _update_header_and_tabs()
             refresh_char_roster_dropdowns(auto_select_mod_for_p1=False)
+            persist_current_settings()
+
+        def _set_stage_mod_enabled(mod_id: str, enable: bool) -> None:
+            if enable:
+                disabled_stage_mods_state[:] = [x for x in disabled_stage_mods_state if x != mod_id]
+            else:
+                if mod_id not in disabled_stage_mods_state:
+                    disabled_stage_mods_state.append(mod_id)
+            _update_header_and_tabs()
+            refresh_stage_dropdown()
             persist_current_settings()
 
         # =====================================================================
@@ -7961,7 +8297,302 @@ def run_gui(
                 cm_canvas.after_idle(lambda y=prev_y: cm_canvas.yview_moveto(y))
 
         # =====================================================================
-        # TAB 3: SUBSCRIPTIONS & ONLINE MOD LIST (Zero Hardcoded URLs!)
+        # TAB 3: STAGE MODS (.yyhstage -> Custom HD-2D Arenas & Terrain Gimmicks)
+        # =====================================================================
+        tab_stage = tk.Frame(body_host, bg=BG)
+        sm_sub_lbl = tk.Label(
+            tab_stage,
+            text=L("sm_sub"),
+            font=FONT_SMALL,
+            bg=BG,
+            fg=MUTED,
+            anchor="w",
+            justify="left",
+            wraplength=sx(860),
+        )
+        sm_sub_lbl.pack(fill="x", side="top", padx=16, pady=(8, 4))
+        _bind_auto_wrap(dlg, sm_sub_lbl, pad=36)
+
+        sm_batch_bar = tk.Frame(tab_stage, bg=CARD2, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=5)
+        sm_batch_var = tk.StringVar(value="")
+        tk.Label(sm_batch_bar, textvariable=sm_batch_var, font=FONT_SMALL, bg=CARD2, fg=ACCENT_HI, anchor="w").pack(side="left", fill="x", expand=True)
+        btn_sm_dis_all = tk.Button(
+            sm_batch_bar,
+            text=L("mod_btn_disable_all"),
+            font=FONT_SMALL,
+            bg="#2a3449",
+            fg="#fde68a",
+            activebackground="#475569",
+            activeforeground="white",
+            relief="flat",
+            padx=9,
+            pady=1,
+            cursor="hand2",
+        )
+        btn_sm_dis_all.pack(side="right", padx=(6, 0))
+        btn_sm_en_all = tk.Button(
+            sm_batch_bar,
+            text=L("mod_btn_enable_all"),
+            font=FONT_SMALL,
+            bg="#155e37",
+            fg="#bbf7d0",
+            activebackground="#16a34a",
+            activeforeground="white",
+            relief="flat",
+            padx=9,
+            pady=1,
+            cursor="hand2",
+        )
+        btn_sm_en_all.pack(side="right")
+
+        def _launch_stage_studio() -> None:
+            studio_script = ROOT / "stage_studio" / "run_stage_studio.py"
+            if not studio_script.is_file():
+                messagebox.showinfo(
+                    L("sm_btn_studio"),
+                    "未检测到 stage_studio/run_stage_studio.py（当前为精简运行包）。如需自制地图，请下载完整工程版。"
+                    if cur_lang != "en"
+                    else "stage_studio/run_stage_studio.py not found in this portable runtime build.",
+                    parent=dlg,
+                )
+                return
+            subprocess.Popen(
+                [sys.executable, str(studio_script)],
+                cwd=str(ROOT),
+                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+
+        btn_open_stage_studio = tk.Button(
+            sm_batch_bar,
+            text="🏯 地图工坊" if cur_lang != "en" else "🏯 Stage Studio",
+            font=FONT_SMALL,
+            bg="#0f4c5c",
+            fg="#99f6e4",
+            activebackground="#0d9488",
+            activeforeground="white",
+            relief="flat",
+            padx=10,
+            pady=1,
+            cursor="hand2",
+            command=_launch_stage_studio,
+        )
+        btn_open_stage_studio.pack(side="right", padx=(0, 8))
+
+        sm_canvas, sm_inner = _make_scroll_area(tab_stage)
+
+        def _refresh_sm_batch_bar(mods: list[dict[str, Any]]) -> None:
+            if not mods:
+                if sm_batch_bar.winfo_ismapped():
+                    sm_batch_bar.pack_forget()
+                return
+            dis = set(disabled_stage_mods_state)
+            on_cnt = sum(1 for m in mods if m["id"] not in dis)
+            sm_batch_var.set(L("mod_bar_stage", on=on_cnt, tot=len(mods)))
+            if not sm_batch_bar.winfo_ismapped():
+                sm_batch_bar.pack(fill="x", side="top", padx=16, pady=(2, 4), before=sm_canvas.master)
+
+        def rebuild_stage_tab() -> None:
+            prev_y = sm_canvas.yview()[0] if sm_inner.winfo_children() else 0.0
+            for ch in sm_inner.winfo_children():
+                ch.destroy()
+            mods = scan_stage_mods_launcher()
+            sm_ids = {m["id"] for m in mods}
+            disabled_stage_mods_state[:] = [x for x in disabled_stage_mods_state if x in sm_ids]
+            disabled_set = set(disabled_stage_mods_state)
+            _update_header_and_tabs()
+            _refresh_sm_batch_bar(mods)
+
+            def _set_all_sm(enable: bool) -> None:
+                if enable:
+                    disabled_stage_mods_state.clear()
+                else:
+                    disabled_stage_mods_state[:] = [m["id"] for m in mods]
+                refresh_stage_dropdown()
+                persist_current_settings()
+                rebuild_stage_tab()
+                rebuild_subs_list_only()
+
+            btn_sm_en_all.configure(command=lambda: _set_all_sm(True))
+            btn_sm_dis_all.configure(command=lambda: _set_all_sm(False))
+
+            if not mods:
+                empty_card = tk.Frame(sm_inner, bg=CARD, highlightbackground=BORDER, highlightthickness=1, padx=20, pady=24)
+                empty_card.pack(fill="x", pady=10)
+                tk.Label(
+                    empty_card,
+                    text=L("sm_empty_hint"),
+                    font=FONT_BODY,
+                    bg=CARD,
+                    fg=MUTED,
+                    justify="center",
+                    wraplength=sx(720),
+                ).pack(fill="x")
+                return
+
+            def _add_stage_card(m: dict[str, Any]) -> None:
+                sid = m["id"]
+                sname = m["name_en"] if cur_lang == "en" else m["name"]
+                sdesc = m["description_en"] if cur_lang == "en" else m["description"]
+                is_on_box = {"v": sid not in disabled_set}
+                c_bg = CARD if is_on_box["v"] else CARD_OFF
+                c_bd = BORDER_ON if is_on_box["v"] else BORDER_OFF
+
+                card = tk.Frame(sm_inner, bg=c_bg, highlightbackground=c_bd, highlightthickness=1, padx=12, pady=8)
+                card.pack(fill="x", pady=(0, 8))
+                top_row = tk.Frame(card, bg=c_bg)
+                top_row.pack(fill="x")
+                badge_row = tk.Frame(card, bg=c_bg)
+                meta_lbl_holder: list[tk.Label] = []
+
+                def _apply_sm_visual() -> None:
+                    on = is_on_box["v"]
+                    bg_now = CARD if on else CARD_OFF
+                    bd_now = BORDER_ON if on else BORDER_OFF
+                    card.configure(bg=bg_now, highlightbackground=bd_now)
+                    top_row.configure(bg=bg_now)
+                    badge_row.configure(bg=bg_now)
+                    sw_set(on, bg_now)
+                    status_lbl.configure(
+                        text=L("mod_status_on") if on else L("mod_status_off"),
+                        bg="#133322" if on else "#1e293b",
+                        fg=GREEN if on else MUTED,
+                    )
+                    title_lbl.configure(bg=bg_now, fg=FG if on else MUTED)
+                    for ml in meta_lbl_holder:
+                        ml.configure(bg=bg_now)
+
+                def _do_toggle_sm() -> None:
+                    is_on_box["v"] = not is_on_box["v"]
+                    _set_stage_mod_enabled(sid, is_on_box["v"])
+                    _apply_sm_visual()
+                    _refresh_sm_batch_bar(mods)
+                    if active_tab["key"] == "subs":
+                        rebuild_subs_list_only()
+
+                sw_cvs, sw_set = _create_pill_switch(top_row, is_on_box["v"], c_bg, _do_toggle_sm)
+                sw_cvs.pack(side="left", padx=(0, 8))
+
+                status_lbl = tk.Label(
+                    top_row,
+                    text=L("mod_status_on") if is_on_box["v"] else L("mod_status_off"),
+                    font=FONT_SMALL,
+                    bg="#133322" if is_on_box["v"] else "#1e293b",
+                    fg=GREEN if is_on_box["v"] else MUTED,
+                    padx=7,
+                    pady=1,
+                    cursor="hand2",
+                )
+                status_lbl.pack(side="left", padx=(0, 6))
+                status_lbl.bind("<Button-1>", lambda _e: _do_toggle_sm())
+
+                tk.Label(
+                    top_row,
+                    text="🏯 原创地图" if cur_lang != "en" else "🏯 Stage Mod",
+                    font=FONT_SMALL,
+                    bg="#0f3d4c",
+                    fg="#67e8f9",
+                    padx=6,
+                    pady=1,
+                ).pack(side="left", padx=(0, 8))
+
+                title_lbl = tk.Label(
+                    top_row,
+                    text=f"{sname}  v{m['version']}  [{sid}]",
+                    font=FONT_BOLD,
+                    bg=c_bg,
+                    fg=FG if is_on_box["v"] else MUTED,
+                    anchor="w",
+                    cursor="hand2",
+                )
+                title_lbl.pack(side="left", fill="x", expand=True)
+                title_lbl.bind("<Button-1>", lambda _e: _do_toggle_sm())
+
+                def _on_select_now() -> None:
+                    if not is_on_box["v"]:
+                        is_on_box["v"] = True
+                        _set_stage_mod_enabled(sid, True)
+                        _apply_sm_visual()
+                    refresh_stage_dropdown(select_stage_mod_id=sid)
+                    persist_current_settings()
+                    messagebox.showinfo(
+                        L("mods_tab_stage", n=len(mods)),
+                        f"已将「{sname}」设为当前对战场地！" if cur_lang != "en" else f"Selected '{sname}' as active battle stage!",
+                        parent=dlg,
+                    )
+
+                def _on_rm_sm() -> None:
+                    if not messagebox.askyesno(L("sm_rm_title"), L("sm_rm_msg", name=sname), parent=dlg):
+                        return
+                    if remove_stage_mod_launcher(sid):
+                        disabled_stage_mods_state[:] = [x for x in disabled_stage_mods_state if x != sid]
+                        persist_current_settings()
+                        rebuild_stage_tab()
+                        rebuild_subs_list_only()
+                        refresh_stage_dropdown()
+
+                tk.Button(
+                    top_row,
+                    text=L("sm_btn_remove"),
+                    font=FONT_SMALL,
+                    bg="#3a1c28",
+                    fg="#fda4af",
+                    activebackground=RED,
+                    activeforeground="white",
+                    relief="flat",
+                    padx=9,
+                    pady=2,
+                    cursor="hand2",
+                    command=_on_rm_sm,
+                ).pack(side="right", padx=(6, 0))
+                tk.Button(
+                    top_row,
+                    text="设为当前场地" if cur_lang != "en" else "Use Stage",
+                    font=FONT_SMALL,
+                    bg="#163554",
+                    fg="#93c5fd",
+                    activebackground=ACCENT,
+                    activeforeground="white",
+                    relief="flat",
+                    padx=9,
+                    pady=2,
+                    cursor="hand2",
+                    command=_on_select_now,
+                ).pack(side="right", padx=(6, 0))
+
+                badge_row.pack(fill="x", pady=(4, 0), padx=(sx(50), 0))
+                if m["gimmick_count"] > 0:
+                    gt = f"⚡ 机关 ×{m['gimmick_count']}" if cur_lang != "en" else f"⚡ Gimmicks ×{m['gimmick_count']}"
+                    tk.Label(badge_row, text=gt, font=FONT_SMALL, bg="#332712", fg=GOLD, padx=6, pady=1).pack(side="left", padx=(0, 6))
+                if m["weather_type"] and m["weather_type"] != "none":
+                    tk.Label(badge_row, text=f"🌦️ {m['weather_type']}", font=FONT_SMALL, bg="#172b4d", fg=ACCENT_HI, padx=6, pady=1).pack(side="left", padx=(0, 6))
+                if m["has_bgm"]:
+                    tk.Label(badge_row, text="🎵 BGM", font=FONT_SMALL, bg="#2e1065", fg="#d8b4fe", padx=6, pady=1).pack(side="left", padx=(0, 6))
+                if m["lane_mode"] != "dual":
+                    lt = "🔒 单线" if cur_lang != "en" else "🔒 Single-Lane"
+                    tk.Label(badge_row, text=lt, font=FONT_SMALL, bg="#133322", fg=GREEN, padx=6, pady=1).pack(side="left", padx=(0, 6))
+
+                meta_txt = (
+                    f"Base #{m['base_stage_id']:02d} · Author: {m['author']} · {m['size_kb']} KB (0 ROM bytes)"
+                    if cur_lang == "en"
+                    else f"底板 #{m['base_stage_id']:02d} · 作者: {m['author']} · {m['size_kb']} KB (0 字节原版 ROM)"
+                )
+                ml = tk.Label(badge_row, text=meta_txt, font=FONT_SMALL, bg=c_bg, fg=MUTED, anchor="w")
+                ml.pack(side="left", padx=(4, 0))
+                meta_lbl_holder.append(ml)
+
+                if sdesc:
+                    dl = tk.Label(card, text=sdesc, font=FONT_SMALL, bg=c_bg, fg=MUTED, anchor="w", justify="left", wraplength=sx(740))
+                    dl.pack(fill="x", pady=(3, 0), padx=(sx(50), 0))
+                    meta_lbl_holder.append(dl)
+
+            for m in mods:
+                _add_stage_card(m)
+
+            if prev_y > 0.0:
+                sm_canvas.after_idle(lambda y=prev_y: sm_canvas.yview_moveto(y))
+
+        # =====================================================================
+        # TAB 4: SUBSCRIPTIONS & ONLINE MOD LIST (Zero Hardcoded URLs!)
         # =====================================================================
         tab_subs = tk.Frame(body_host, bg=BG)
         subs_sub_lbl = tk.Label(
@@ -8099,6 +8730,7 @@ def run_gui(
         def _find_installed_remote_item(item: dict[str, Any]) -> tuple[str, str] | None:
             installed_hd = scan_hd_packs()
             installed_cm = scan_char_mods_launcher()
+            installed_sm = scan_stage_mods_launcher()
             hint = _sanitize_pack_id(item.get("pack_id_hint") or "").lower()
             fname_stem = _sanitize_pack_id(Path(str(item.get("filename") or "")).stem).lower()
             item_name = str(item.get("name") or "").strip().lower()
@@ -8118,6 +8750,14 @@ def run_gui(
                     return ("char_mod", m["id"])
                 if item_name and m["name"].lower() == item_name:
                     return ("char_mod", m["id"])
+            for s in installed_sm:
+                sid_l = s["id"].lower()
+                if hint and sid_l == hint:
+                    return ("stage_mod", s["id"])
+                if fname_stem and sid_l == fname_stem:
+                    return ("stage_mod", s["id"])
+                if item_name and (s["name"].lower() == item_name or s["name_en"].lower() == item_name):
+                    return ("stage_mod", s["id"])
             return None
 
         def _start_download_item(item: dict[str, Any], file_override: dict[str, Any] | None = None) -> None:
@@ -8166,7 +8806,23 @@ def run_gui(
                     )
                     _safe_ui(lambda: _set_subs_banner(L("subs_dl_verify"), fg_color=GOLD, show_bar=True, pct=100.0, show_cancel=False))
 
-                    if detected_kind == "char_mod" and char_bytes is not None:
+                    if detected_kind == "stage_mod" and char_bytes is not None:
+                        res = install_stage_mod_bytes_launcher(char_bytes, mods_root=STAGE_MODS_DIR)
+
+                        def _done_stage() -> None:
+                            dl_state["active"] = False
+                            disabled_stage_mods_state[:] = [x for x in disabled_stage_mods_state if x != res["id"]]
+                            refresh_stage_dropdown(select_stage_mod_id=res["id"])
+                            persist_current_settings()
+                            rebuild_stage_tab()
+                            rebuild_subs_list_only()
+                            _set_subs_banner(
+                                L("subs_dl_ok_stage", name=res["name"], kb=res["size_kb"], gims=res["gimmick_count"]),
+                                fg_color=GREEN, show_bar=False, show_cancel=False,
+                            )
+
+                        _safe_ui(_done_stage)
+                    elif detected_kind == "char_mod" and char_bytes is not None:
                         res = install_char_mod_bytes_launcher(char_bytes, mods_root=CHAR_MODS_DIR)
 
                         def _done_char() -> None:
@@ -8357,6 +9013,8 @@ def run_gui(
                     k_txt, k_bg, k_fg = L("subs_kind_hd"), "#172b4d", ACCENT_HI
                 elif kind == "char_mod":
                     k_txt, k_bg, k_fg = L("subs_kind_char"), "#2e1a47", "#d8b4fe"
+                elif kind == "stage_mod":
+                    k_txt, k_bg, k_fg = L("subs_kind_stage"), "#0f3d4c", "#67e8f9"
                 else:
                     k_txt, k_bg, k_fg = L("subs_kind_auto"), "#332712", GOLD
 
@@ -8369,7 +9027,12 @@ def run_gui(
                 inst_enabled = False
                 if inst_ref is not None:
                     inst_kind, inst_id = inst_ref
-                    inst_enabled = (inst_id in enabled_hd_packs_state) if inst_kind == "hd_pack" else (inst_id not in disabled_char_mods_state)
+                    if inst_kind == "hd_pack":
+                        inst_enabled = inst_id in enabled_hd_packs_state
+                    elif inst_kind == "stage_mod":
+                        inst_enabled = inst_id not in disabled_stage_mods_state
+                    else:
+                        inst_enabled = inst_id not in disabled_char_mods_state
                 file_choices = it.get("files") if isinstance(it.get("files"), list) and len(it.get("files")) > 1 else []
                 file_sel_var = tk.StringVar(value="")
                 file_map: dict[str, dict[str, Any]] = {}
@@ -8424,6 +9087,9 @@ def run_gui(
                         if rk == "hd_pack":
                             _set_hd_pack_enabled(rid, not cur_on)
                             rebuild_hd_tab()
+                        elif rk == "stage_mod":
+                            _set_stage_mod_enabled(rid, not cur_on)
+                            rebuild_stage_tab()
                         else:
                             _set_char_mod_enabled(rid, not cur_on)
                             rebuild_char_tab()
@@ -8564,7 +9230,7 @@ def run_gui(
         btn_refresh_subs.configure(command=lambda: fetch_subscriptions_async(None, alert_single_error=False))
 
         # ---- Tab Switching & Footer Context Buttons ----
-        tab_frames = {"hd": tab_hd, "char": tab_char, "subs": tab_subs}
+        tab_frames = {"hd": tab_hd, "char": tab_char, "stage": tab_stage, "subs": tab_subs}
         ctx_btn_frame = tk.Frame(foot, bg=HDR_BG)
 
         def _do_import_local_any() -> None:
@@ -8572,9 +9238,10 @@ def run_gui(
                 parent=dlg,
                 title=L("mods_any_dlg_title"),
                 filetypes=[
-                    (L("mods_any_dlg_ft1"), "*.zip;*.yyhpack;*.yyhchar"),
+                    (L("mods_any_dlg_ft1"), "*.zip;*.yyhpack;*.yyhchar;*.yyhstage"),
                     (L("hdp_dlg_ft1"), "*.zip;*.yyhpack"),
                     (L("cm_dlg_ft1"), "*.yyhchar"),
+                    (L("sm_dlg_ft1"), "*.yyhstage"),
                     (L("dlg_rom_ft2"), "*.*"),
                 ],
             )
@@ -8582,7 +9249,19 @@ def run_gui(
                 return
             try:
                 kind, info = import_any_mod_archive(Path(sel), lang=cur_lang)
-                if kind == "char_mod":
+                if kind == "stage_mod":
+                    disabled_stage_mods_state[:] = [x for x in disabled_stage_mods_state if x != info["id"]]
+                    refresh_stage_dropdown(select_stage_mod_id=info["id"])
+                    persist_current_settings()
+                    rebuild_stage_tab()
+                    rebuild_subs_list_only()
+                    switch_tab("stage")
+                    messagebox.showinfo(
+                        L("sm_import_ok_title"),
+                        L("sm_import_ok_msg", name=info["name"], kb=info["size_kb"], gims=info["gimmick_count"]),
+                        parent=dlg,
+                    )
+                elif kind == "char_mod":
                     disabled_char_mods_state[:] = [x for x in disabled_char_mods_state if x != info["id"]]
                     active_char_mod_state["id"] = info["id"]
                     persist_current_settings()
@@ -8644,8 +9323,13 @@ def run_gui(
                 tk.Button(ctx_btn_frame, text=L("cm_btn_studio"), font=FONT_SMALL, bg="#2a2450", fg="#c4b5fd", activebackground="#6d28d9", activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=_open_studio).pack(side="left", padx=(8, 0))
                 tk.Button(ctx_btn_frame, text=L("cm_btn_folder"), font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=lambda: _open_dir(CHAR_MODS_DIR)).pack(side="left", padx=(8, 0))
                 tk.Button(ctx_btn_frame, text=L("cm_btn_refresh"), font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=rebuild_char_tab).pack(side="left", padx=(8, 0))
+            elif tk_key == "stage":
+                tk.Button(ctx_btn_frame, text=L("sm_btn_studio"), font=FONT_SMALL, bg="#0f4c5c", fg="#99f6e4", activebackground="#0d9488", activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=_launch_stage_studio).pack(side="left", padx=(8, 0))
+                tk.Button(ctx_btn_frame, text=L("sm_btn_folder"), font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=lambda: _open_dir(STAGE_MODS_DIR)).pack(side="left", padx=(8, 0))
+                tk.Button(ctx_btn_frame, text=L("sm_btn_refresh"), font=FONT_SMALL, bg="#243452", fg=FG, activebackground=ACCENT, activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=lambda: (rebuild_stage_tab(), refresh_stage_dropdown())).pack(side="left", padx=(8, 0))
             else:
                 tk.Button(ctx_btn_frame, text=L("cm_btn_studio"), font=FONT_SMALL, bg="#2a2450", fg="#c4b5fd", activebackground="#6d28d9", activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=_open_studio).pack(side="left", padx=(8, 0))
+                tk.Button(ctx_btn_frame, text=L("sm_btn_studio"), font=FONT_SMALL, bg="#0f4c5c", fg="#99f6e4", activebackground="#0d9488", activeforeground="white", relief="flat", padx=10, pady=5, cursor="hand2", command=_launch_stage_studio).pack(side="left", padx=(8, 0))
 
         def switch_tab(key: str) -> None:
             active_tab["key"] = key
@@ -8708,7 +9392,7 @@ def run_gui(
         ).pack(side="right")
 
         def _on_mousewheel(ev: Any) -> None:
-            cvs_map = {"hd": hd_canvas, "char": cm_canvas, "subs": subs_canvas}
+            cvs_map = {"hd": hd_canvas, "char": cm_canvas, "stage": sm_canvas, "subs": subs_canvas}
             c = cvs_map.get(active_tab["key"])
             if c is not None and c.winfo_exists():
                 delta = int(-1 * (ev.delta / 120)) if getattr(ev, "delta", 0) else 0
@@ -8720,6 +9404,7 @@ def run_gui(
 
         rebuild_hd_tab()
         rebuild_char_tab()
+        rebuild_stage_tab()
         rebuild_subs_chips()
         rebuild_subs_list_only()
         switch_tab(active_tab["key"])
@@ -9156,7 +9841,7 @@ def run_gui(
             lbl_col_char.configure(text=("Fighter" if is_en else "参战角色"))
             lbl_col_brain.configure(text=("Player / AI Engine" if is_en else "控制方 / AI 版本"))
             lbl_col_ctx.configure(text=("Controller / Info" if is_en else "控制器 / 说明"))
-            chk_single_lane.configure(text=("Single Lane" if is_en else "单线模式 (1v1 V2.7)"))
+            chk_single_lane.configure(text=("Single Lane" if is_en else "单线模式 (1v1 V3.0)"))
 
             lbl_card3.configure(
                 text=("2. Controllers, Graphics & Mods" if is_en else "二、多人控制器、画面渲染与 Mods")
@@ -9514,7 +10199,8 @@ def main() -> None:
     ap.add_argument("--cp1-char", type=str, default="random", help="4P CP1 char: random, 14..34, or mod:<id>")
     ap.add_argument("--cp2-char", type=str, default="random", help="4P CP2 char: random, 14..34, or mod:<id>")
     ap.add_argument("--cp3-char", type=str, default="random", help="1v3 CP3 char: random, 14..34, or mod:<id>")
-    ap.add_argument("--stage", type=str, default="random", help="random or even stage id (0..14)")
+    ap.add_argument("--stage", type=str, default="random", help="random, even stage id (0..14), or stage_mod:<id>")
+    ap.add_argument("--stage-mod", type=str, default=None, help="Stage Mod ID in stage_mods/ or path to .yyhstage")
     ap.add_argument("--keys", choices=("wasd", "arrows", "custom"), default=None)
     ap.add_argument("--zoom", type=int, default=3)
     ap.add_argument("--nosound", action="store_true")
@@ -9608,7 +10294,7 @@ def main() -> None:
         cp1_char=args.cp1_char,
         cp2_char=args.cp2_char,
         cp3_char=args.cp3_char,
-        stage=args.stage,
+        stage=(f"stage_mod:{args.stage_mod}" if args.stage_mod else args.stage),
         key_scheme=cli_key_scheme,
         custom_kb=(saved_kb1 if cli_key_scheme == "custom" else None),
         custom_kb2=saved_kb2,

@@ -54,8 +54,9 @@ def main() -> None:
     sdl_src = ROOT / "emulator" / "dll" / "SDL2.dll"
     sdl_dst = BIN_DIR / "SDL2.dll"
     if sdl_src.exists():
-        shutil.copy2(sdl_src, sdl_dst)
-        print(f"Copied {sdl_src.name} -> {sdl_dst}")
+        if not sdl_dst.exists() or sdl_dst.stat().st_size != sdl_src.stat().st_size:
+            shutil.copy2(sdl_src, sdl_dst)
+            print(f"Copied {sdl_src.name} -> {sdl_dst}")
     else:
         print("WARNING: emulator/dll/SDL2.dll not found!")
 

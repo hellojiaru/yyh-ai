@@ -1,21 +1,21 @@
 <div align="center">
 
-# 幽游白书 · 魔强统一战 — 强化学习实战 AI (`yyh-ai v2.1.0`)
+# 幽游白书 · 魔强统一战 — 强化学习实战 AI (`yyh-ai v3.0.0`)
 
-**全网首个公开可实战的 1994 世嘉 MD《幽游白书：魔强统一战》强化学习 AI + 4人自由联机 + 程序化高清 HD-2D + 统一 Mods 中心 & 角色工坊**
-*全 11 角色 · V2.7 抗远程四档纯净 AI (`4f/8f/12f/16f`) · 1v3 团战盲测 87.9% 胜率 · 1~4人本地同屏 & 4人混战 · 零素材程序化 HD-2D & F10 实时判定框 · Character Studio v2.0 纯内存软补丁 · 60fps 零偏移回放 · 纯 CPU 零显卡*
+**全网首个公开可实战的 1994 世嘉 MD《幽游白书：魔强统一战》强化学习 AI + 60fps 回滚公网联机 + Electron 3.0 统一桌面端 + 三大 AI 创作工坊（角色 / 高清 / 地图）**
+*全 11 角色 · V3.0 单局自适应四档纯净 AI (`4f/8f/12f/16f`) · 公网 60fps GGPO 回滚联机 (`lobby.yyh-ai.com`) · 原版菜单自动 AI 托管 & 顶部 OSD · 角色/高清/地图三大内置工坊 + 一键复制 Agent 提示词 · Ed25519 签名在线增量热更 (`updates.yyh-ai.com`) · 纯 CPU 零显卡*
 
-[![Version](https://img.shields.io/badge/Release-v2.1.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Website](https://img.shields.io/badge/Official%20Site-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
+[![Version](https://img.shields.io/badge/Release-v3.0.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#三步开打无需-python无需独立显卡)
 [![HD-2D](https://img.shields.io/badge/Renderer-Procedural%20HD--2D%20OpenGL%203.3-ec4899.svg)](#-零素材程序化高清-hd-2d-引擎与合规架构)
 [![UI Language](https://img.shields.io/badge/UI-%E4%B8%AD%E6%96%87%20%7C%20English-38bdf8.svg)](#三步开打无需-python无需独立显卡)
-[![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.24ms%20%40%2060fps-22c55e.svg)](#防作弊自证与技术边界)
+[![CPU Only](https://img.shields.io/badge/Inference-CPU%20~0.33ms%20%40%2060fps-22c55e.svg)](#防作弊自证与技术边界)
 [![ROM Support](https://img.shields.io/badge/ROM-日版%20%7C%20巴西官方%20%7C%20简中-f59e0b.svg)](#关于游戏-rom原生满分适配日版巴西官方版与简体中文版)
-[![Replay](https://img.shields.io/badge/Replay-60fps%200偏移%20·%20~20KB-a855f7.svg)](#-本地-60fps-帧精确对局回放库yyhrepgz)
 [![QQ Group](https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-958687155-12B7F5.svg)](#致谢与联系)
 
-[**English**](README.md) · **简体中文** · [**下载实战包 (v2.1.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v2.1.0 重磅升级**](#-v210-重磅升级亮点) · [**Mods 与角色工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**QQ 交流群：958687155**](#致谢与联系) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
+[**English**](README.md) · **简体中文** · [**官网高速直连 (yyh-ai.com)**](https://yyh-ai.com/#download) · [**下载实战包 (v3.0.0)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v3.0.0 重磅升级**](#-v300-重磅升级亮点) · [**三大创作工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**QQ 交流群：958687155**](#致谢与联系) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
 
 <br>
 
@@ -27,7 +27,35 @@
 
 ---
 
-## ✨ v2.1.0 重磅升级亮点
+## ✨ v3.0.0 重磅升级亮点
+
+> **官方网站**：[https://yyh-ai.com](https://yyh-ai.com) · **公网联机大厅**：`https://lobby.yyh-ai.com`（香港 BGP 中继 `relay-hk.yyh-ai.com:19991`）· **增量热更源**：`https://updates.yyh-ai.com`
+
+`v3.0.0` 是项目迄今最大规模的里程碑换代，带来 **V3.0「事不过三」单局自适应旗舰 AI、全新 Electron 3.0 统一桌面端、零 ROM 公网 60fps 回滚联机大厅、内置三大 AI 创作工坊（角色 / 高清 / 地图）、1994 原版菜单自动 AI 托管与 Ed25519 签名在线增量热更**：
+
+### 1. 全新 `V3.0` 单局「事不过三」深度自适应四档纯净 AI（`V3.0S / V3.0A / V3.0B / V3.0C`）
+- **16 维局内战情记账本（`InRoundAdaptTracker` + Adapt-FiLM / Adapt-LoRA）**：纯人类可观测信号驱动 AI 在单局内动态识破对手套路（重复吃投、弹幕陷阱、跳入被对空、连防僵局），彻底消除错线空挥并支持单线模式自动归位自愈；
+- **全 11 角色纯净规则巅峰战力**：严格禁用冲 B 压制漏洞、移动后瞬发 `22` 与换线守投，完整对齐 1994 原版黄星摇醒与 352 组全组合推理一致性，独立导出 Actor-only `models/v30_duel.onnx`（`11.76 MB`，纯 CPU 推理仅 **`~0.33 ms/步`**，与 PyTorch 最大 logit 误差 `2.59e-4`）。
+
+### 2. 全新 Electron 3.0 统一桌面端 & 内置三大 AI 创作工坊（含 `.agents/skills`）
+- **零版权素材默认原版像素 + 无重启热切高清**：首次启动实时从用户本地合规 ROM 解码 1994 原版 11 人头像与 8 大双层舞台；在「模组中心」开启外部高清包后无需重启毫秒级热切换；
+- **三大独立隔离创作工坊（WebContentsView 懒启动）**：
+  - **角色工坊（`character_studio/` v2.0）**：支持原创像素角色与 `13 KB` 纯 JSON 原版技能魔改，随包附带 `azure_fang`、`crimson_fist`、`cen_xian`（岑弦）、`lu_zhao`（芦照）、`mod_yusuke_awakened`、`mod_toguro_100pct` 等 100% 原创/纯 JSON 示例；
+  - **高清工坊（`hd_studio/` v1.1）**：L4 赛璐璐精灵图集制作、洋葱皮对齐、一键派生 2P–4P 异色皮与轻量增量 `.yyhpack` 打包；
+  - **地图工坊（`stage_studio/` v1.0）**：2048×1024 双层无缝视差舞台、60fps OpenGL 天气着色器（雨/樱/熔岩余烬/雷暴）、68000 WRAM 实时地形机关与循环 WAV BGM；
+  - 顶栏一键 **「🤖 复制提示词」** 并随包内置 `.agents/skills/` 全部 5 份规范手册，粘贴给 Codex / Claude / Antigravity 即可端到端协作开发 Mod！
+
+### 3. 公网 60fps GGPO 回滚联机大厅（零 ROM · Ed25519 免密鉴权）
+- 客户端默认直连 **`https://lobby.yyh-ai.com`** 与香港 BGP UDP 中继 **`relay-hk.yyh-ai.com:19991`**（仅交换手柄字节、零 ROM 传输）；
+- 支持 **1v1 官方天梯排位（FT2 + 排队期间 V3.0 AI 热身）**、**好友自建房（支持公开/密码房、Mod SHA-256 握手校验与观战）**、双端 WRAM 哈希共识结算与反作弊审计，且支持客户端独立渲染解耦（各用原版像素或各自高清包零 Desync）。
+
+### 4. 1994 原版标题菜单全兼容 AI 托管 + L4 GPU 异色重映射 + Ed25519 在线增量热更
+- **「🕹 原版菜单」直通入口 + 顶部半透明 OSD**：带着高清包、Mod 与 AI 托管直接进入 1994 原版菜单（支持 2v2 团体赛/锦标赛/连战/混战，自动按人数路由 `V3.0` / `V1.5`，训练模式绝不劫持木桩，按 `F11` 随时切回原版 CPU）；修复原版菜单多局与 2v2 队服 L4 动态着色；
+- **Ed25519 签名双层增量在线更新**：点击顶栏 `v3.0.0` 即可连接 `https://updates.yyh-ai.com`（Cloudflare 边缘缓存 + GitHub Releases 自动容灾），日常更新仅需下载 `~1–2 MB` 核心补丁并支持断点续传、失败自动回滚与用户数据绝对隔离。
+
+---
+
+## ✨ v2.1.0 历史更新亮点
 
 [观看 v2.1.0 实机演示（60 帧 MP4）](https://github.com/hellojiaru/yyh-ai/releases/download/v2.1.0/yyh_w4_readme_demo_60fps.mp4) · [B 站完整版](https://www.bilibili.com/video/BV1TLkYz8Erz/)
 
@@ -186,10 +214,10 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ## AI 阵容与硬核实测战绩
 
-### `v2.1.0` 可选 AI 引擎一览
+### `v3.0.0` 可选 AI 引擎一览
 | 画面徽章 | 定位 | 核心特点 |
 | :---: | :--- | :--- |
-| **`V2.7S` / `V2.7A` / `V2.7B` / `V2.7C`** | **v2.1 全新抗远程纯净 1v1 AI** | 禁用冲 B / 瞬发 22 / 换线守投 · 抗弹幕 & 三段凌空刃特训 · 原生黄星摇醒 · 涌现 4 分身 + 单线模式 · CPU ONNX 仅 `~0.24 ms/步` |
+| **`V3.0S` / `V3.0A` / `V3.0B` / `V3.0C`** | **v3.0 旗舰单局自适应纯净 1v1 AI** | 16 维「事不过三」单局自适应 · 禁用冲 B / 瞬发 22 / 换线守投 · 抗弹幕 & 错线秒归位 · 单线自愈 · 原生黄星摇醒 · CPU ONNX 仅 `~0.33 ms/步` |
 | **`V1.5`** *（核心 `V5.0`）* | **多人乱斗团战专家** | 6M 参数多目标注意力架构，专为 `1v3`、`2v2`、`4人混战` 打造 |
 | **`V1.6`** *（核心 `V6.4`）* | **无限制四流派 1v1 AI** | 保留完整旧版冲 B 压制与四流派自由切换（猛攻/控场/诡道/防反） |
 | **`CP`** | **1994 游戏原版电脑** | 调用原版 ROM 内置电脑（`最高难度 / 困难 / 普通 / 简单`） |

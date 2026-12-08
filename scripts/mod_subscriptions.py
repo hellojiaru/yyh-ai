@@ -46,6 +46,7 @@ FORBIDDEN_EXTS = {
 ROM_FORBIDDEN_EXTS = {".gen", ".smd", ".rom", ".iso", ".cue", ".chd", ".sfc", ".smc", ".nes", ".gba", ".nds"}
 ALLOWED_HD_PACK_EXTS = {".json", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".bin"}
 ALLOWED_CHAR_MOD_EXTS = {".json", ".png", ".wav", ".bin", ".txt", ".yyhchar"}
+ALLOWED_STAGE_MOD_EXTS = {".json", ".png", ".jpg", ".jpeg", ".webp", ".wav", ".txt", ".yyhstage"}
 
 _GB_MOD_RE = re.compile(r"^https?://(?:www\.)?gamebanana\.com/mods/(\d+)(?:/|\?|#|$)", re.IGNORECASE)
 _GB_CAT_RE = re.compile(r"^https?://(?:www\.)?gamebanana\.com/mods/cats/(\d+)(?:/|\?|#|$)", re.IGNORECASE)
@@ -98,8 +99,12 @@ def _http_get_json(url: str, timeout: int = DEFAULT_TIMEOUT) -> Any:
 
 def _infer_kind_from_text(text: str, filename: str = "") -> str:
     low = f"{text} {filename}".lower()
+    if filename.lower().endswith(".yyhstage") or "yyhstage" in low:
+        return "stage_mod"
     if filename.lower().endswith(".yyhchar") or "yyhchar" in low:
         return "char_mod"
+    if any(k in low for k in ("stage mod", "custom stage", "arena mod", "地图mod", "地图模组", "自定义地图", "新地图")):
+        return "stage_mod"
     if any(k in low for k in ("character", "fighter", "char mod", "角色", "人物", "新角色")):
         if not any(k in low for k in ("stage", "texture", "portrait", "l3", "l4", "高清", "舞台", "材质")):
             return "char_mod"
@@ -129,7 +134,7 @@ def _pick_gb_primary_file(files: list[dict[str, Any]]) -> dict[str, Any] | None:
         return None
     for f in valid:
         fname = str(f.get("_sFile") or "").lower()
-        if fname.endswith((".yyhchar", ".yyhpack", ".zip")):
+        if fname.endswith((".yyhchar", ".yyhstage", ".yyhpack", ".zip")):
             return f
     return valid[0]
 
@@ -160,6 +165,15 @@ def _gb_mod_profile_to_item(prof: dict[str, Any], source_url: str) -> dict[str, 
     summary = _strip_html(prof.get("_sText") or primary.get("_sDescription") or "")
     kind = _infer_kind_from_text(f"{name} {cat_name}", fname)
 
+    thumb_url = ""
+    pmedia = prof.get("_aPreviewMedia") if isinstance(prof.get("_aPreviewMedia"), dict) else {}
+    pimgs = pmedia.get("_aImages") if isinstance(pmedia.get("_aImages"), list) else []
+    if pimgs and isinstance(pimgs[0], dict):
+        base_u = str(pimgs[0].get("_sBaseUrl") or "").rstrip("/")
+        f_img = str(pimgs[0].get("_sFile220") or pimgs[0].get("_sFile530") or pimgs[0].get("_sFile") or "").lstrip("/")
+        if base_u and f_img:
+            thumb_url = f"{base_u}/{f_img}"
+
     all_files = []
     for f in files:
         if not isinstance(f, dict) or not f.get("_sDownloadUrl"):
@@ -184,6 +198,7 @@ def _gb_mod_profile_to_item(prof: dict[str, Any], source_url: str) -> dict[str, 
         "category": cat_name or game_name or "GameBanana",
         "kind": kind,
         "summary": summary,
+        "thumb": thumb_url,
         "filename": fname,
         "size_bytes": size_bytes,
         "download_url": dl_url,
@@ -308,11 +323,16 @@ def fetch_subscription_feed(url: str, *, timeout: int = DEFAULT_TIMEOUT) -> dict
             "items": items,
         }
 
-    # 4. Direct Archive URL (.zip / .yyhpack / .yyhchar)
+    # 4. Direct Archive URL (.zip / .yyhpack / .yyhchar / .yyhstage)
     path_low = (parsed.path or "").lower()
-    if path_low.endswith((".zip", ".yyhpack", ".yyhchar")):
+    if path_low.endswith((".zip", ".yyhpack", ".yyhchar", ".yyhstage")):
         fname = Path(urllib.parse.unquote(parsed.path)).name or "remote_mod.zip"
-        kind = "char_mod" if fname.lower().endswith(".yyhchar") else _infer_kind_from_text(fname, fname)
+        if fname.lower().endswith(".yyhstage"):
+            kind = "stage_mod"
+        elif fname.lower().endswith(".yyhchar"):
+            kind = "char_mod"
+        else:
+            kind = _infer_kind_from_text(fname, fname)
         item = {
             "uid": f"direct_{hashlib.sha1(norm_url.encode('utf-8')).hexdigest()[:12]}",
             "pack_id_hint": Path(fname).stem,
@@ -361,7 +381,9 @@ def fetch_subscription_feed(url: str, *, timeout: int = DEFAULT_TIMEOUT) -> dict
         except ValueError:
             continue
         raw_type = str(entry.get("type") or entry.get("kind") or "auto").strip().lower()
-        if raw_type in ("texture", "texture_pack", "hd", "hd_pack", "stage", "l3", "l4"):
+        if raw_type in ("stage_mod", "map", "map_mod", "arena", "yyhstage"):
+            kind = "stage_mod"
+        elif raw_type in ("texture", "texture_pack", "hd", "hd_pack", "stage", "l3", "l4"):
             kind = "hd_pack"
         elif raw_type in ("char", "char_mod", "character", "fighter", "yyhchar"):
             kind = "char_mod"
@@ -375,7 +397,10 @@ def fetch_subscription_feed(url: str, *, timeout: int = DEFAULT_TIMEOUT) -> dict
             "name": str(entry.get("name") or eid),
             "version": str(entry.get("version") or "1.0"),
             "author": str(entry.get("author") or src_name),
-            "category": str(entry.get("category") or ("HD Pack" if kind == "hd_pack" else ("Char Mod" if kind == "char_mod" else "Mod"))),
+            "category": str(
+                entry.get("category")
+                or ("HD Pack" if kind == "hd_pack" else ("Char Mod" if kind == "char_mod" else ("Stage Mod" if kind == "stage_mod" else "Mod")))
+            ),
             "kind": kind,
             "summary": _strip_html(entry.get("summary") or entry.get("description") or ""),
             "filename": fname,
@@ -417,7 +442,9 @@ def _check_archive_security_and_classify(zip_path: Path) -> tuple[str, bytes | N
             raise ValueError("压缩包为空 / Archive is empty.")
 
         has_char_json = False
+        has_stage_json = False
         embedded_yyhchars: list[zipfile.ZipInfo] = []
+        embedded_yyhstages: list[zipfile.ZipInfo] = []
         has_hd_assets = False
 
         for m in members:
@@ -446,11 +473,30 @@ def _check_archive_security_and_classify(zip_path: Path) -> tuple[str, bytes | N
 
             if fname_low == "character.json" and len(parts) <= 2:
                 has_char_json = True
+            elif fname_low == "stage.json" and len(parts) <= 2:
+                has_stage_json = True
             elif ext == ".yyhchar":
                 embedded_yyhchars.append(m)
+            elif ext == ".yyhstage":
+                embedded_yyhstages.append(m)
             elif any(seg.lower() in ("stages", "portraits", "fighters", "custom_fighters") for seg in parts[:-1]):
                 if fname_low.endswith((".png", ".jpg", ".jpeg", ".webp", "_l4_meta.bin", "_l4_atlas.png", "l4_meta.bin", "l4_atlas.png")):
                     has_hd_assets = True
+
+        if has_stage_json:
+            return "stage_mod", zip_path.read_bytes()
+
+        if len(embedded_yyhstages) == 1 and not has_char_json and not has_hd_assets:
+            inner_bytes = zf.read(embedded_yyhstages[0])
+            with tempfile.NamedTemporaryFile(suffix=".yyhstage", delete=False) as tf:
+                tf.write(inner_bytes)
+                tmp_p = Path(tf.name)
+            try:
+                inner_kind, validated_bytes = _check_archive_security_and_classify(tmp_p)
+                if inner_kind == "stage_mod" and validated_bytes is not None:
+                    return "stage_mod", validated_bytes
+            finally:
+                tmp_p.unlink(missing_ok=True)
 
         if has_char_json:
             return "char_mod", zip_path.read_bytes()
@@ -472,8 +518,8 @@ def _check_archive_security_and_classify(zip_path: Path) -> tuple[str, bytes | N
             return "hd_pack", None
 
         raise ValueError(
-            "未识别为有效的高清扩展包或角色 Mod。\n"
-            "高清包需包含 stages/、portraits/ 或 fighters/*_l4_meta.bin；角色 Mod 需包含 character.json 或 .yyhchar。"
+            "未识别为有效的高清扩展包、角色 Mod 或地图 Mod。\n"
+            "高清包需包含 stages/、portraits/ 或 fighters/*_l4_meta.bin；角色 Mod 需包含 character.json 或 .yyhchar；地图 Mod 需包含 stage.json 或 .yyhstage。"
         )
 
 

@@ -94,9 +94,40 @@ typedef struct {
 
     /* Optional runtime in-memory Character Mod binary delta (.yyhpatch, 0 ROM bytes on disk!) */
     char     mod_patch_utf8[1024];
+    /* Optional custom Stage Mod directory (.yyhstage extracted dir or live Stage Studio project!) */
+    char     stage_mod_dir_utf8[1024];
     /* Optional UTF-8 HUD display names & Mod IDs for modded fighter slots [1..11] */
     char     mod_name_utf8[12][32];
     char     mod_id_utf8[12][64];
+
+    /* Vanilla-menu seamless compatibility & live dynamic AI routing */
+    char     lang[8];                 /* "zh" or "en" */
+    bool     has_launcher_ai;         /* true if launcher loaded neural AI models for this session */
+    bool     init_ai_port[4];         /* snapshot of launcher-configured ai_port[0..3] */
+    char     duel_ai_badge[32];       /* badge for 2-fighter vanilla-menu AI (e.g. V2.7S / V3.0S) */
+    char     crowd_ai_badge[32];      /* badge for 3P/4P vanilla-menu AI (e.g. V1.5) */
+    bool     match_from_builder;      /* true = launcher direct_build; false = vanilla in-game menu */
+    int      out_of_battle_frames;    /* consecutive non-battle frames to detect leaving Match 1 */
+    bool     vanilla_ai_takeover;     /* [F11] toggle: Neural AI takes over CPU slots in vanilla menus */
+    bool     vanilla_match_bound;     /* true once vanilla_native_ctrl captured for current battle */
+    bool     vanilla_is_training;     /* true when 0xA063==2 && 0xA065==0 (never hijack dummy!) */
+    int      vanilla_num_fighters;    /* active fighter count in current vanilla match */
+    uint8_t  vanilla_native_ctrl[4];  /* ROM's original SB[s]+0x76 (0..3=Human, 0xFF=CPU) */
+    int      live_slot_pad_port[4];   /* active MD pad port 0..3, or -1 = ROM CPU */
+    bool     live_ai_port[4];         /* active Neural AI flag per MD pad port 0..3 */
+    int      live_port_target_slot[4];/* target M68K slot 0..3 (or -1) per MD pad port 0..3 */
+    char     live_slot_badge[4][32];  /* live HUD AI badge per slot 0..3 */
+    uint8_t *vanilla_start_state;     /* in-RAM start snapshot for F5 instant rematch of vanilla matches */
+    size_t   vanilla_start_sz;
+    bool     vanilla_start_valid;
+    bool     vanilla_playable_snapped;
+    bool     menu_entry_seen;         /* true once ENTRY/CharSel WRAM updated after leaving Match 1 */
+    uint8_t  menu_leave_a7c;
+    uint8_t  menu_leave_cnt;
+    uint8_t  menu_leave_mode;
+    uint32_t osd_toast_cps[128];
+    int      osd_toast_frames;
+    bool     osd_toast_gold;
 
     /* Keyboard profiles: [0] = KB1 (WASD/Custom), [1] = KB2 (Arrows+Numpad/Custom) */
     bool     has_custom_kb;
@@ -464,12 +495,27 @@ static bool ai_check_live_controls_reload(bool force) {
 }
 
 static bool ai_any_port_ai(void) {
-    return g_ai.ai_port[0] || g_ai.ai_port[1] || g_ai.ai_port[2] || g_ai.ai_port[3];
+    return g_ai.live_ai_port[0] || g_ai.live_ai_port[1] || g_ai.live_ai_port[2] || g_ai.live_ai_port[3];
 }
 
 static void ai_sync_legacy_flags(void) {
     g_ai.ai_p1 = g_ai.ai_port[0];
     g_ai.ai_p2 = g_ai.ai_port[1];
+}
+
+static void ai_sync_live_from_builder(void) {
+    for (int p = 0; p < 4; ++p) {
+        g_ai.live_ai_port[p] = g_ai.ai_port[p];
+        g_ai.live_port_target_slot[p] = -1;
+    }
+    for (int s = 0; s < 4; ++s) {
+        g_ai.live_slot_pad_port[s] = g_ai.slot_pad_port[s];
+        if (g_ai.slot_pad_port[s] >= 0 && g_ai.slot_pad_port[s] < 4) {
+            g_ai.live_port_target_slot[g_ai.slot_pad_port[s]] = s;
+        }
+        strncpy(g_ai.live_slot_badge[s], g_ai.slot_badge[s], sizeof(g_ai.live_slot_badge[0]) - 1);
+        g_ai.live_slot_badge[s][sizeof(g_ai.live_slot_badge[0]) - 1] = '\0';
+    }
 }
 
 static bool ai_load_cfg_file(const char *path) {
@@ -481,9 +527,16 @@ static bool ai_load_cfg_file(const char *path) {
     g_ai.toggle_port = 2;
     g_ai.rom_diff = 6; /* Default: SUPER (highest official difficulty) */
     g_ai.q_idx = 5;
-    for (int i = 0; i < 4; ++i) g_ai.slot_pad_port[i] = -1;
+    for (int i = 0; i < 4; ++i) {
+        g_ai.slot_pad_port[i] = -1;
+        g_ai.live_slot_pad_port[i] = -1;
+        g_ai.live_port_target_slot[i] = -1;
+        g_ai.vanilla_native_ctrl[i] = 0xFFu;
+    }
     strcpy(g_ai.mode, "1v1");
     strcpy(g_ai.ai_badge, "AI");
+    strcpy(g_ai.lang, "zh");
+    strcpy(g_ai.crowd_ai_badge, "V1.5");
 
     FILE *f = fopen_utf8_or_acp(path, L"rb");
     if (!f) {
@@ -506,6 +559,9 @@ static bool ai_load_cfg_file(const char *path) {
         else if (strcmp(k, "mode") == 0)          strncpy(g_ai.mode, v, sizeof(g_ai.mode) - 1);
         else if (strcmp(k, "hud_label") == 0)     strncpy(g_ai.hud_label, v, sizeof(g_ai.hud_label) - 1);
         else if (strcmp(k, "ai_badge") == 0)      strncpy(g_ai.ai_badge, v, sizeof(g_ai.ai_badge) - 1);
+        else if (strcmp(k, "duel_ai_badge") == 0) strncpy(g_ai.duel_ai_badge, v, sizeof(g_ai.duel_ai_badge) - 1);
+        else if (strcmp(k, "crowd_ai_badge") == 0) strncpy(g_ai.crowd_ai_badge, v, sizeof(g_ai.crowd_ai_badge) - 1);
+        else if (strcmp(k, "lang") == 0)          strncpy(g_ai.lang, v, sizeof(g_ai.lang) - 1);
         else if (strcmp(k, "ai_p1") == 0)         g_ai.ai_p1 = (atoi(v) != 0);
         else if (strcmp(k, "ai_p2") == 0)         g_ai.ai_p2 = (atoi(v) != 0);
         else if (strcmp(k, "toggle_port") == 0)   g_ai.toggle_port = atoi(v);
@@ -518,6 +574,7 @@ static bool ai_load_cfg_file(const char *path) {
         else if (strcmp(k, "test_shot_out") == 0) strncpy(g_ai.test_shot_out, v, sizeof(g_ai.test_shot_out) - 1);
         else if (strcmp(k, "hd_packs") == 0)      strncpy(g_ai.hd_packs_utf8, v, sizeof(g_ai.hd_packs_utf8) - 1);
         else if (strcmp(k, "mod_patch") == 0)     strncpy(g_ai.mod_patch_utf8, v, sizeof(g_ai.mod_patch_utf8) - 1);
+        else if (strcmp(k, "stage_mod") == 0)     strncpy(g_ai.stage_mod_dir_utf8, v, sizeof(g_ai.stage_mod_dir_utf8) - 1);
         else if (strncmp(k, "mod_name_", 9) == 0) {
             int ms = atoi(k + 9);
             if (ms >= 1 && ms <= 11) strncpy(g_ai.mod_name_utf8[ms], v, sizeof(g_ai.mod_name_utf8[0]) - 1);
@@ -641,6 +698,23 @@ static bool ai_load_cfg_file(const char *path) {
 
     if (g_ai.rec_ports != 2 && g_ai.rec_ports != 4)
         g_ai.rec_ports = (g_ai.flexible_roster || !g_ai.replay_mode) ? 4 : 2;
+    g_ai.has_launcher_ai = g_ai.ai_port[0] || g_ai.ai_port[1] || g_ai.ai_port[2] || g_ai.ai_port[3];
+    memcpy(g_ai.init_ai_port, g_ai.ai_port, sizeof(g_ai.init_ai_port));
+    if (!g_ai.duel_ai_badge[0]) {
+        for (int s = 0; s < 4; ++s) {
+            if (g_ai.slot_brain[s] == BRAIN_AI && g_ai.slot_badge[s][0]) {
+                strncpy(g_ai.duel_ai_badge, g_ai.slot_badge[s], sizeof(g_ai.duel_ai_badge) - 1);
+                break;
+            }
+        }
+        if (!g_ai.duel_ai_badge[0])
+            strncpy(g_ai.duel_ai_badge, g_ai.ai_badge[0] ? g_ai.ai_badge : "AI", sizeof(g_ai.duel_ai_badge) - 1);
+    }
+    if (!g_ai.crowd_ai_badge[0]) strcpy(g_ai.crowd_ai_badge, "V1.5");
+    g_ai.match_from_builder = !g_ai.compat_manual;
+    g_ai.vanilla_ai_takeover = g_ai.has_launcher_ai;
+    g_ai.menu_entry_seen = g_ai.compat_manual;
+    ai_sync_live_from_builder();
     if (g_ai.live_keys_path_utf8[0]) {
         FILETIME ft;
         if (get_file_mtime_utf8_or_acp(g_ai.live_keys_path_utf8, &ft)) {
@@ -691,6 +765,10 @@ static void ai_socket_close(void) {
     }
     free(g_ai.builder_state_buf);
     g_ai.builder_state_buf = NULL;
+    free(g_ai.vanilla_start_state);
+    g_ai.vanilla_start_state = NULL;
+    g_ai.vanilla_start_sz = 0;
+    g_ai.vanilla_start_valid = false;
 }
 
 static bool ai_send_all(const char *buf, int len) {

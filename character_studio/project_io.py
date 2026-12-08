@@ -91,9 +91,12 @@ from .treasure_tables import (
 )
 from .voice_bank import (
     MAX_BANK_BYTES as VOICE_MAX_BANK_BYTES,
+    TARGET_SR as VOICE_TARGET_SR,
     VOICE_SLOTS,
+    compile_custom_voice_subset,
     compile_project_voice_bank,
     decode_audio_bytes_to_mono_f32,
+    decode_dpcm_4bit,
     default_voices_config,
     encode_mono_f32_to_wav_bytes,
     preview_slot_wav_bytes,
@@ -626,42 +629,190 @@ def create_vanilla_mod_project(
     return data
 
 
+def project_voice_slot_specs(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return slot specs for either an Original Character (8 fixed slots) or a Vanilla Mod (all N native ROM voice codes)."""
+    if data.get("project_kind") == "vanilla_mod" and data.get("vanilla_slot") is not None:
+        from .mod_patcher import ROM_FIGHTER_SLOTS
+        vslot = int(data["vanilla_slot"])
+        sinfo = ROM_FIGHTER_SLOTS.get(vslot)
+        if sinfo:
+            out: list[dict[str, Any]] = []
+            for idx, vc in enumerate(sinfo["voice_codes"]):
+                key = VOICE_SLOTS[idx]["key"] if idx < len(VOICE_SLOTS) else f"extra{idx}"
+                out.append({
+                    "slot": idx,
+                    "key": key,
+                    "voice_code": int(vc),
+                    "code": f"0x{int(vc):02X}",
+                    "name": f"原版轨 #{idx + 1}",
+                    "trigger": f"原版 ROM 触发 (0x{int(vc):02X})",
+                    "rec_sec": 0.90,
+                    "filename": f"{idx:02d}_{key}.wav",
+                })
+            return out
+    return [
+        {**m, "filename": f"{m['slot']:02d}_{m['key']}.wav"}
+        for m in VOICE_SLOTS
+    ]
+
+
 def _ensure_voices_cfg(data: dict[str, Any]) -> list[dict[str, Any]]:
-    defaults = default_voices_config()
+    specs = project_voice_slot_specs(data)
+    base_defaults = {int(d["slot"]): d for d in default_voices_config()}
     existing = {int(c["slot"]): c for c in (data.get("voices") or []) if isinstance(c, dict) and "slot" in c}
     merged: list[dict[str, Any]] = []
-    for d in defaults:
-        sl = d["slot"]
-        cur = dict(d)
+    for sp in specs:
+        sl = int(sp["slot"])
+        cur = dict(base_defaults.get(sl, {
+            "slot": sl,
+            "key": sp["key"],
+            "label": sp["name"],
+            "trim_start_ms": 0,
+            "trim_end_ms": 0,
+            "gain_db": 0.0,
+            "pitch_semitones": 0.0,
+            "pre_emphasis": 0.25,
+            "auto_trim_silence": True,
+        }))
         if sl in existing:
             cur.update(existing[sl])
         cur["slot"] = sl
-        cur["key"] = d["key"]
+        cur["key"] = sp["key"]
         merged.append(cur)
     data["voices"] = merged
     return merged
 
 
-def _validate_voice_slot(slot: int) -> dict[str, Any]:
+def _validate_voice_slot(slot: int, data: dict[str, Any] | None = None) -> dict[str, Any]:
+    specs = project_voice_slot_specs(data) if data is not None else [
+        {**m, "filename": f"{m['slot']:02d}_{m['key']}.wav"} for m in VOICE_SLOTS
+    ]
     sl = int(slot)
-    if sl < 0 or sl >= len(VOICE_SLOTS):
-        raise ValueError(f"语音槽位索引 {sl} 超出范围 (0..{len(VOICE_SLOTS) - 1})")
-    return VOICE_SLOTS[sl]
+    if sl < 0 or sl >= len(specs):
+        raise ValueError(f"语音槽位索引 {sl} 超出范围 (0..{len(specs) - 1})")
+    return specs[sl]
 
 
 def get_project_voices_report(pid: str) -> dict[str, Any]:
-    """Compile (or refresh) the project's 32KB Z80 Voice Bank and return full slot diagnostics."""
+    """Compile (or refresh) the project's Z80 Voice Bank and return full slot diagnostics.
+
+    For Vanilla Fighter Mods, untouched slots are restored live in volatile RAM from the player's own
+    Official ROM (ZERO vanilla audio bytes written to disk or exported in `.yyhchar`!).
+    """
     pdir = project_dir(pid)
     data = load_project_json(pid)
     vcfg = _ensure_voices_cfg(data)
     vdir = pdir / "voices"
     vdir.mkdir(parents=True, exist_ok=True)
+
+    if data.get("project_kind") == "vanilla_mod" and data.get("vanilla_slot") is not None:
+        from .mod_patcher import ROM_FIGHTER_SLOTS
+        from .vanilla_decoder import get_vanilla_fighter_bundle
+
+        vslot = int(data["vanilla_slot"])
+        sinfo = ROM_FIGHTER_SLOTS.get(vslot, {})
+        specs = project_voice_slot_specs(data)
+        native_voices: list[dict[str, Any]] = []
+        rom_restored = False
+        try:
+            vb = get_vanilla_fighter_bundle(vslot)
+            native_voices = list(vb.get("voices") or [])
+            rom_restored = len(native_voices) > 0
+        except Exception:
+            native_voices = []
+
+        # Never leave stale binary voice_bank.bin on disk for vanilla_mod (mod_patcher builds custom overrides dynamically)
+        stale_vb = pdir / "voice_bank.bin"
+        if stale_vb.exists():
+            try:
+                stale_vb.unlink()
+            except Exception:
+                pass
+
+        bank_bytes, _slot_to_dir, custom_diags, trimmed_scale = compile_custom_voice_subset(vdir, specs, vcfg)
+        custom_count = len(custom_diags)
+        native_total_bytes = sum(int(nv.get("bytes", 0)) for nv in native_voices)
+        slots_out: list[dict[str, Any]] = []
+        for idx, sp in enumerate(specs):
+            cfg = vcfg[idx]
+            nv = native_voices[idx] if idx < len(native_voices) else {}
+            is_custom = idx in custom_diags
+            if is_custom:
+                cd = custom_diags[idx]
+                slots_out.append({
+                    **sp,
+                    "name": nv.get("name", sp["name"]),
+                    "trigger": nv.get("trigger", sp["trigger"]),
+                    "role_tag": nv.get("role_tag", "自定义替换"),
+                    "label": cfg.get("label", nv.get("name", sp["name"])),
+                    "trim_start_ms": cfg.get("trim_start_ms", 0),
+                    "trim_end_ms": cfg.get("trim_end_ms", 0),
+                    "gain_db": cfg.get("gain_db", 0.0),
+                    "pitch_semitones": cfg.get("pitch_semitones", 0.0),
+                    "pre_emphasis": cfg.get("pre_emphasis", 0.25),
+                    "auto_trim_silence": cfg.get("auto_trim_silence", True),
+                    "has_audio": True,
+                    "source": "custom",
+                    "is_custom": True,
+                    "bytes": cd["bytes"],
+                    "duration_s": cd["duration_s"],
+                    "snr_db": cd["snr_db"],
+                    "peaks": cd["peaks"],
+                })
+            else:
+                has_rom = bool(nv and int(nv.get("bytes", 0)) > 0)
+                slots_out.append({
+                    **sp,
+                    "name": nv.get("name", sp["name"]),
+                    "trigger": nv.get("trigger", sp["trigger"]),
+                    "role_tag": nv.get("role_tag", "原版语音"),
+                    "label": nv.get("name", sp["name"]),
+                    "trim_start_ms": 0,
+                    "trim_end_ms": 0,
+                    "gain_db": 0.0,
+                    "pitch_semitones": 0.0,
+                    "pre_emphasis": 0.25,
+                    "auto_trim_silence": True,
+                    "has_audio": has_rom,
+                    "source": "vanilla_rom" if has_rom else "empty",
+                    "is_custom": False,
+                    "bytes": int(nv.get("bytes", 0)),
+                    "duration_s": float(nv.get("duration_s", 0.0)),
+                    "snr_db": None,
+                    "peaks": nv.get("peaks", [0.0] * 48),
+                })
+
+        has_bank = custom_count > 0
+        if data.get("profile", {}).get("has_voice_bank") != has_bank:
+            data.setdefault("profile", {})["has_voice_bank"] = has_bank
+            save_project_json(pid, data)
+        return {
+            "ok": True,
+            "project_id": pid,
+            "is_vanilla_mod": True,
+            "vanilla_name": sinfo.get("name_zh", ""),
+            "rom_restored": rom_restored,
+            "has_bank": has_bank,
+            "custom_override_count": custom_count,
+            "native_total_bytes": native_total_bytes,
+            "custom_bank_bytes": len(bank_bytes),
+            "total_bytes": len(bank_bytes) if custom_count > 0 else native_total_bytes,
+            "max_bytes": VOICE_MAX_BANK_BYTES,
+            "usage_pct": round(len(bank_bytes) * 100.0 / VOICE_MAX_BANK_BYTES, 1) if custom_count > 0 else 0.0,
+            "trimmed_scale": trimmed_scale,
+            "slots": slots_out,
+        }
+
     rep = compile_project_voice_bank(vdir, vcfg, pdir / "voice_bank.bin")
     has_bank = bool(rep.get("has_bank"))
     if data.get("profile", {}).get("has_voice_bank") != has_bank:
         data.setdefault("profile", {})["has_voice_bank"] = has_bank
         save_project_json(pid, data)
     rep["project_id"] = pid
+    rep["is_vanilla_mod"] = False
+    for s in rep.get("slots", []):
+        s["source"] = "custom" if s.get("has_audio") else "empty"
+        s["is_custom"] = bool(s.get("has_audio"))
     return rep
 
 
@@ -691,16 +842,16 @@ def save_voice_slot_wav(
     patch_cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Decode & normalize any uploaded WAV/audio into clean mono PCM16 WAV for `slot`, then rebuild Z80 bank."""
-    meta = _validate_voice_slot(slot)
+    data = load_project_json(pid)
+    meta = _validate_voice_slot(slot, data)
     mono, sr = decode_audio_bytes_to_mono_f32(raw_audio_bytes)
     clean_wav = encode_mono_f32_to_wav_bytes(mono, sr=sr)
 
     pdir = project_dir(pid)
     vdir = pdir / "voices"
     vdir.mkdir(parents=True, exist_ok=True)
-    (vdir / f"{meta['slot']:02d}_{meta['key']}.wav").write_bytes(clean_wav)
+    (vdir / meta["filename"]).write_bytes(clean_wav)
 
-    data = load_project_json(pid)
     vcfg = _ensure_voices_cfg(data)
     _apply_voice_cfg_patch(vcfg[meta["slot"]], patch_cfg)
     data.setdefault("profile", {})["has_voice_bank"] = True
@@ -710,8 +861,8 @@ def save_voice_slot_wav(
 
 def update_voice_slot_config(pid: str, slot: int, patch_cfg: dict[str, Any]) -> dict[str, Any]:
     """Update non-destructive trim/pitch/gain/pre-emphasis/label settings for `slot` and recompile Z80 bank."""
-    meta = _validate_voice_slot(slot)
     data = load_project_json(pid)
+    meta = _validate_voice_slot(slot, data)
     vcfg = _ensure_voices_cfg(data)
     _apply_voice_cfg_patch(vcfg[meta["slot"]], patch_cfg)
     save_project_json(pid, data)
@@ -719,26 +870,28 @@ def update_voice_slot_config(pid: str, slot: int, patch_cfg: dict[str, Any]) -> 
 
 
 def delete_voice_slot_wav(pid: str, slot: int) -> dict[str, Any]:
-    """Remove the WAV file for `slot` and rebuild Z80 voice bank."""
-    meta = _validate_voice_slot(slot)
-    wp = project_dir(pid) / "voices" / f"{meta['slot']:02d}_{meta['key']}.wav"
+    """Remove the custom WAV file for `slot` (restoring authentic ROM voice on Vanilla Mods) and refresh."""
+    data = load_project_json(pid)
+    meta = _validate_voice_slot(slot, data)
+    wp = project_dir(pid) / "voices" / meta["filename"]
     if wp.exists():
         wp.unlink()
     return get_project_voices_report(pid)
 
 
 def synthesize_default_voices(pid: str, only_empty: bool = False) -> dict[str, Any]:
-    """Generate 100% original retro arcade vocal-formant + Qi-blade WAVs for empty or all 8 voice slots."""
+    """Generate 100% original retro arcade vocal-formant + Qi-blade WAVs for empty or all project voice slots."""
+    data = load_project_json(pid)
+    specs = project_voice_slot_specs(data)
     pdir = project_dir(pid)
     vdir = pdir / "voices"
     vdir.mkdir(parents=True, exist_ok=True)
-    for meta in VOICE_SLOTS:
-        sl = meta["slot"]
-        wp = vdir / f"{sl:02d}_{meta['key']}.wav"
+    for sp in specs:
+        sl = int(sp["slot"])
+        wp = vdir / sp["filename"]
         if only_empty and wp.exists():
             continue
-        wp.write_bytes(synthesize_original_slot_wav(sl))
-    data = load_project_json(pid)
+        wp.write_bytes(synthesize_original_slot_wav(sl % len(VOICE_SLOTS)))
     _ensure_voices_cfg(data)
     data.setdefault("profile", {})["has_voice_bank"] = True
     save_project_json(pid, data)
@@ -746,11 +899,26 @@ def synthesize_default_voices(pid: str, only_empty: bool = False) -> dict[str, A
 
 
 def get_voice_slot_preview_wav(pid: str, slot: int, mode: str = "dpcm") -> bytes:
-    """Render live preview WAV bytes (`mode='dpcm'` authentic MD 4-bit DPCM, or `mode='raw'` 8kHz PCM)."""
-    meta = _validate_voice_slot(slot)
+    """Render live preview WAV bytes (`mode='dpcm'` authentic MD 4-bit DPCM, or `mode='raw'` 8kHz PCM).
+
+    For Vanilla Fighter Mods, untouched slots decode strictly in volatile RAM from the player's own Official ROM!
+    """
     data = load_project_json(pid)
+    meta = _validate_voice_slot(slot, data)
     vcfg = _ensure_voices_cfg(data)
-    return preview_slot_wav_bytes(project_dir(pid) / "voices", vcfg[meta["slot"]], meta["slot"], mode=mode)
+    vdir = project_dir(pid) / "voices"
+    wp = vdir / meta["filename"]
+    if wp.exists():
+        return preview_slot_wav_bytes(vdir, vcfg[meta["slot"]], meta["slot"], mode=mode, wav_filename=meta["filename"])
+    if data.get("project_kind") == "vanilla_mod" and data.get("vanilla_slot") is not None:
+        from .vanilla_decoder import get_vanilla_fighter_bundle
+        vb = get_vanilla_fighter_bundle(int(data["vanilla_slot"]))
+        nvoices = vb.get("voices") or []
+        sl = meta["slot"]
+        if 0 <= sl < len(nvoices) and nvoices[sl].get("dpcm_bytes"):
+            pcm = decode_dpcm_4bit(nvoices[sl]["dpcm_bytes"])
+            return encode_mono_f32_to_wav_bytes(pcm, sr=VOICE_TARGET_SR)
+    raise FileNotFoundError(f"语音槽位 #{slot} ({meta['name']}) 尚未上传音频")
 
 
 def _load_all_project_frames(pid: str) -> dict[str, np.ndarray]:
@@ -1018,7 +1186,7 @@ def validate_project(pid: str) -> dict[str, Any]:
                 "max_frame_tiles": 0,
                 "animations_count": len(data.get("animations", {})),
                 "hitboxes_count": len(data.get("hitboxes", [])),
-                "voice_slots_filled": 0,
+                "voice_slots_filled": len(ROM_FIGHTER_SLOTS.get(vslot, {}).get("voice_codes", ())),
                 "voice_bank_bytes": 0,
                 "voice_max_bytes": VOICE_MAX_BANK_BYTES,
             },
@@ -1374,7 +1542,7 @@ def export_yyhchar_bytes(pid: str) -> bytes:
         if vdir.exists():
             for wav in sorted(vdir.glob("*.wav")):
                 zf.write(wav, f"voices/{wav.name}")
-        if (pdir / "voice_bank.bin").exists():
+        if not is_vanilla and (pdir / "voice_bank.bin").exists():
             zf.write(pdir / "voice_bank.bin", "voice_bank.bin")
     return bio.getvalue()
 

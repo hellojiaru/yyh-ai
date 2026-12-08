@@ -3706,29 +3706,62 @@
       return;
     }
 
-    const totalBytes = rep.total_bytes || 0;
+    const isVan = Boolean(rep.is_vanilla_mod);
+    const customCnt = Number(rep.custom_override_count || 0);
+    const totalSlots = rep.slots.length || 8;
+    const totalBytes = isVan ? (rep.custom_bank_bytes || 0) : (rep.total_bytes || 0);
     const maxBytes = rep.max_bytes || 32768;
     const pct = Math.min(100, (totalBytes / maxBytes) * 100);
-    const totalSec = (Math.max(0, totalBytes - 32) / 4000.0).toFixed(2);
-    $("voiceBankText").textContent = `${totalBytes.toLocaleString()} / ${maxBytes.toLocaleString()} B (${totalSec}s / 8.18s)`;
-    const fill = $("voiceBankFill");
-    fill.style.width = pct.toFixed(1) + "%";
-    fill.className = "meter-fill" + (pct > 95 ? " over" : pct > 82 ? " warn" : "");
     const note = $("voiceBankNote");
-    if (rep.trimmed_scale && rep.trimmed_scale < 1.0) {
-      note.textContent = `⚠️ 总时长超出 32KB 上限，已自动按 ${(rep.trimmed_scale * 100).toFixed(0)}% 比例柔和淡出压缩`;
-      note.className = "voice-bank-note warn";
+
+    if (isVan) {
+      const nativeBytes = Number(rep.native_total_bytes || 0);
+      const nativeSec = (nativeBytes / 4000.0).toFixed(2);
+      const customSec = (Math.max(0, totalBytes - customCnt * 4) / 4000.0).toFixed(2);
+      if (customCnt > 0) {
+        $("voiceBankText").textContent = `自定义 ${customCnt}/${totalSlots} 轨 · ${totalBytes.toLocaleString()} / ${maxBytes.toLocaleString()} B (${customSec}s)`;
+      } else {
+        $("voiceBankText").textContent = `原版 ${totalSlots} 轨还原 · ${nativeBytes.toLocaleString()} B (${nativeSec}s · 纯内存)`;
+      }
+      const fill = $("voiceBankFill");
+      fill.style.width = (customCnt > 0 ? pct : 100).toFixed(1) + "%";
+      fill.className = "meter-fill" + (customCnt > 0 ? (pct > 95 ? " over" : pct > 82 ? " warn" : "") : " vanilla-ok");
+      if (rep.trimmed_scale && rep.trimmed_scale < 1.0) {
+        note.textContent = `⚠️ 自定义替换语音总时长超出 32KB 上限，已按 ${(rep.trimmed_scale * 100).toFixed(0)}% 比例柔和淡出压缩`;
+        note.className = "voice-bank-note warn";
+      } else if (customCnt > 0) {
+        note.textContent = `✨ 已自定义替换 ${customCnt}/${totalSlots} 轨 · 其余 ${totalSlots - customCnt} 轨保持原版 ROM 实机语音（零原版音频落盘）`;
+        note.className = "voice-bank-note";
+      } else if (rep.rom_restored) {
+        note.textContent = `🔒 已从官方 ROM 纯内存还原「${rep.vanilla_name || "原版角色"}」全部 ${totalSlots} 轨 Z80 实机语音（零素材落盘）· 支持任意单轨上传/录音替换`;
+        note.className = "voice-bank-note";
+      } else {
+        note.textContent = `⚠️ 未检测到官方认证 ROM，暂无法纯内存还原原版语音（仍可上传原创 WAV 替换）`;
+        note.className = "voice-bank-note warn";
+      }
     } else {
-      note.textContent = `✅ 容量健康 (${pct.toFixed(1)}%) · 随 Mod 打包并在内存挂载至 0x002E0000 零溢出`;
-      note.className = "voice-bank-note";
+      const totalSec = (Math.max(0, totalBytes - 32) / 4000.0).toFixed(2);
+      $("voiceBankText").textContent = `${totalBytes.toLocaleString()} / ${maxBytes.toLocaleString()} B (${totalSec}s / 8.18s)`;
+      const fill = $("voiceBankFill");
+      fill.style.width = pct.toFixed(1) + "%";
+      fill.className = "meter-fill" + (pct > 95 ? " over" : pct > 82 ? " warn" : "");
+      if (rep.trimmed_scale && rep.trimmed_scale < 1.0) {
+        note.textContent = `⚠️ 总时长超出 32KB 上限，已自动按 ${(rep.trimmed_scale * 100).toFixed(0)}% 比例柔和淡出压缩`;
+        note.className = "voice-bank-note warn";
+      } else {
+        note.textContent = `✅ 容量健康 (${pct.toFixed(1)}%) · 随 Mod 打包并在内存挂载至 0x002E0000 零溢出`;
+        note.className = "voice-bank-note";
+      }
     }
 
     grid.innerHTML = "";
     for (const s of rep.slots) {
       const isRec = Boolean(state.recState && state.recState.slot === s.slot);
       const isPlay = state.playingVoiceSlot === s.slot;
+      const isVanillaRomSlot = s.source === "vanilla_rom";
+      const isCustomSlot = Boolean(s.is_custom);
       const card = document.createElement("div");
-      card.className = "voice-card" + (isPlay ? " playing" : "") + (isRec ? " recording" : "");
+      card.className = "voice-card" + (isPlay ? " playing" : "") + (isRec ? " recording" : "") + (isVanillaRomSlot ? " vanilla-rom" : "");
       card.dataset.slot = String(s.slot);
 
       const peaks = s.peaks || new Array(48).fill(0);
@@ -3740,14 +3773,25 @@
         })
         .join("");
 
-      const metricsHtml = s.has_audio
-        ? `${s.bytes.toLocaleString()} B · ${s.duration_s.toFixed(2)}s<br/>DPCM SNR ${s.snr_db.toFixed(1)} dB`
-        : `未上传<br/>建议 ~${s.rec_sec}s`;
+      const metricsHtml = isVanillaRomSlot
+        ? `${s.bytes.toLocaleString()} B · ${s.duration_s.toFixed(2)}s<br/>原版 ROM DPCM`
+        : s.has_audio
+          ? `${s.bytes.toLocaleString()} B · ${s.duration_s.toFixed(2)}s<br/>DPCM SNR ${Number(s.snr_db || 0).toFixed(1)} dB`
+          : `未上传<br/>建议 ~${s.rec_sec || 0.9}s`;
+
+      const sourceBadgeHtml = isVan
+        ? (isCustomSlot
+          ? `<span class="voice-src-badge custom">✨ 自定义替换</span>`
+          : (isVanillaRomSlot ? `<span class="voice-src-badge vanilla">🔒 原版 ROM</span>` : ""))
+        : "";
 
       const pitchVal = Number(s.pitch_semitones || 0);
       const gainVal = Number(s.gain_db || 0);
       const pitchStr = (pitchVal >= 0 ? "+" : "") + pitchVal.toFixed(1) + "st";
       const gainStr = (gainVal >= 0 ? "+" : "") + gainVal.toFixed(1) + "dB";
+      const ctrlDisabled = isVanillaRomSlot ? "disabled" : "";
+      const delTitle = isVan ? (isCustomSlot ? "移除自定义语音并恢复此轨原版 ROM 语音" : "当前为原版 ROM 语音") : "清空此槽位";
+      const delLabel = isVan && isCustomSlot ? "↺ 还原原版" : "🗑";
 
       card.innerHTML = `
         <div class="voice-card-head">
@@ -3755,6 +3799,7 @@
             <div class="voice-title-row">
               <span class="voice-slot-id">#${s.slot} · ${s.code}</span>
               <span class="voice-title">${s.name}</span>
+              ${sourceBadgeHtml}
             </div>
             <div class="voice-sub">触发条件：<code>${s.trigger}</code></div>
           </div>
@@ -3766,36 +3811,38 @@
         </div>
 
         <div class="voice-actions">
-          <button class="btn btn-xs btn-primary" data-act="play-dpcm" ${s.has_audio ? "" : "disabled"}>🕹️ MD 实机</button>
-          <button class="btn btn-xs btn-ghost" data-act="play-raw" ${s.has_audio ? "" : "disabled"}>🔊 原声 8k</button>
-          <button class="btn btn-xs btn-secondary" data-act="upload">📂 上传 WAV</button>
+          <button class="btn btn-xs btn-primary" data-act="play-dpcm" ${s.has_audio ? "" : "disabled"}>${isVanillaRomSlot ? "🕹️ 试听原版 MD" : "🕹️ MD 实机"}</button>
+          ${isVanillaRomSlot ? "" : `<button class="btn btn-xs btn-ghost" data-act="play-raw" ${s.has_audio ? "" : "disabled"}>🔊 原声 8k</button>`}
+          <button class="btn btn-xs btn-secondary" data-act="upload">${isVanillaRomSlot ? "📂 上传替换" : "📂 上传 WAV"}</button>
           <button class="btn btn-xs ${isRec ? "btn-rec-active" : "btn-ghost"}" data-act="record">${isRec ? "⏹ 停止录音" : "🎙️ 录音"}</button>
-          <button class="btn btn-xs btn-danger" data-act="delete" style="margin-left:auto" title="清空此槽位" ${s.has_audio ? "" : "disabled"}>🗑</button>
+          <button class="btn btn-xs btn-danger" data-act="delete" style="margin-left:auto" title="${delTitle}" ${(isVan ? !isCustomSlot : !s.has_audio) ? "disabled" : ""}>${delLabel}</button>
         </div>
 
-        <div class="voice-controls">
+        ${isVanillaRomSlot
+          ? `<div class="voice-vanilla-hint">🔒 原版 ROM 语音纯内存只读试听（不写入磁盘与 .yyhchar）· 上传或录制原创音频后可单独替换此轨并调变调/增益</div>`
+          : `<div class="voice-controls">
           <div class="voice-ctrl-row">
             <label class="voice-slider-grp">
               <span>变调</span>
-              <input type="range" min="-6" max="6" step="0.5" value="${pitchVal}" data-field="pitch_semitones" />
+              <input type="range" min="-6" max="6" step="0.5" value="${pitchVal}" data-field="pitch_semitones" ${ctrlDisabled} />
               <span class="voice-val" data-readout="pitch_semitones">${pitchStr}</span>
             </label>
             <label class="voice-slider-grp">
               <span>增益</span>
-              <input type="range" min="-12" max="12" step="0.5" value="${gainVal}" data-field="gain_db" />
+              <input type="range" min="-12" max="12" step="0.5" value="${gainVal}" data-field="gain_db" ${ctrlDisabled} />
               <span class="voice-val" data-readout="gain_db">${gainStr}</span>
             </label>
           </div>
           <div class="voice-ctrl-row">
             <span>头裁切(ms)</span>
-            <input type="number" class="input-xs voice-trim-inp" min="0" max="5000" step="20" value="${s.trim_start_ms || 0}" data-field="trim_start_ms" />
+            <input type="number" class="input-xs voice-trim-inp" min="0" max="5000" step="20" value="${s.trim_start_ms || 0}" data-field="trim_start_ms" ${ctrlDisabled} />
             <span>尾裁切(ms)</span>
-            <input type="number" class="input-xs voice-trim-inp" min="0" max="5000" step="20" value="${s.trim_end_ms || 0}" data-field="trim_end_ms" />
+            <input type="number" class="input-xs voice-trim-inp" min="0" max="5000" step="20" value="${s.trim_end_ms || 0}" data-field="trim_end_ms" ${ctrlDisabled} />
             <label class="chk-inline" style="margin-left:auto">
-              <input type="checkbox" ${s.auto_trim_silence !== false ? "checked" : ""} data-field="auto_trim_silence" /> 自动去静音
+              <input type="checkbox" ${s.auto_trim_silence !== false ? "checked" : ""} data-field="auto_trim_silence" ${ctrlDisabled} /> 自动去静音
             </label>
           </div>
-        </div>
+        </div>`}
       `;
 
       // Click waveform -> play MD DPCM
@@ -3805,7 +3852,8 @@
 
       // Action buttons
       card.querySelector('[data-act="play-dpcm"]').onclick = () => playVoiceSlot(s.slot, "dpcm");
-      card.querySelector('[data-act="play-raw"]').onclick = () => playVoiceSlot(s.slot, "raw");
+      const rawBtn = card.querySelector('[data-act="play-raw"]');
+      if (rawBtn) rawBtn.onclick = () => playVoiceSlot(s.slot, "raw");
       card.querySelector('[data-act="upload"]').onclick = () => {
         state.voiceUploadSlot = s.slot;
         $("fileVoiceWav").click();
@@ -3816,42 +3864,44 @@
           stopVoicePlayback();
           const nextRep = await apiDelete(`/api/projects/${encodeURIComponent(state.pid)}/voices/${s.slot}`);
           applyVoiceReport(nextRep);
-          toast(`已清空语音槽位 #${s.slot}`);
+          toast(isVan ? `↺ 槽位 #${s.slot} 已恢复为原版 ROM 实机语音` : `已清空语音槽位 #${s.slot}`);
         } catch (e) { toast(e.message, "err"); }
       };
 
       // Live readout while dragging range sliders + backend re-encode on commit
-      const patchSlot = async (patchObj) => {
-        try {
-          const nextRep = await apiPatch(`/api/projects/${encodeURIComponent(state.pid)}/voices/${s.slot}`, patchObj);
-          applyVoiceReport(nextRep);
-        } catch (e) { toast("更新语音参数失败: " + e.message, "err"); }
-      };
+      if (!isVanillaRomSlot) {
+        const patchSlot = async (patchObj) => {
+          try {
+            const nextRep = await apiPatch(`/api/projects/${encodeURIComponent(state.pid)}/voices/${s.slot}`, patchObj);
+            applyVoiceReport(nextRep);
+          } catch (e) { toast("更新语音参数失败: " + e.message, "err"); }
+        };
 
-      const pitchInp = card.querySelector('[data-field="pitch_semitones"]');
-      const pitchOut = card.querySelector('[data-readout="pitch_semitones"]');
-      pitchInp.oninput = () => {
-        const v = parseFloat(pitchInp.value) || 0;
-        pitchOut.textContent = (v >= 0 ? "+" : "") + v.toFixed(1) + "st";
-      };
-      pitchInp.onchange = () => patchSlot({ pitch_semitones: parseFloat(pitchInp.value) || 0 });
+        const pitchInp = card.querySelector('[data-field="pitch_semitones"]');
+        const pitchOut = card.querySelector('[data-readout="pitch_semitones"]');
+        pitchInp.oninput = () => {
+          const v = parseFloat(pitchInp.value) || 0;
+          pitchOut.textContent = (v >= 0 ? "+" : "") + v.toFixed(1) + "st";
+        };
+        pitchInp.onchange = () => patchSlot({ pitch_semitones: parseFloat(pitchInp.value) || 0 });
 
-      const gainInp = card.querySelector('[data-field="gain_db"]');
-      const gainOut = card.querySelector('[data-readout="gain_db"]');
-      gainInp.oninput = () => {
-        const v = parseFloat(gainInp.value) || 0;
-        gainOut.textContent = (v >= 0 ? "+" : "") + v.toFixed(1) + "dB";
-      };
-      gainInp.onchange = () => patchSlot({ gain_db: parseFloat(gainInp.value) || 0 });
+        const gainInp = card.querySelector('[data-field="gain_db"]');
+        const gainOut = card.querySelector('[data-readout="gain_db"]');
+        gainInp.oninput = () => {
+          const v = parseFloat(gainInp.value) || 0;
+          gainOut.textContent = (v >= 0 ? "+" : "") + v.toFixed(1) + "dB";
+        };
+        gainInp.onchange = () => patchSlot({ gain_db: parseFloat(gainInp.value) || 0 });
 
-      const t0Inp = card.querySelector('[data-field="trim_start_ms"]');
-      t0Inp.onchange = () => patchSlot({ trim_start_ms: parseInt(t0Inp.value, 10) || 0 });
+        const t0Inp = card.querySelector('[data-field="trim_start_ms"]');
+        t0Inp.onchange = () => patchSlot({ trim_start_ms: parseInt(t0Inp.value, 10) || 0 });
 
-      const t1Inp = card.querySelector('[data-field="trim_end_ms"]');
-      t1Inp.onchange = () => patchSlot({ trim_end_ms: parseInt(t1Inp.value, 10) || 0 });
+        const t1Inp = card.querySelector('[data-field="trim_end_ms"]');
+        t1Inp.onchange = () => patchSlot({ trim_end_ms: parseInt(t1Inp.value, 10) || 0 });
 
-      const autoChk = card.querySelector('[data-field="auto_trim_silence"]');
-      autoChk.onchange = () => patchSlot({ auto_trim_silence: autoChk.checked });
+        const autoChk = card.querySelector('[data-field="auto_trim_silence"]');
+        autoChk.onchange = () => patchSlot({ auto_trim_silence: autoChk.checked });
+      }
 
       grid.appendChild(card);
     }
@@ -4066,7 +4116,9 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
         document.querySelectorAll(".dock-btn").forEach((b) => b.classList.remove("active"));
         document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
         btn.classList.add("active");
+        state.activeTab = btn.dataset.tab;
         $("tab-" + btn.dataset.tab).classList.add("active");
+        if (typeof updatePromptSectionLabel === "function") updatePromptSectionLabel();
         if (btn.dataset.tab === "sprites") drawPixelCanvas();
         if (btn.dataset.tab === "anim") drawAnimCanvas();
         if (btn.dataset.tab === "palettes") renderPal4PPreviews();
@@ -4100,6 +4152,16 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     $("projectSelect").onchange = (e) => loadProject(e.target.value);
     $("btnSave").onclick = () => saveProject().catch((e) => toast(e.message, "err"));
     $("btnExportTop").onclick = () => doExportMod().catch((e) => toast(e.message, "err"));
+    if ($("btnOpenHdStudio")) {
+      $("btnOpenHdStudio").onclick = () => {
+        const pid = ($("projectSelect")?.value || state.projectId || "").trim();
+        const url = pid
+          ? `http://127.0.0.1:19960/?target=${encodeURIComponent("custom:" + pid)}`
+          : "http://127.0.0.1:19960/";
+        window.open(url, "_blank");
+        toast("🎨 已打开 YYH 高清工坊 (如页面未启动请先运行「启动_高清工坊.bat」)", "ok");
+      };
+    }
     $("btnVerifyMod").onclick = () => doVerifyMod();
     if ($("btnQualityAudit")) {
       $("btnQualityAudit").onclick = async () => {
@@ -4143,19 +4205,293 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
 
     // Export / Import .yyhchar
     $("btnExportPkg").onclick = () => doExportMod().catch((e) => toast(e.message, "err"));
-    const btnCopyPrompt = $("btnCopyAgentPrompt");
-    if (btnCopyPrompt) {
-      btnCopyPrompt.onclick = async () => {
-        const base = window.location.origin;
-        const txt = `请先访问 ${base}/api/v1/agent-guide 和 ${base}/api/v1/openapi.json 阅读 YYH Character Studio v1.5 纯 Mod 合规与质量门禁规范（或直接 import character_studio.studio_client.StudioClient("${base}")）。帮我基于原创模板 azure_fang 创建一个新角色，导入/生成我的动作精灵帧，务必调用 /frames/normalize-batch 统一各帧体型比例与中轴线 X=56、调用 /hitboxes/auto-fit 全自动像素贴合 181 槽判定框，再调整必杀技参数与 8 轨 /voices 配音，最后依次通过 /quality-audit（≥85分 A/S级）、/validate（0 errors）、/render-sheet 视觉检查、/verify-mod、/smoke-test 与 /install-mod 安装为 .yyhchar Mod（不改写原版 ROM）！`;
+
+    // --- AI Agent Quick-Start Prompt Generator & Copy Controls ---
+    const CHAR_TAB_INFO = {
+      anim: {
+        name: "动画与判定",
+        focus: "核对 49 项目录动作、关键帧时序（起手/有效/收招/取消）、调用 /hitboxes/auto-fit 自动贴合 181 槽判定框后再手调偏移/空中/蹲姿/投技(#184)与换线(#15)",
+      },
+      sprites: {
+        name: "精灵与瓦片",
+        focus: "导入或绘制 112×112 朝右 4-bit 索引精灵（X=56 中轴、Y=78 脚线、单帧≤56t、总库≤4096t），全量覆盖 117 基础槽位并清理模板残留，执行 /frames/normalize-batch 统一身高比例",
+      },
+      palettes: {
+        name: "4P 调色板",
+        focus: "配置 16 色 9-bit MD CRAM 调色板（0=透明, 1=黑描边, 2=纯白, 3..5=HUD 暖色，auto_generate_alt=true 生成 HUD 安全的 2P/3P/4P 配色），并在双自定义角色同屏下复核血条/青蓝灵力条显示",
+      },
+      skills: {
+        name: "技能与特效",
+        focus: "设计 7 槽必杀与终极技（先用 9 大模块化原型跑通，复杂机制用 Skill-Forge 68000 脚本），确保零指令冲突、终极技具备完整五段命中过程，并配置 8 槽自定义 FX 与 lint_skills 零错误",
+      },
+      voices: {
+        name: "声音配音",
+        focus: "配置 8 轨 8kHz 4-bit Z80 DPCM 语音银行（0=kiai, 1=hurt, 2=proj, 3=sky, 4=rush, 5=blink, 6=super, 7=heal，总预算 32KB/8.18s），先试听重受击与终极技，按 DPCM 编码后实机混音定版并排查连打语音抢断",
+      },
+      profile: {
+        name: "档案与 HUD",
+        focus: "完善角色名称/称号/眩晕阈值、32×32 原创 HUD 头像与 32×16 点阵汉字名牌，并在选人、对战与不同玩家位复核 HUD 可读性",
+      },
+      build: {
+        name: "导出与试玩",
+        focus: "依次完成静态质检（quality-audit≥85、validate 0错误、lint_skills 0错误）、/verify-mod（零 ROM 落盘）、BizHawk 清洁存档分场景验收、连续对战录像，并导出/安装 .yyhchar",
+      },
+    };
+
+    function getActiveCharTab() {
+      const btn = document.querySelector(".dock-btn.active");
+      return btn?.dataset?.tab || state.activeTab || "anim";
+    }
+
+    function updatePromptSectionLabel() {
+      const tabKey = getActiveCharTab();
+      const info = CHAR_TAB_INFO[tabKey] || CHAR_TAB_INFO.anim;
+      if ($("apmSectionTitle")) $("apmSectionTitle").textContent = `🎯 仅针对当前板块：${info.name}`;
+      if ($("btnModalPresetSection")) $("btnModalPresetSection").textContent = `🎯 当前板块：${info.name}`;
+    }
+
+    function buildCharacterAgentPrompt(preset = "auto") {
+      const base = window.location.origin;
+      const pid = state.pid || "my_fighter";
+      const projName = state.proj?.profile?.name || pid;
+      const vanilla = isVanillaMod();
+      const tabKey = getActiveCharTab();
+      const tabInfo = CHAR_TAB_INFO[tabKey] || CHAR_TAB_INFO.anim;
+      const mode = preset === "auto" ? (vanilla ? "vanilla" : "original") : preset;
+
+      if (mode === "vanilla") {
+        const slotNote = vanilla && state.vanillaInfo
+          ? `当前已打开原版改造工程 "${pid}"（${projName}，原版槽位 ${state.vanillaInfo.vanilla_slot ?? "?"}）`
+          : `当前工程 "${pid}"（如需新开原版魔改，请先查 GET ${base}/api/v1/vanilla-roster 后调用 POST ${base}/api/v1/projects/from-vanilla，推荐 skill_mode="hybrid"）`;
+        return [
+          `请作为我的《幽游白书 · 魔强统一战》角色工坊 AI Agent，协助完成【原版 11 角色技能魔改】。`,
+          ``,
+          `1. 规范与接入（先读再做）：`,
+          `- 工坊地址：${base}（先读 GET ${base}/api/v1/agent-guide、${base}/api/v1/openapi.json；本地脚本可用 \`from character_studio import StudioClient; StudioClient.local()\`）`,
+          `- 若工作区存在请先阅读：.agents/skills/yyh-vanilla-fighter-mod/SKILL.md 与 .agents/skills/yyh-skill-forge/SKILL.md`,
+          `- 合规红线：严禁修改/写出任何 .md ROM，严禁在工程或 .yyhchar 中保存原版精灵/头像/语音（零原版素材，仅存纯 JSON 配方与可选原创 FX/语音）。`,
+          ``,
+          `2. 当前上下文：`,
+          `- ${slotNote}`,
+          `- 当前所在板块：【${tabInfo.name}】`,
+          ``,
+          `3. 推荐工作流与验收门禁：`,
+          `- 依次按需调整：物理参数（/physics）→ 原版必杀参数与红血解禁（/native-moves）→ 帧数与判定框（/animations, /hitboxes）→ Skill-Forge 68000 原版招式覆写或新增必杀（/skills/{slot}/script）→ 4P CRAM 配色（遵守 HUD 调色板规律）。`,
+          `- 必须通过：lint_skills（0 错误）、verify_mod（zero_rom_modified_on_disk=true）、BizHawk 清洁存档实测（同时验证魔改招式与保留的原版招式）并视觉核对截图，最后导出/安装 .yyhchar。`,
+          ``,
+          `【我的具体改造想法（可直接补充或留空让你先给方案）：例如把飞影/幻海/仙水的某招改造成……】`,
+        ].join("\n");
+      }
+
+      if (mode === "skill_forge") {
+        const curSkill = state.activeSkillKey || "ground_projectile";
+        return [
+          `请作为我的《幽游白书 · 魔强统一战》Skill-Forge 68000 机制编写 Agent，在角色工坊为工程 "${pid}"（${projName}）编写硬核自定义技能脚本。`,
+          ``,
+          `1. 规范与接入：`,
+          `- 工坊地址：${base}（先查 GET ${base}/api/v1/skill-forge/catalog 与 GET ${base}/api/v1/agent-guide；本地可用 StudioClient.local()）`,
+          `- 若工作区存在请先阅读：.agents/skills/yyh-skill-forge/SKILL.md`,
+          `- 当前选中技能槽：${curSkill}（所在板块：${tabInfo.name}）`,
+          ``,
+          `2. 68000 硬核防坑与验收要求：`,
+          `- 先调用 /validate-skill-script 干跑编译与预算校验，再安装到目标技能槽；地面技能禁用 214（自由转身会拦截），避免 on_enter 同帧 play_voice + spawn_fx_burst 互抢，注意 3 个子物体槽位 VRAM 分区与 at_kf 可达性。`,
+          `- 必须通过 lint_skills（0 错误）、verify_mod（零 ROM 落盘）以及 BizHawk 分场景实机测试（测命中、挥空、格挡、异线与双人同屏稳定性）并核对截图。`,
+          ``,
+          `【我想实现的技能机制（请在这里描述，如：弹反飞行道具 / 三段追位终极技 / 蓄力对波 / 当身反击 / 时停连射）：】`,
+        ].join("\n");
+      }
+
+      if (mode === "section") {
+        const extraCtx = tabKey === "anim"
+          ? `当前选中动作 ID: #${state.animId}`
+          : tabKey === "sprites"
+            ? `当前选中精灵帧: ${state.activeFrame}`
+            : tabKey === "skills"
+              ? `当前选中技能槽: ${state.activeSkillKey}`
+              : tabKey === "palettes"
+                ? `当前编辑配色: ${state.editPalKey}`
+                : "";
+        return [
+          `请作为我的《幽游白书 · 魔强统一战》角色工坊 Agent，聚焦协助处理【${tabInfo.name}】板块。`,
+          ``,
+          `1. 工坊连接与上下文：`,
+          `- 工坊地址：${base}（先读 GET ${base}/api/v1/meta、${base}/api/v1/agent-guide、${base}/api/v1/openapi.json）`,
+          `- 目标工程：${pid}（${projName}，模式：${vanilla ? "原版角色魔改" : "原创角色"}）${extraCtx ? " · " + extraCtx : ""}`,
+          `- 参考规范：.agents/skills/${vanilla ? "yyh-vanilla-fighter-mod" : "yyh-character-creator"}/SKILL.md${tabKey === "skills" ? " + .agents/skills/yyh-skill-forge/SKILL.md" : ""}`,
+          `- 合规红线：绝不修改原版 .md ROM，绝不混入原版版权素材。`,
+          ``,
+          `2. 本板块重点任务：`,
+          `- ${tabInfo.focus}。`,
+          `- 改完后请用对应的工坊预览图 / 体检（quality-audit、validate、lint_skills）或实机测试给出核对证据；若本地缺少某项工具或素材，请完成可达步骤并写明缺项。`,
+          ``,
+          `【我在这块的具体修改需求：】`,
+        ].join("\n");
+      }
+
+      // Default: "original" — Full Original Character Co-Creation Prompt (distilled from 角色工坊社区共创指南 + yyh-character-creator)
+      return [
+        `请作为我的《幽游白书 · 魔强统一战》角色工坊共创 Agent，从零协助制作一名【100% 原创 Mega Drive 格斗角色（.yyhchar）】。`,
+        ``,
+        `1. 服务发现与技能规范（先读再动工）：`,
+        `- 角色工坊地址：${base}（先调用 GET ${base}/api/v1/meta、${base}/api/v1/agent-guide、${base}/api/v1/openapi.json，以当前版本返回的目录/预算为准；本地可用 \`from character_studio import StudioClient; StudioClient.local()\`）`,
+        `- 若工作区存在请先阅读：.agents/skills/yyh-character-creator/SKILL.md（含 references/ 下 49 动作表、七招与语音验收表、四阶段验收模板）以及 docs/角色工坊社区共创指南.md；涉及复杂 68000 机制时读 .agents/skills/yyh-skill-forge/SKILL.md。`,
+        `- 合规红线：严禁修改/写出任何 .md ROM，发布包仅含原创或有授权资产，所有实测纯内存挂载于官方原版 ROM。`,
+        `- 当前页面上下文：工程 "${pid}"（${projName}），当前板块【${tabInfo.name}】（如需新建请基于 azure_fang 克隆骨架并替换清理全部模板帧）。`,
+        ``,
+        `2. 分阶段社区共创工作流：`,
+        `- ① 先定打法与视觉：一句话定胜负方式与反制手段，规划体型/轮廓/主色与 7 槽必杀各自职责。`,
+        `- ② 先做小样，确认再铺量：先用立绘/设定图和待机、位移、重击、受击、代表招式 5 组低分辨率小样给我确认，通过后再铺全量精灵（112×112 朝右、X=56、Y=78、单帧≤56t、覆盖 117 基础槽位并清理模板残留）。`,
+        `- ③ 动作、判定与 HUD：执行 /frames/normalize-batch 与 /hitboxes/auto-fit 后手调极限伸展/空地/蹲姿，核对 49 项目录动作、换线(#15)、投技(#184)、32×32 头像与双自定义同屏 HUD（确保灵力条配色不被误覆盖）。`,
+        `- ④ 七招、终极技与配音：先用模块化原型跑通 7 招，复杂机制再上 Skill-Forge；终极技做完整「起势→命中推进→末击→收招」并测挥空/格挡/异线；8 轨 Z80 DPCM 配音（0=kiai..7=heal，8.18s）先试听 1=hurt 与 6=super，按 DPCM 编码后实机混音定版并排查连打语音抢断。`,
+        `- ⑤ 四阶段验收交付：静态体检≥85且 lint/validate 0 错误 → 清洁存档分场景实测 → 开场到结算连续实机录像（含原声） → 导出/安装 .yyhchar 并附出招表与未测项清单（若缺插件/素材则完成可达阶段并如实标明）。`,
+        ``,
+        `【请先和我对齐角色设定！我的初步想法是（可留空让你给我 3 个原创方案挑选）：】`,
+      ].join("\n");
+    }
+
+    async function copyTextSafe(text) {
+      if (navigator.clipboard && window.isSecureContext !== false) {
         try {
-          await navigator.clipboard.writeText(txt);
-          toast("已复制 AI Agent 接入提示词到剪贴板！");
-        } catch {
-          window.prompt("请复制下方提示词发给你的 AI Agent：", txt);
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {}
+      }
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (ok) return true;
+      } catch {}
+      return false;
+    }
+
+    const PROMPT_LABELS = {
+      auto: "角色工坊快速启动",
+      original: "原创角色全流程",
+      vanilla: "原版角色技能魔改",
+      skill_forge: "Skill-Forge 68000 机制",
+      section: "当前板块精调",
+    };
+
+    let currentModalPreset = "original";
+    function openAgentPromptModal(preset = "auto") {
+      updatePromptSectionLabel();
+      currentModalPreset = preset === "auto" ? (isVanillaMod() ? "vanilla" : "original") : preset;
+      const modal = $("modalAgentPrompt");
+      const ta = $("txtAgentPromptModal");
+      if (!modal || !ta) return;
+      ta.value = buildCharacterAgentPrompt(currentModalPreset);
+      modal.querySelectorAll("[data-modal-preset]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.modalPreset === currentModalPreset);
+      });
+      modal.classList.remove("hidden");
+    }
+
+    async function copyCharacterPrompt(preset = "auto") {
+      const txt = buildCharacterAgentPrompt(preset);
+      const ok = await copyTextSafe(txt);
+      const tabName = (CHAR_TAB_INFO[getActiveCharTab()] || CHAR_TAB_INFO.anim).name;
+      const resolved = preset === "auto" ? (isVanillaMod() ? "vanilla" : "original") : preset;
+      const lbl = resolved === "section" ? `当前板块「${tabName}」` : (PROMPT_LABELS[resolved] || "快速启动");
+      if (ok) {
+        toast(`📋 已复制「${lbl}」Agent 提示词！直接粘贴给你的 AI Agent 即可开干`);
+        const topBtn = $("btnTopCopyPrompt");
+        if (topBtn) {
+          topBtn.classList.add("copied");
+          topBtn.textContent = "✅ 已复制提示词";
+          clearTimeout(topBtn._t);
+          topBtn._t = setTimeout(() => {
+            topBtn.classList.remove("copied");
+            topBtn.textContent = "🤖 复制提示词";
+          }, 1800);
         }
+      } else {
+        openAgentPromptModal(resolved);
+        toast("剪贴板受限，已在弹窗中展开提示词供手动全选复制", "err");
+      }
+    }
+
+    const topCopyBtn = $("btnTopCopyPrompt");
+    const topMenuBtn = $("btnTopPromptMenu");
+    const promptMenu = $("agentPromptMenu");
+    const closePromptMenu = () => {
+      if (promptMenu) promptMenu.classList.add("hidden");
+      if (topMenuBtn) topMenuBtn.setAttribute("aria-expanded", "false");
+    };
+    if (topCopyBtn) {
+      topCopyBtn.onclick = () => {
+        closePromptMenu();
+        copyCharacterPrompt("auto");
       };
     }
+    if (topMenuBtn && promptMenu) {
+      topMenuBtn.onclick = (e) => {
+        e.stopPropagation();
+        updatePromptSectionLabel();
+        const willOpen = promptMenu.classList.contains("hidden");
+        promptMenu.classList.toggle("hidden", !willOpen);
+        topMenuBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      };
+      promptMenu.querySelectorAll("[data-prompt-preset]").forEach((item) => {
+        item.onclick = () => {
+          const p = item.dataset.promptPreset;
+          closePromptMenu();
+          if (p === "preview") openAgentPromptModal("auto");
+          else copyCharacterPrompt(p);
+        };
+      });
+      document.addEventListener("click", (e) => {
+        if (!promptMenu.classList.contains("hidden") && !$("agentPromptWrap")?.contains(e.target)) {
+          closePromptMenu();
+        }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          closePromptMenu();
+          if ($("modalAgentPrompt") && !$("modalAgentPrompt").classList.contains("hidden")) {
+            $("modalAgentPrompt").classList.add("hidden");
+          }
+        }
+      });
+    }
+    const modalPrompt = $("modalAgentPrompt");
+    if (modalPrompt) {
+      modalPrompt.querySelectorAll("[data-modal-preset]").forEach((b) => {
+        b.onclick = () => {
+          currentModalPreset = b.dataset.modalPreset;
+          modalPrompt.querySelectorAll("[data-modal-preset]").forEach((x) => {
+            x.classList.toggle("active", x === b);
+          });
+          $("txtAgentPromptModal").value = buildCharacterAgentPrompt(currentModalPreset);
+        };
+      });
+      if ($("btnCloseAgentPrompt")) $("btnCloseAgentPrompt").onclick = () => modalPrompt.classList.add("hidden");
+      modalPrompt.onclick = (e) => { if (e.target === modalPrompt) modalPrompt.classList.add("hidden"); };
+      if ($("btnCopyAgentPromptModal")) {
+        $("btnCopyAgentPromptModal").onclick = async () => {
+          const txt = $("txtAgentPromptModal").value;
+          const ok = await copyTextSafe(txt);
+          if (ok) {
+            toast("📋 已复制编辑后的 AI Agent 提示词！");
+            modalPrompt.classList.add("hidden");
+          } else {
+            $("txtAgentPromptModal").select();
+            toast("请按 Ctrl+C 复制已选中的提示词", "err");
+          }
+        };
+      }
+    }
+    const btnCopyPrompt = $("btnCopyAgentPrompt");
+    if (btnCopyPrompt) btnCopyPrompt.onclick = () => copyCharacterPrompt("auto");
+    if ($("btnPreviewAgentPrompt")) $("btnPreviewAgentPrompt").onclick = () => openAgentPromptModal("auto");
+    updatePromptSectionLabel();
     const triggerImpPkg = () => $("fileImportPkg").click();
     $("btnImportPkg").onclick = triggerImpPkg;
     $("btnImportPkg2").onclick = triggerImpPkg;
@@ -4895,11 +5231,15 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     // Voices & SFX tab
     $("btnVoiceSynthAll").onclick = async () => {
       try {
+        if (isVanillaMod()) {
+          const ok = window.confirm("当前是原版角色工程，已自动还原官方 ROM 原版语音。\n确定要用程序合成的原创配音覆盖全部语音槽位吗？（覆盖后仍可对单轨点击「↺ 还原原版」恢复）");
+          if (!ok) return;
+        }
         stopVoicePlayback();
-        toast("正在合成 8 轨 100% 原创复古气合/必杀配音并编译 Z80 语音银行...");
+        toast("正在合成 100% 原创复古气合/必杀配音并编译 Z80 语音银行...");
         const rep = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/voices/synth-defaults`, { only_empty: false });
         applyVoiceReport(rep);
-        toast(`✅ 已生成 8 轨原创配音 (${rep.total_bytes.toLocaleString()} / 32,768 B)！`);
+        toast(`✅ 已生成 ${(rep.slots || []).length} 轨原创配音 (${(rep.custom_bank_bytes ?? rep.total_bytes).toLocaleString()} / 32,768 B)！`);
       } catch (e) { toast("合成失败: " + e.message, "err"); }
     };
     $("btnVoicePlayAll").onclick = () => playAllVoicesSequence();

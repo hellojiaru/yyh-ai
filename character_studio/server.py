@@ -95,6 +95,7 @@ from .project_io import (
     load_project_portrait_and_kanji,
     normalize_project_frames,
     project_dir,
+    project_voice_slot_specs,
     render_anim_sheet_png,
     render_contact_sheet_png,
     save_frame_npy,
@@ -285,8 +286,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
         vdir = pdir / "voices"
-        v_filled = sum(1 for m in VOICE_SLOTS if (vdir / f"{m['slot']:02d}_{m['key']}.wav").exists())
-        vb_bytes = (pdir / "voice_bank.bin").stat().st_size if (pdir / "voice_bank.bin").exists() else 0
+        if data.get("project_kind") == "vanilla_mod" and vanilla_info is not None:
+            v_specs = project_voice_slot_specs(data)
+            v_custom = sum(1 for sp in v_specs if (vdir / sp["filename"]).exists())
+            v_total = len(v_specs)
+            v_filled = v_total if vanilla_info else v_custom
+            vb_bytes = 0
+        else:
+            v_total = len(VOICE_SLOTS)
+            v_filled = sum(1 for m in VOICE_SLOTS if (vdir / f"{m['slot']:02d}_{m['key']}.wav").exists())
+            vb_bytes = (pdir / "voice_bank.bin").stat().st_size if (pdir / "voice_bank.bin").exists() else 0
         return {
             "ok": True,
             "project": data,
@@ -299,7 +308,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             "vanilla_info": vanilla_info,
             "voice_summary": {
                 "slots_filled": v_filled,
-                "total_slots": len(VOICE_SLOTS),
+                "total_slots": v_total,
                 "bank_bytes": vb_bytes,
                 "max_bytes": VOICE_MAX_BANK_BYTES,
             },
@@ -755,10 +764,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                 test_sk["rush_combo"]["script"] = norm_script
                 eng_bytes, _ = assemble_parametric_m68k_engine(test_sk, hybrid_mode=True)
                 lint_issues = lint_skill_script(
-                    norm_script,
-                    skill_key=str(body.get("skill_key") or "rush_combo"),
-                    cmd_motion=str(body.get("cmd_motion") or ""),
-                    anim_id=int(body.get("anim_id", 160)),
+                    str(body.get("skill_key") or "rush_combo"),
+                    {
+                        "behavior": "custom_script",
+                        "script": norm_script,
+                        "cmd_motion": str(body.get("cmd_motion") or ""),
+                        "anim_id": int(body.get("anim_id", 160)),
+                    },
                     animations=body.get("animations"),
                 )
                 self._send_json({

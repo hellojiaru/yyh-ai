@@ -1,0 +1,259 @@
+/* ============================================================================
+ * YYH UNIFIED CLIENT — SHARED MAKAI STUDIO THEME & EMBEDDED LAYOUT SYSTEM
+ * Harmonizes Character Studio, HD Pack Studio, and Stage Studio with the
+ * Electron Unified Client (Makai Obsidian × Violet × HP Gold × Reigan Cyan)
+ * and eliminates topbar overlap + redundant double vertical sidebars.
+ * ========================================================================== */
+
+:root {
+  --bg: #080615;
+  --bg-panel: #110c26;
+  --bg-elev: #191237;
+  --bg-hover: #251b52;
+  --border: #2f2459;
+  --text: #f4f1ff;
+  --muted: #978dc0;
+  --primary: #7c3aed;
+  --primary-hi: #9333ea;
+  --accent: #22c55e;
+  --purple: #a855f7;
+  --cyan: #22e6ff;
+  --amber: #ffd43b;
+  --danger: #ff2e55;
+}
+
+/* Unified Dark Makai Scrollbars (eliminates bright white native scrollbars) */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: rgba(8, 6, 20, 0.55); }
+::-webkit-scrollbar-thumb { background: rgba(168, 85, 247, 0.36); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255, 212, 59, 0.6); }
+
+/* Root Flexbox Shell — Prevents vertical clipping when topbar wraps on smaller windows */
+html, body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+}
+body {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100vh !important;
+  overflow: hidden !important;
+}
+
+/* Non-Overlapping Responsive Top Toolbar */
+.topbar {
+  height: auto !important;
+  min-height: 46px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 6px 12px !important;
+  gap: 6px 8px !important;
+  overflow: visible !important;
+  background: linear-gradient(90deg, #130b2a 0%, #180e35 55%, #100923 100%) !important;
+  border-bottom: 1px solid rgba(186, 168, 255, 0.22) !important;
+}
+
+.topbar .project-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  flex-shrink: 0 !important;
+  min-width: auto !important;
+}
+.topbar .project-bar .select-ctrl {
+  min-width: 118px !important;
+  max-width: 152px !important;
+}
+.topbar .bank-meter {
+  width: 176px !important;
+  flex-shrink: 0;
+}
+.topbar .bank-meter-top {
+  font-size: 9.5px;
+  letter-spacing: -0.02em;
+}
+.topbar .top-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  margin-left: auto;
+}
+.topbar .btn {
+  padding: 4px 7.5px !important;
+  font-size: 11px !important;
+}
+.topbar #selPlaytestOppMod {
+  max-width: 104px !important;
+  padding: 3px 5px !important;
+}
+.topbar .quality-pill,
+.topbar .audit-pill {
+  padding: 3px 8px !important;
+  font-size: 11px !important;
+}
+
+/* Fix grid input overflow in narrow inspector columns (e.g. HD Studio off_y) */
+.num-grid > label,
+.form-grid > label,
+.form-grid-2 > label,
+.form-grid-3 > label,
+.grid-2 > *,
+.grid-3 > * {
+  min-width: 0;
+}
+.num-grid input,
+.form-grid input,
+.form-grid select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Unified Button & Input Polish */
+.btn-primary {
+  background: linear-gradient(180deg, #8b5cf6 0%, #6d28d9 100%) !important;
+  border-color: rgba(196, 181, 253, 0.35) !important;
+  color: #fff !important;
+}
+.btn-secondary {
+  background: #23194a !important;
+  border-color: #3d2e75 !important;
+  color: #e9e3ff !important;
+}
+.btn-ghost {
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(186, 168, 255, 0.22) !important;
+  color: #d8d0f2 !important;
+}
+.btn-ghost:hover {
+  background: rgba(124, 58, 237, 0.22) !important;
+  border-color: rgba(34, 230, 255, 0.45) !important;
+  color: #fff !important;
+}
+
+/* Hero Playtest CTA matches Battle Lobby FIGHT! energy */
+#btnQuickPlay,
+#btnTopPlaytest {
+  background: linear-gradient(135deg, #ff9900 0%, #ff3b30 55%, #e11d48 100%) !important;
+  border-color: rgba(255, 224, 102, 0.55) !important;
+  color: #fff !important;
+  font-weight: 800 !important;
+  box-shadow: 0 0 14px rgba(255, 62, 62, 0.35);
+}
+
+.input-ctrl, .select-ctrl, .input-xs, .select-xs {
+  background: #0b071b !important;
+  border-color: rgba(168, 85, 247, 0.36) !important;
+  color: var(--text) !important;
+}
+.input-ctrl:focus, .select-ctrl:focus, .input-xs:focus, .select-xs:focus {
+  border-color: var(--cyan) !important;
+  box-shadow: 0 0 0 2px rgba(34, 230, 255, 0.16);
+}
+select option {
+  background: #140d2e;
+  color: #f4f1ff;
+}
+
+/* Workspace Shell fills remaining flex height cleanly */
+.workspace-shell {
+  flex: 1 !important;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+/* ============================================================================
+ * EMBEDDED IN UNIFIED ELECTRON CLIENT (html.yyh-embedded)
+ * - Hides redundant Studio Brand logo (Electron Titlebar already shows it!)
+ * - Converts second vertical .left-dock into a sleek horizontal Sub-Tab bar
+ *   so there is ONLY ONE vertical sidebar on the left & +76px wider canvases!
+ * ========================================================================== */
+html.yyh-embedded .brand {
+  display: none !important;
+}
+
+html.yyh-embedded .workspace-shell {
+  flex-direction: column !important;
+}
+
+html.yyh-embedded .left-dock {
+  width: 100% !important;
+  height: auto !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  padding: 5px 12px !important;
+  gap: 6px !important;
+  border-right: none !important;
+  border-bottom: 1px solid rgba(255, 212, 59, 0.22) !important;
+  background: #0d0820 !important;
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex-shrink: 0 !important;
+}
+
+html.yyh-embedded .dock-btn {
+  flex-direction: row !important;
+  align-items: center !important;
+  padding: 5px 12px !important;
+  gap: 6px !important;
+  border-radius: 6px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0;
+  color: #9e94c8 !important;
+  border: 1px solid transparent !important;
+}
+html.yyh-embedded .dock-btn:hover {
+  background: rgba(124, 58, 237, 0.18) !important;
+  color: #fff !important;
+}
+html.yyh-embedded .dock-btn.active {
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.36), rgba(34, 230, 255, 0.14)) !important;
+  border-color: rgba(255, 212, 59, 0.6) !important;
+  box-shadow: inset 0 -2px 0 #ffd43b, 0 0 12px rgba(124, 58, 237, 0.25) !important;
+  color: #fff !important;
+}
+html.yyh-embedded .dock-icon {
+  font-size: 14px !important;
+  line-height: 1 !important;
+}
+html.yyh-embedded .dock-lbl {
+  font-size: 12px !important;
+  font-weight: 700 !important;
+}
+
+html.yyh-embedded .main-stage {
+  flex: 1 !important;
+  min-height: 0 !important;
+  height: auto !important;
+}
+
+/* Balanced Responsive Split Proportions for Embedded Desktop Widths (1080px–1920px) */
+html.yyh-embedded .split-3col {
+  grid-template-columns: clamp(212px, 19vw, 250px) minmax(0, 1fr) clamp(270px, 23vw, 308px) !important;
+}
+html.yyh-embedded .split-3col.stage-layout {
+  grid-template-columns: clamp(200px, 18vw, 236px) minmax(0, 1fr) clamp(275px, 24vw, 310px) !important;
+}
+html.yyh-embedded .inspector-column {
+  width: clamp(350px, 34vw, 430px) !important;
+}
+
+/* Harmonized Quality/Audit Pills */
+.quality-pill, .audit-pill {
+  background: rgba(34, 197, 94, 0.14) !important;
+  border-color: rgba(34, 197, 94, 0.5) !important;
+}
+.quality-pill.warn, .audit-pill.warn {
+  background: rgba(255, 212, 59, 0.14) !important;
+  border-color: rgba(255, 212, 59, 0.55) !important;
+}
+.quality-pill.bad, .audit-pill.bad {
+  background: rgba(255, 46, 85, 0.18) !important;
+  border-color: rgba(255, 46, 85, 0.6) !important;
+}

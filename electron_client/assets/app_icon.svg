@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  
+  <defs>
+    <linearGradient id="goldRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fff7b8"/>
+      <stop offset="28%" stop-color="#ffd43b"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="80%" stop-color="#ffe57f"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="goldRimRev" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#92400e"/>
+      <stop offset="50%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#fef08a"/>
+    </linearGradient>
+    <radialGradient id="makaiBg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#3b1578"/>
+      <stop offset="48%" stop-color="#190a3b"/>
+      <stop offset="100%" stop-color="#070414"/>
+    </radialGradient>
+    <radialGradient id="cyanCore" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="32%" stop-color="#a5f3fc"/>
+      <stop offset="62%" stop-color="#22e6ff"/>
+      <stop offset="86%" stop-color="#0284c7" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#0284c7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violetBloom" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#a855f7" stop-opacity="0.7"/>
+      <stop offset="60%" stop-color="#6d28d9" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#6d28d9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="slashGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fff8c4"/>
+      <stop offset="45%" stop-color="#ffd43b"/>
+      <stop offset="100%" stop-color="#ff6b00"/>
+    </linearGradient>
+    <linearGradient id="slashCrimson" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#ff2e55"/>
+      <stop offset="55%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#c084fc"/>
+    </linearGradient>
+    <linearGradient id="cyanArc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#e0faff"/>
+      <stop offset="45%" stop-color="#22e6ff"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="kanjiFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="58%" stop-color="#e6fbff"/>
+      <stop offset="100%" stop-color="#7eeeff"/>
+    </linearGradient>
+    <linearGradient id="padBody" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2e225c"/>
+      <stop offset="55%" stop-color="#171033"/>
+      <stop offset="100%" stop-color="#0c071e"/>
+    </linearGradient>
+    <filter id="glowCyan" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="11" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="glowHard" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="6" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="tileShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#000000" flood-opacity="0.65"/>
+    </filter>
+    <clipPath id="innerClip"><path d="M 122,54 L 390,54 L 458,122 L 458,390 L 390,458 L 122,458 L 54,390 L 54,122 Z"/></clipPath>
+    <pattern id="scan" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect width="8" height="3" fill="#000000" fill-opacity="0.16"/>
+    </pattern>
+  </defs>
+
+  
+  <!-- Chamfered Metallic Gold & Ink Frame -->
+  <g filter="url(#tileShadow)">
+    <path d="M 104,26 L 408,26 L 486,104 L 486,408 L 408,486 L 104,486 L 26,408 L 26,104 Z" fill="#090514" stroke="#05030b" stroke-width="8" stroke-linejoin="miter"/>
+    <path d="M 104,26 L 408,26 L 486,104 L 486,408 L 408,486 L 104,486 L 26,408 L 26,104 Z" fill="url(#goldRim)"/>
+    <path d="M 114,42 L 398,42 L 470,114 L 470,398 L 398,470 L 114,470 L 42,398 L 42,114 Z" fill="#14092d" stroke="#090514" stroke-width="5"/>
+    <path d="M 122,54 L 390,54 L 458,122 L 458,390 L 390,458 L 122,458 L 54,390 L 54,122 Z" fill="url(#makaiBg)" stroke="url(#goldRimRev)" stroke-width="3"/>
+  </g>
+  <!-- Inner Ambient Atmosphere -->
+  <g clip-path="url(#innerClip)">
+    <circle cx="256" cy="240" r="210" fill="url(#violetBloom)"/>
+    <rect x="40" y="40" width="432" height="432" fill="url(#scan)"/>
+    <!-- Subtle Top Gloss Highlight -->
+    <path d="M 40,40 L 472,40 L 472,175 Q 256,225 40,175 Z" fill="#ffffff" fill-opacity="0.055"/>
+    <!-- Subtle Inner Gold Corner Tech Accents -->
+    <path d="M 122,70 L 160,70 M 352,70 L 390,70 M 122,442 L 160,442 M 352,442 L 390,442" stroke="#ffd43b" stroke-width="3" stroke-opacity="0.55" stroke-linecap="round"/>
+  </g>
+
+  <g clip-path="url(#innerClip)">
+    <!-- Luminous Dual-Color Fighting Aura Ring (Reigan Cyan + Super Crimson) -->
+    <circle cx="256" cy="256" r="158" fill="none" stroke="url(#cyanArc)" stroke-width="11" stroke-dasharray="260 65" transform="rotate(-35 256 256)" filter="url(#glowCyan)"/>
+    <circle cx="256" cy="256" r="158" fill="none" stroke="url(#slashCrimson)" stroke-width="9" stroke-dasharray="140 380" transform="rotate(140 256 256)" filter="url(#glowHard)"/>
+    <circle cx="256" cy="256" r="134" fill="#12072e" fill-opacity="0.72" stroke="#ffd43b" stroke-opacity="0.55" stroke-width="3"/>
+
+    <!-- Diagonal Speed Slash behind Kanji -->
+    <path d="M 88,364 L 404,116 L 428,152 L 116,388 Z" fill="url(#slashGold)" fill-opacity="0.22"/>
+
+    <!-- Bold Cel-Anime Kanji "霊" with Crisp Ink Outline & Reigan Cyan Glow -->
+    <text x="256" y="338" text-anchor="middle"
+          font-family="'Microsoft YaHei', 'Yu Gothic', 'SimHei', sans-serif"
+          font-weight="900" font-size="252"
+          fill="#22e6ff" stroke="#22e6ff" stroke-width="18" stroke-linejoin="round"
+          opacity="0.55" filter="url(#glowCyan)">霊</text>
+    <text x="256" y="338" text-anchor="middle"
+          font-family="'Microsoft YaHei', 'Yu Gothic', 'SimHei', sans-serif"
+          font-weight="900" font-size="252"
+          fill="#090514" stroke="#090514" stroke-width="22" stroke-linejoin="round"
+          transform="translate(5, 7)">霊</text>
+    <text x="256" y="338" text-anchor="middle"
+          font-family="'Microsoft YaHei', 'Yu Gothic', 'SimHei', sans-serif"
+          font-weight="900" font-size="252"
+          fill="url(#kanjiFill)" stroke="#090514" stroke-width="10" paint-order="stroke" stroke-linejoin="round">霊</text>
+
+    <!-- Gleaming HP-Gold 4-Point Arcade Star Spark on Top-Right Crown -->
+    <path d="M 378,94 L 390,130 L 426,142 L 390,154 L 378,190 L 366,154 L 330,142 L 366,130 Z"
+          fill="#fff59d" stroke="#090514" stroke-width="4" stroke-linejoin="round" filter="url(#glowHard)"/>
+  </g>
+</svg>

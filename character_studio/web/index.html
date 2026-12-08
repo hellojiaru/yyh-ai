@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>幽游白书 · 魔强统一战 — 角色工坊 (YYH Character Studio)</title>
+  <script>if (location.search.includes("embedded=1")) document.documentElement.classList.add("yyh-embedded");</script>
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -37,8 +38,37 @@
     <button id="qualityPill" class="quality-pill" title="点击查看五维质量体检报告（瓦片预算 / 居中对齐 / 帧间比例 / 判定框贴合 / 技能配音）">🏅 体检 --</button>
 
     <div class="top-actions">
+      <div class="agent-prompt-wrap" id="agentPromptWrap">
+        <button id="btnTopCopyPrompt" class="btn btn-agent-prompt" title="一键复制角色工坊 AI Agent 快速启动提示词（可粘贴给 Codex / Claude Code / Antigravity / Cursor）">🤖 复制提示词</button>
+        <button id="btnTopPromptMenu" class="btn btn-agent-prompt btn-agent-caret" title="选择提示词模板或按当前板块复制" aria-haspopup="true" aria-expanded="false">▾</button>
+        <div id="agentPromptMenu" class="agent-prompt-menu hidden" role="menu">
+          <div class="apm-head">选择要复制的 AI Agent 快速启动提示词</div>
+          <button type="button" class="apm-item" data-prompt-preset="original">
+            <span class="apm-title">✨ 原创角色全流程（社区共创版）</span>
+            <span class="apm-sub">先定打法→小样确认→117槽/49动作/181判定→7招+8轨配音→实机验收</span>
+          </button>
+          <button type="button" class="apm-item" data-prompt-preset="vanilla">
+            <span class="apm-title">⚔️ 原版 11 角色技能魔改</span>
+            <span class="apm-sub">零原版素材，改物理/帧数/判定/原版必杀参数与 Hybrid 技能覆写</span>
+          </button>
+          <button type="button" class="apm-item" data-prompt-preset="skill_forge">
+            <span class="apm-title">🧩 Skill-Forge 68000 硬核机制</span>
+            <span class="apm-sub">编写反射、蓄力对波、当身反击、时停、多段弹幕等原生 68000 脚本</span>
+          </button>
+          <button type="button" class="apm-item" data-prompt-preset="section">
+            <span class="apm-title" id="apmSectionTitle">🎯 仅针对当前板块：动画与判定</span>
+            <span class="apm-sub">携带当前工程 ID 与所在板块焦点，让 Agent 精准局部调优</span>
+          </button>
+          <div class="apm-sep"></div>
+          <button type="button" class="apm-item apm-preview-item" data-prompt-preset="preview">
+            <span class="apm-title">👁️ 预览 / 自定义提示词…</span>
+            <span class="apm-sub">查看完整文案，可直接补充你的角色设定后再复制</span>
+          </button>
+        </div>
+      </div>
       <button id="btnSave" class="btn btn-secondary">💾 保存 <span id="dirtyDot" class="dirty-dot hidden">●</span></button>
       <button id="btnExportTop" class="btn btn-primary" title="导出纯原创无版权 .yyhchar 角色 Mod 包（绝不修改原版 ROM）">📦 导出 Mod</button>
+      <button id="btnOpenHdStudio" class="btn btn-ghost" title="跳转到 YYH 高清工坊 (19960) 为当前角色制作独立 L4 高清扩展包">🎨 高清化</button>
       <select id="selPlaytestOppMod" class="select-xs" style="max-width:136px" title="可选：选择 P2 对手 Mod，实现双 Mod 同屏试玩与 60fps 演示录屏">
         <option value="">P2: 原版电脑</option>
       </select>
@@ -700,6 +730,7 @@
               <a href="/api/v1/agent-guide" target="_blank" class="btn btn-secondary" style="text-decoration:none">📖 Agent Guide JSON</a>
               <a href="/api/v1/openapi.json" target="_blank" class="btn btn-ghost" style="text-decoration:none">📐 OpenAPI 3.1</a>
               <button id="btnCopyAgentPrompt" class="btn btn-accent">📋 复制 AI Agent 提示词</button>
+              <button id="btnPreviewAgentPrompt" class="btn btn-ghost">👁️ 预览提示词</button>
             </div>
           </div>
         </div>
@@ -778,6 +809,25 @@
       <div class="modal-actions">
         <button id="btnCancelImpPng" class="btn btn-ghost">取消</button>
         <button id="btnConfirmImpPng" class="btn btn-primary">自动量化并导入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AI AGENT QUICK-START PROMPT PREVIEW -->
+  <div id="modalAgentPrompt" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <h3 id="agentPromptModalTitle">🤖 角色工坊 · AI Agent 快速启动提示词</h3>
+      <p class="muted-text" style="margin-top:0">复制下方提示词发给你的 AI Agent（Codex / Claude Code / Antigravity / Cursor 等），末尾可直接补充你的角色设定、画风、声线或技能想法。</p>
+      <div class="apm-tabs" id="agentPromptModalTabs">
+        <button type="button" class="btn btn-xs btn-secondary active" data-modal-preset="original">✨ 原创角色全流程</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="vanilla">⚔️ 原版技能魔改</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="skill_forge">🧩 Skill-Forge 68000</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="section" id="btnModalPresetSection">🎯 当前板块</button>
+      </div>
+      <textarea id="txtAgentPromptModal" class="input-ctrl mono agent-prompt-textarea" rows="15"></textarea>
+      <div class="modal-actions">
+        <button id="btnCloseAgentPrompt" class="btn btn-ghost">关闭</button>
+        <button id="btnCopyAgentPromptModal" class="btn btn-primary">📋 一键复制提示词</button>
       </div>
     </div>
   </div>

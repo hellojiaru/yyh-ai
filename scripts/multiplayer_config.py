@@ -6,7 +6,7 @@
 
 Clean modular companion to scripts/play_vs_ai.py (kept isolated from Mods Hub code):
   - Supports 4 match modes: 1v1 (2 seats), 2v2 (4 seats, 2v2), 1v3 (1 Boss vs 3), ffa (4P Free-For-All).
-  - Every seat independently chooses Human, Neural AI (V2.7 4-tier / V5.0 Crowd / V6.4 / V3.3 / V2.3),
+  - Every seat independently chooses Human, Neural AI (V3.0 4-tier / V5.0 Crowd / V6.4 / V3.3 / V2.3),
     or Official ROM Built-in CPU (SUPER / HARD / NORMAL / EASY).
   - Solves multi-controller matching & remapping with 6 decoupled physical devices:
     KB1, KB2, Pad #1..#4 (XInput/DirectInput aligned), interactive "Press Any Button to Claim Seat",
@@ -77,10 +77,10 @@ TEAM_META: dict[str, dict[int, tuple[str, str, str]]] = {
 # kind: "human" | "ai" | "rom_cpu"
 BRAIN_CATALOG: tuple[tuple[str, str, str, str, str], ...] = (
     ("human",       "👤 人类玩家",           "👤 Human Player",         "human",   "P"),
-    ("v22_master",  "🤖 AI · V2.7S 宗师",    "🤖 AI · V2.7S Master",    "ai",      "V2.7S"),
-    ("v22_pro",     "🤖 AI · V2.7A 高手",    "🤖 AI · V2.7A Pro",       "ai",      "V2.7A"),
-    ("v22_veteran", "🤖 AI · V2.7B 进阶",    "🤖 AI · V2.7B Veteran",   "ai",      "V2.7B"),
-    ("v22_casual",  "🤖 AI · V2.7C 休闲",    "🤖 AI · V2.7C Casual",    "ai",      "V2.7C"),
+    ("v22_master",  "🤖 AI · V3.0S 宗师",    "🤖 AI · V3.0S Master",    "ai",      "V3.0S"),
+    ("v22_pro",     "🤖 AI · V3.0A 高手",    "🤖 AI · V3.0A Pro",       "ai",      "V3.0A"),
+    ("v22_veteran", "🤖 AI · V3.0B 进阶",    "🤖 AI · V3.0B Veteran",   "ai",      "V3.0B"),
+    ("v22_casual",  "🤖 AI · V3.0C 休闲",    "🤖 AI · V3.0C Casual",    "ai",      "V3.0C"),
     ("v50_crowd",   "🤖 AI · V1.5 1v3专精",  "🤖 AI · V1.5 1v3 Spec",   "ai",      "V1.5"),
     ("agile",       "🤖 AI · V1.6 未禁止冲B", "🤖 AI · V1.6 No Dash-B Ban", "ai",  "V1.6"),
     ("rom_super",   "💻 原版 PC · 最高难度",  "💻 ROM CPU · SUPER",      "rom_cpu", "CP"),
