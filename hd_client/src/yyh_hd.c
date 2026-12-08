@@ -8369,7 +8369,11 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         }
     }
     for (int i = 0; i < YYH_NET_HIST_SIZE; ++i) g_net.hist[i].frame = -1;
-    for (int p = 0; p < YYH_NET_MAX_PLAYERS; ++p) g_net.remote_recv_frame[p] = -1;
+    for (int p = 0; p < YYH_NET_MAX_PLAYERS; ++p) {
+        g_net.remote_recv_frame[p] = -1;
+        g_net.peer_ack_frame[p] = -1;
+        g_net.peer_ack_seen[p] = false;
+    }
     const bool is_local_ai = (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI);
     g_net.current_frame = 0;
     g_net.confirmed_frame = -1;
@@ -8477,9 +8481,9 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             net_send_hello(NET_MSG_HELLO_ACK);
             break;
         }
-        if (now - hs_start > 15000000ULL) {
+        if (now - hs_start > 30000000ULL) {
             strcpy(g_net.end_status, "handshake_timeout");
-            fprintf(stderr, "[YYH-NET] Handshake timed out (got mask=0x%02x want=0x%02x).\n",
+            fprintf(stderr, "[YYH-NET] Handshake timed out (>30s, got mask=0x%02x want=0x%02x).\n",
                     g_net.peer_hello_mask, expect_mask);
             break;
         }
@@ -8524,6 +8528,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         int shot_idx = 1;
         int32_t last_local_sent = g_net.cfg.input_delay - 1;
         uint64_t last_stall_resend = 0;
+        uint64_t last_stall_present = 0;
         uint64_t last_relay_keepalive = now_init;
         bool confirmed_was_in_battle = false;
         int pace_skip_cd = 0;
@@ -8743,9 +8748,9 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                             if (g_net.remote_recv_frame[p] < min_rem) min_rem = g_net.remote_recv_frame[p];
                         }
                         int local_adv = (int)(g_net.current_frame - min_rem);
-                        if (local_adv - g_net.remote_advantage >= 3 && pace_skip_cd <= 0 && g_net.current_frame > 15) {
+                        if (local_adv - g_net.remote_advantage >= 4 && pace_skip_cd <= 0 && g_net.current_frame > 15) {
                             can_advance = false;
-                            pace_skip_cd = 4;
+                            pace_skip_cd = 6;
                         } else if (pace_skip_cd > 0) {
                             pace_skip_cd--;
                         }
@@ -8791,18 +8796,28 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 fps_frames++;
             } else {
                 g_net.stall_frames++;
-                /* Keep retransmitting latest local inputs while stalled so dropped packets recover immediately */
+                /* Keep retransmitting latest + ACK-driven recovery slices every 15ms so burst loss recovers in 1 RTT! */
                 if (g_net.cfg.local_seat >= 0 && last_local_sent >= 0 && now - last_stall_resend >= 15000ULL) {
                     net_send_inputs(last_local_sent);
                     last_stall_resend = now;
                 }
+                /* Keep window responsive & refresh RTT badge during brief stalls */
+                if (!headless_run && now - last_stall_present >= 40000ULL) {
+                    render_frame_to_fbo();
+                    int ww = init_w, wh = init_h;
+                    g_sdl.GetWindowSize(win, &ww, &wh);
+                    present_fbo_to_window(ww, wh);
+                    g_sdl.GL_SwapWindow(win);
+                    last_stall_present = now;
+                }
             }
 
-            /* High-precision 59.92Hz pacing (even headless paces cleanly when sparring with human or simulating RTT!) */
+            /* High-precision 59.92Hz pacing (during stalls poll every 2ms instead of sleeping 16.6ms!) */
             bool need_pace = (!headless_run) || (g_net.cfg.pace_60hz != 0) || (!is_local_ai && g_net.ai_connected) || (g_net.cfg.sim_rtt_ms > 0) || (!can_advance);
             if (need_pace) {
-                if (headless_run && !can_advance) {
-                    g_sdl.Delay(1);
+                if (!can_advance) {
+                    g_sdl.Delay(headless_run ? 1 : 2);
+                    next_tick = g_sdl.GetPerformanceCounter();
                 } else {
                     next_tick += (uint64_t)llround(frame_sec * (double)freq);
                     uint64_t t_now = g_sdl.GetPerformanceCounter();

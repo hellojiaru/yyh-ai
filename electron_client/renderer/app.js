@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.0.0",
+    version: "3.0.1",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -328,7 +328,29 @@
   }
 
   // ---- 5. Header ROM Pill & Studio Status Dots ------------------------------
+  function renderRomBanner() {
+    const ban = $("#globalRomBanner");
+    if (!ban) return;
+    const isStudio = String(state.activeTab || "").startsWith("studio:");
+    const show = !state.rom && !isStudio;
+    ban.classList.toggle("hidden", !show);
+    if (!show) return;
+    const t = $("#grbTitle");
+    const d = $("#grbDesc");
+    const b = $("#btnBannerImportRom");
+    if (state.lang === "en") {
+      if (t) t.textContent = "No Local MD ROM Imported Yet";
+      if (d) d.textContent = "Zero copyrighted ROM assets are bundled. Portraits, stages, battles & online play decode live from your own legal MD ROM (JP 71CEAC6F recommended).";
+      if (b) b.textContent = "📂 Import ROM Now";
+    } else {
+      if (t) t.textContent = "尚未导入《幽游白书：魔强统一战》本地 ROM";
+      if (d) d.textContent = "启动器零版权内置素材：角色头像、舞台预览、实战与联机均需由您导入自备的合法 MD ROM（推荐日版原版 71CEAC6F）。";
+      if (b) b.textContent = "📂 立即导入 ROM";
+    }
+  }
+
   function renderRomPill() {
+    renderRomBanner();
     const pill = $("#btnRomPill");
     const lbl = $("#romLabel");
     const crc = $("#romCrc");
@@ -413,9 +435,18 @@
   }
 
   function buildPortraitHTML(f) {
-    if (!f || !f.portrait_url) {
+    if (!f || f.id === "random") {
       return `
         <div class="portrait-random"><div class="q-mark">?</div><span>RANDOM</span></div>
+        <div class="portrait-hover-hint">${state.lang === "en" ? "PICK" : "更换角色"}</div>
+      `;
+    }
+    if (!f.portrait_url) {
+      return `
+        <div class="portrait-random portrait-norom">
+          <div class="q-mark">${escHtml(fName(f).slice(0, 1))}</div>
+          <span>${state.lang === "en" ? "IMPORT ROM" : "需导入 ROM"}</span>
+        </div>
         <div class="portrait-hover-hint">${state.lang === "en" ? "PICK" : "更换角色"}</div>
       `;
     }
@@ -1585,6 +1616,7 @@
     $("#btnRomPill").classList.toggle("hidden", isStudio);
     $("#studioToolbar").classList.toggle("hidden", !isStudio);
     $("#actionDock").classList.toggle("hidden", isStudio || tabKey === "online");
+    renderRomBanner();
 
     if (isStudio) {
       const studioKey = tabKey.split(":")[1];
@@ -1649,6 +1681,7 @@
     lbFilter: "all",       // "all" | "human" | "ai"
     drawnAiOpp: null,
     autoConnectAttempted: false,
+    lastAutoReauthMs: 0,
     connecting: false,
     busyAction: "", // "" | "queueing" | "ai_starting" | "cancelling" | "launching"
     lastRkError: "",
@@ -1729,18 +1762,20 @@
     if (!containerEl) return;
     const list = getVanillaOnlineFighters();
     if (!list.length) return;
-    const rev = `${state.assetRev}|${selectedRomIdx ?? "none"}|${state.lang}`;
+    const hasPortraits = list.some(f => Boolean(f.portrait_url));
+    const rev = `${state.assetRev}|${selectedRomIdx ?? "none"}|${state.lang}|${hasPortraits ? 1 : 0}`;
     if (containerEl.dataset.rev === rev) return;
     containerEl.dataset.rev = rev;
     containerEl.innerHTML = list.map(f => {
       const ridx = fighterToRomIdx(f);
       const isSel = selectedRomIdx !== null && Number(selectedRomIdx) === ridx;
+      const imgHtml = f.portrait_url
+        ? `<img src="${assetUrl(f.portrait_url)}" alt="${escHtml(fName(f))}" class="${f.pixelated ? "pixelated" : ""}" />`
+        : `<div class="op-tile-placeholder"><span class="op-ph-kanji">${escHtml(fName(f).slice(0, 1))}</span><span class="op-ph-sub">${state.lang === "en" ? "NO ROM" : "需导入ROM"}</span></div>`;
       return `
-        <button type="button" class="op-tile ${isSel ? "selected" : ""}" data-ridx="${ridx}" title="${fName(f)}">
-          <div class="op-tile-img">
-            <img src="${assetUrl(f.portrait_url)}" alt="${fName(f)}" class="${f.pixelated ? "pixelated" : ""}" />
-          </div>
-          <span class="op-tile-name">${fName(f)}</span>
+        <button type="button" class="op-tile ${isSel ? "selected" : ""}" data-ridx="${ridx}" title="${escHtml(fName(f))}">
+          <div class="op-tile-img">${imgHtml}</div>
+          <span class="op-tile-name">${escHtml(fName(f))}</span>
         </button>
       `;
     }).join("");
@@ -1832,9 +1867,19 @@
       syncQueueTicker(Boolean(res.in_ranked_queue) && !res.netplay?.running);
       renderOnlineView();
 
-      // Auto-launch netplay window if server just matched us into an active match!
+      // Self-heal if server restarted or session expired while client remained open!
+      if (res.server_online && !res.logged_in && !onlineState.connecting) {
+        const nowMs = Date.now();
+        if (nowMs - (onlineState.lastAutoReauthMs || 0) >= 5000) {
+          onlineState.lastAutoReauthMs = nowMs;
+          doOnlineConnect(true);
+        }
+      }
+
+      // Auto-launch netplay window ONLY for freshly matched active games (never pop up stale zombie matches!)
       const am = res.active_match;
-      if (am && !am.settled && !res.netplay?.running && !onlineState.launchedMatchIds.has(am.match_id)) {
+      const isFreshActive = am && (am.age_sec === undefined || Number(am.age_sec) <= 30);
+      if (am && isFreshActive && !am.settled && !res.netplay?.running && !onlineState.launchedMatchIds.has(am.match_id)) {
         onlineState.launchedMatchIds.add(am.match_id);
         onlineState.busyAction = "launching";
         syncQueueTicker(false);
@@ -1892,6 +1937,22 @@
     const lockedPicker = queued || inMatch || busy === "queueing" || busy === "launching";
     $("#rkPortraitGrid")?.classList.toggle("is-locked", lockedPicker);
 
+    const rkRomBox = $("#rkRomCallout");
+    if (rkRomBox) {
+      const showNoRom = !state.rom;
+      const showWrongRom = Boolean(state.rom) && !d.ranked_rom_ok;
+      rkRomBox.classList.toggle("hidden", !(showNoRom || showWrongRom));
+      const rkRomTxt = $("#rkRomCalloutText");
+      const rkRomBtn = $("#btnRkImportRom");
+      if (showNoRom) {
+        if (rkRomTxt) rkRomTxt.textContent = "⚠ 尚未导入本地 ROM，无法解码 11 将头像或开启联机排位";
+        if (rkRomBtn) rkRomBtn.textContent = "📂 立即导入 ROM";
+      } else if (showWrongRom) {
+        if (rkRomTxt) rkRomTxt.textContent = `⚠ 当前 ROM (${d.rom_crc32 || "?"}) 非日版原版 (71CEAC6F)，官方天梯需切换标准日版 ROM`;
+        if (rkRomBtn) rkRomBtn.textContent = "📂 更换日版 ROM";
+      }
+    }
+
     buildOnlinePortraitGrid($("#rkPortraitGrid"), onlineState.selectedRkFighter, (ridx) => {
       if (lockedPicker) return;
       onlineState.selectedRkFighter = ridx;
@@ -1905,7 +1966,9 @@
     if (avEl) {
       if (selF) {
         avEl.classList.remove("empty");
-        avEl.innerHTML = `<img src="${assetUrl(selF.portrait_url)}" alt="${fName(selF)}" class="${selF.pixelated ? "pixelated" : ""}" />`;
+        avEl.innerHTML = selF.portrait_url
+          ? `<img src="${assetUrl(selF.portrait_url)}" alt="${escHtml(fName(selF))}" class="${selF.pixelated ? "pixelated" : ""}" />`
+          : `<span class="op-ph-kanji">${escHtml(fName(selF).slice(0, 1))}</span>`;
       } else {
         avEl.classList.add("empty");
         avEl.textContent = "?";
@@ -2157,9 +2220,9 @@
       $("#roomSeatsGrid").innerHTML = (curRoom.seats || []).map(s => {
         const f = s.player_id ? fighterByRomIdx(s.fighter_id) : null;
         const fname = f ? fName(f) : "—";
-        const avHtml = f
-          ? `<img src="${assetUrl(f.portrait_url)}" alt="${fname}" class="${f.pixelated ? "pixelated" : ""}" />`
-          : `<span>?</span>`;
+        const avHtml = (f && f.portrait_url)
+          ? `<img src="${assetUrl(f.portrait_url)}" alt="${escHtml(fname)}" class="${f.pixelated ? "pixelated" : ""}" />`
+          : (f ? `<span class="op-ph-kanji">${escHtml(fname.slice(0, 1))}</span>` : `<span>?</span>`);
         return `
           <div class="room-seat-card ${s.ready ? "ready" : ""}">
             <div class="room-seat-avatar">${avHtml}</div>
@@ -2749,8 +2812,8 @@
       $("#winMax").textContent = isMax ? "❐" : "□";
     });
 
-    // ROM picker via Electron native dialog
-    $("#btnRomPill").addEventListener("click", async () => {
+    // ROM picker via Electron native dialog (shared across Titlebar, Global Banner & Online Ranked callouts)
+    async function triggerRomImport() {
       if (!desktop?.pickRomFile) { toast("请在 Electron 桌面端中选择本地 ROM"); return; }
       const filePath = await desktop.pickRomFile();
       if (!filePath) return;
@@ -2767,12 +2830,19 @@
         playSfx("confirm");
         renderRomPill();
         renderBattleView();
+        renderModsView();
+        renderOnlineView();
         renderSettingsPreview();
+        if (onlineState.data) refreshOnlineState(true);
         toast(`✅ ROM 导入成功：${res.rom.name} (${res.rom.crc32})`);
       } else {
         toast(`⚠ ${res.error || "ROM 校验失败"}`);
       }
-    });
+    }
+    $("#btnRomPill").addEventListener("click", triggerRomImport);
+    $("#btnBannerImportRom")?.addEventListener("click", triggerRomImport);
+    $("#btnRkImportRom")?.addEventListener("click", triggerRomImport);
+    $("#onlineRomBadge")?.addEventListener("click", triggerRomImport);
 
     // Language & Sound
     $("#langZh").addEventListener("click", () => { state.lang = "zh"; state.settings.lang = "zh"; playSfx("tick"); persistSettings(true); applyLang(); });

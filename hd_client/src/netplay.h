@@ -39,9 +39,9 @@
 #define YYH_NET_MAX_PLAYERS  4
 #define YYH_NET_RING_SIZE    16
 #define YYH_NET_RING_MASK    (YYH_NET_RING_SIZE - 1)
-#define YYH_NET_HIST_SIZE    256
+#define YYH_NET_HIST_SIZE    512
 #define YYH_NET_HIST_MASK    (YYH_NET_HIST_SIZE - 1)
-#define YYH_NET_REDUNDANT    12
+#define YYH_NET_REDUNDANT    16
 #define YYH_NET_MAX_ROLLBACK 12
 #define YYH_NET_MAX_SIM_Q    128
 #define YYH_NET_MAX_CP       256
@@ -218,6 +218,8 @@ typedef struct {
     int32_t       current_frame;    /* next frame to simulate */
     int32_t       confirmed_frame;  /* highest contiguous frame confirmed across all seats */
     int32_t       remote_recv_frame[YYH_NET_MAX_PLAYERS]; /* highest contiguous confirmed from seat */
+    int32_t       peer_ack_frame[YYH_NET_MAX_PLAYERS];    /* peer's confirmed_frame (for ACK-driven gap recovery!) */
+    bool          peer_ack_seen[YYH_NET_MAX_PLAYERS];
     int           remote_advantage; /* last reported advantage from peer */
 
     /* Deterministic Round State (rolled back together with emulator state) */
@@ -360,10 +362,10 @@ static void net_init_defaults(NetConfig *c) {
     c->stage = 6;
     c->rounds_to_win = 2;
     c->input_delay = 2;
-    c->max_rollback = 8;
+    c->max_rollback = 10;
     c->sync_interval = 30;
     c->max_frames = 0;
-    c->disconnect_timeout_ms = 12000;
+    c->disconnect_timeout_ms = 15000;
     c->transport = NET_TRANSPORT_P2P;
     strcpy(c->peer_ip, "127.0.0.1");
     strcpy(c->relay_ip, "127.0.0.1");
@@ -698,23 +700,10 @@ static void net_send_bye(void) {
     net_send_raw(pkt, 28, false);
 }
 
-static void net_send_inputs(int32_t latest_local_frame) {
-    if (g_net.cfg.local_seat < 0) return; /* Spectators never send inputs */
-    int seat = g_net.cfg.local_seat;
-    int32_t start = latest_local_frame - (YYH_NET_REDUNDANT - 1);
-    if (start < 0) start = 0;
-    int count = (int)(latest_local_frame - start + 1);
-    if (count <= 0) return;
+static void net_send_input_slice(int32_t start, int count, int16_t adv) {
+    if (g_net.cfg.local_seat < 0 || count <= 0) return;
     if (count > YYH_NET_REDUNDANT) count = YYH_NET_REDUNDANT;
-
-    /* Compute local frame advantage against slowest remote seat */
-    int32_t min_rem = g_net.current_frame;
-    for (int p = 0; p < g_net.cfg.player_count; ++p) {
-        if (p == seat) continue;
-        if (g_net.remote_recv_frame[p] < min_rem) min_rem = g_net.remote_recv_frame[p];
-    }
-    int16_t adv = (int16_t)(g_net.current_frame - min_rem);
-
+    int seat = g_net.cfg.local_seat;
     uint8_t flags = (g_net.last_sent_sync_frame >= 0) ? 1u : 0u;
     uint8_t pkt[24 + 24 + YYH_NET_REDUNDANT * 2];
     net_write_hdr(pkt, NET_MSG_INPUT, flags);
@@ -732,6 +721,49 @@ static void net_send_inputs(int32_t latest_local_frame) {
         net_put_u16(pkt + 48 + i * 2, mask);
     }
     net_send_raw(pkt, 48 + count * 2, true);
+}
+
+static void net_send_inputs(int32_t latest_local_frame) {
+    if (g_net.cfg.local_seat < 0) return; /* Spectators never send inputs */
+    int seat = g_net.cfg.local_seat;
+    int32_t start = latest_local_frame - (YYH_NET_REDUNDANT - 1);
+    if (start < 0) start = 0;
+    int count = (int)(latest_local_frame - start + 1);
+    if (count <= 0) return;
+    if (count > YYH_NET_REDUNDANT) count = YYH_NET_REDUNDANT;
+
+    /* Compute local frame advantage against slowest remote seat */
+    int32_t min_rem = g_net.current_frame;
+    int32_t min_peer_ack = INT32_MAX;
+    bool have_ack = false;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p == seat) continue;
+        if (g_net.remote_recv_frame[p] < min_rem) min_rem = g_net.remote_recv_frame[p];
+        if (g_net.peer_ack_seen[p]) {
+            have_ack = true;
+            if (g_net.peer_ack_frame[p] < min_peer_ack) min_peer_ack = g_net.peer_ack_frame[p];
+        }
+    }
+    int16_t adv = (int16_t)(g_net.current_frame - min_rem);
+
+    /* 1. Always send the fresh trailing redundancy window (up to 16 frames, 100% wire-compatible!) */
+    net_send_input_slice(start, count, adv);
+
+    /* 2. ACK-driven gap recovery: if any peer's confirmed_frame fell behind our sliding window
+     *    (e.g. after a >250ms UDP burst packet loss), immediately send a recovery slice starting
+     *    at exact `need = min_peer_ack + 1`! Guarantees mathematical immunity to sliding-window deadlock! */
+    if (have_ack) {
+        int32_t need = min_peer_ack + 1;
+        if (need < 0) need = 0;
+        if (need < start && (latest_local_frame - need) < (YYH_NET_HIST_SIZE - 16)) {
+            int rcount = (int)(latest_local_frame - need + 1);
+            if (rcount > YYH_NET_REDUNDANT) rcount = YYH_NET_REDUNDANT;
+            net_send_input_slice(need, rcount, adv);
+        }
+    } else if (latest_local_frame >= YYH_NET_REDUNDANT) {
+        /* Before first peer ACK arrives, keep frame 0..15 alive if startup packets dropped */
+        net_send_input_slice(0, YYH_NET_REDUNDANT, adv);
+    }
 }
 
 static void net_check_desync_pair(int32_t frame, uint64_t h_local, uint64_t h_remote) {
@@ -893,18 +925,23 @@ static void net_poll_udp(uint64_t now_us) {
             }
         } else if (mtype == NET_MSG_INPUT && n >= 48) {
             if (sender < (uint8_t)g_net.cfg.player_count && (int)sender != g_net.cfg.local_seat) {
-                int32_t start = (int32_t)net_get_u32(buf + 24);
-                int16_t adv   = (int16_t)net_get_u16(buf + 32);
-                int count     = (int)buf[34];
-                int32_t sframe = (int32_t)net_get_u32(buf + 36);
-                uint64_t shash = net_get_u64(buf + 40);
+                int32_t start    = (int32_t)net_get_u32(buf + 24);
+                int32_t peer_ack = (int32_t)net_get_u32(buf + 28);
+                int16_t adv      = (int16_t)net_get_u16(buf + 32);
+                int count        = (int)buf[34];
+                int32_t sframe   = (int32_t)net_get_u32(buf + 36);
+                uint64_t shash   = net_get_u64(buf + 40);
 
+                if (!g_net.peer_ack_seen[sender] || peer_ack > g_net.peer_ack_frame[sender]) {
+                    g_net.peer_ack_frame[sender] = peer_ack;
+                    g_net.peer_ack_seen[sender] = true;
+                }
                 g_net.remote_advantage = (int)adv;
                 if ((flags & 1u) && sframe >= 0) {
                     net_record_remote_cp(sframe, shash);
                 }
 
-                if (count > 0 && count <= 16 && n >= 48 + count * 2) {
+                if (count > 0 && count <= 32 && n >= 48 + count * 2) {
                     for (int i = 0; i < count; ++i) {
                         int32_t f = start + i;
                         if (f < 0 || f <= g_net.confirmed_frame) continue;

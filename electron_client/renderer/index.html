@@ -17,7 +17,7 @@
           <span class="tb-title" data-i18n="appTitle">幽游白书 · 魔强统一战</span>
           <span class="tb-jp">MAKYOU TOITSUSEN · UNIFIED STUDIO</span>
         </div>
-        <button class="pill-ver" id="pillVersion" title="点击检查在线更新 / Check for Updates">v3.0.0</button>
+        <button class="pill-ver" id="pillVersion" title="点击检查在线更新 / Check for Updates">v3.0.1</button>
         <button class="pill-upd hidden" id="pillUpdateBadge" title="发现已通过 Ed25519 验签的新版本">⬆ 新版本</button>
       </div>
 
@@ -123,6 +123,20 @@
 
       <main class="workspace" id="workspace">
 
+        <!-- GLOBAL MISSING-ROM STRONG CALLOUT BANNER (Hidden once ROM imported or inside Studios) -->
+        <div id="globalRomBanner" class="global-rom-banner hidden" role="alert">
+          <div class="grb-left">
+            <span class="grb-ico">⚠</span>
+            <div class="grb-text">
+              <strong id="grbTitle">尚未导入《幽游白书：魔强统一战》本地 ROM</strong>
+              <span id="grbDesc">客户端零版权内置素材：角色头像、舞台预览、实战与联机均需由您导入自备的合法 MD ROM（推荐日版原版 71CEAC6F）。</span>
+            </div>
+          </div>
+          <button type="button" class="btn-rom-cta" id="btnBannerImportRom">📂 立即导入 ROM</button>
+        </div>
+
+        <div class="workspace-views">
+
         <!-- VIEW 1: BATTLE LOBBY -->
         <section id="view-battle" class="view active">
           <div class="stage-backdrop" id="stageBackdrop">
@@ -184,11 +198,11 @@
           <div class="view-pad online-wrap">
             <div class="view-head online-head-compact">
               <div>
-                <h2 class="view-title" data-i18n="onlineTitle">联机天梯 · 好友大厅 · 局域网直连</h2>
+                <h2 class="view-title" data-i18n="onlineTitle">联机天梯 · 好友对战大厅</h2>
                 <p class="view-sub" data-i18n="onlineSub">零 ROM · 60fps 回滚联机 (GGPO) · 官方天梯仅限 1994 纯净日版原版 11 将</p>
               </div>
               <div class="online-head-pills">
-                <div class="online-rom-pill" id="onlineRomBadge">检测本地 ROM 中...</div>
+                <button type="button" class="online-rom-pill" id="onlineRomBadge" title="点击选择或更换本地 ROM">检测本地 ROM 中...</button>
               </div>
             </div>
 
@@ -228,6 +242,12 @@
                       <div class="rk-sel-name" id="rkSelName">请点击下方头像选择出战角色</div>
                       <div class="rk-sel-sub" id="rkSelSub">官方天梯仅限 1994 原版 11 位角色 · 物理禁用 AI 注入与 Mod</div>
                     </div>
+                  </div>
+
+                  <!-- Contextual Missing / Non-JP ROM Callout inside Ranked Picker -->
+                  <div class="rk-rom-callout hidden" id="rkRomCallout">
+                    <span id="rkRomCalloutText">⚠ 未导入本地 ROM，无法加载角色头像与开启排位</span>
+                    <button type="button" class="btn-rom-cta-sm" id="btnRkImportRom">📂 立即导入 ROM</button>
                   </div>
 
                   <!-- 11-Fighter Arcade Portrait Grid (Vanilla Only!) -->
@@ -683,6 +703,7 @@
           </div>
         </section>
 
+        </div>
       </main>
     </div>
 
@@ -771,7 +792,7 @@
         <div class="upd-summary-row">
           <div class="upd-ver-box">
             <span class="upd-lbl" id="updLblCurrent">当前版本</span>
-            <strong class="upd-ver-val" id="updCurVer">v3.0.0</strong>
+            <strong class="upd-ver-val" id="updCurVer">v3.0.1</strong>
           </div>
           <div class="upd-arrow">→</div>
           <div class="upd-ver-box">

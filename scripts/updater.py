@@ -402,6 +402,25 @@ def normalize_update_settings(raw: Any) -> dict[str, Any]:
     }
 
 
+def merge_learned_mirrors(upd_cfg: dict[str, Any], manifest: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of normalized `upd_cfg` with verified signed mirrors from `manifest` merged in."""
+    out = normalize_update_settings(upd_cfg)
+    signed_mirrors = manifest.get("mirrors") if isinstance(manifest, dict) else None
+    if not isinstance(signed_mirrors, list) or not signed_mirrors:
+        return out
+    combined = list(signed_mirrors) + list(out.get("learned_mirrors") or [])
+    norm_list = normalize_update_settings({"learned_mirrors": combined})["learned_mirrors"]
+    dedup: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in norm_list:
+        key = (item["type"], item["base_url"].rstrip("/").lower())
+        if key not in seen:
+            seen.add(key)
+            dedup.append(item)
+    out["learned_mirrors"] = dedup[:6]
+    return out
+
+
 def _source_from_url_string(url: str, name: str = "Custom Mirror") -> UpdateSource:
     clean = validate_update_url(url).rstrip("/")
     parsed = urllib.parse.urlparse(clean)

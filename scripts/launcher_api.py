@@ -1260,6 +1260,17 @@ class UnifiedLauncherController:
         srv_st = f_status.result()
         connected = bool(srv_st.get("ok"))
         prof = (f_prof.result() if f_prof is not None else {}) if connected else {}
+        # Transparent silent re-auth if server restarted / session expired (prevents stuck '登录中...'!)
+        if connected and self.online_client.session_token and not prof.get("ok"):
+            try:
+                re_res = self.online_client.login()
+                if re_res.get("ok"):
+                    prof = self.online_client.profile()
+                    need_slow = True
+                    f_lb = self._online_pool.submit(self.online_client.leaderboard, 160, "all")
+                    f_matches = self._online_pool.submit(self.online_client.recent_matches, 20)
+            except Exception:
+                pass
         rooms_res = f_rooms.result() if connected else {}
         if connected and need_slow and f_lb is not None and f_matches is not None:
             lb_res = f_lb.result()
@@ -1525,7 +1536,7 @@ class UnifiedLauncherController:
                     res_obj = {"match_id": mid, "status": "aborted", "confirmed_frames": 0}
                 self.netplay_state["last_result"] = res_obj
                 if res_obj and seat >= 0 and not match.get("lan_direct") and self.online_client.session_token:
-                    claim_dc = (res_obj.get("status") == "disconnect")
+                    claim_dc = res_obj.get("status") in ("disconnect", "handshake_timeout", "aborted")
                     rep = self.online_client.report_match(mid, res_obj, claim_disconnect=claim_dc)
                     self.netplay_state["last_settlement"] = rep.get("settlement") or rep
                     self.netplay_state["status"] = str(res_obj.get("status") or "finished")

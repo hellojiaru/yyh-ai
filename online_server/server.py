@@ -206,7 +206,7 @@ class OnlineLobbyServer:
         get_room_name_filter()  # Warm up MIT CN/EN DFA room-name filter once at boot
 
         self.challenges: dict[str, tuple[str, float]] = {}  # nonce -> (pub_hex, expires_at)
-        self.sessions: dict[str, dict[str, Any]] = {}  # token -> {player_id, nickname, created_at}
+        self.sessions: dict[str, dict[str, Any]] = self._load_persisted_sessions()
         self.ws_clients: dict[str, set[web.WebSocketResponse]] = {}  # player_id -> sockets
 
         self.rooms: dict[str, LobbyRoom] = {}
@@ -299,6 +299,14 @@ class OnlineLobbyServer:
                 self.conn.execute(f"ALTER TABLE matches ADD COLUMN {col} {ddl}")
 
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_players_ai_elo ON players(is_ai, elo DESC)")
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                player_id TEXT NOT NULL,
+                nickname TEXT NOT NULL,
+                created_at REAL NOT NULL
+            )
+        """)
 
         # Enforce server-derived abuse-proof random-combo nicknames for HUMAN profiles only (never touch AI names!)
         rows = self.conn.execute("SELECT player_id, nickname FROM players WHERE is_ai = 0").fetchall()
@@ -308,6 +316,21 @@ class OnlineLobbyServer:
             if str(r["nickname"]) != expected:
                 self.conn.execute("UPDATE players SET nickname = ? WHERE player_id = ?", (expected, pid))
         self.conn.commit()
+
+    def _load_persisted_sessions(self) -> dict[str, dict[str, Any]]:
+        """Restore active Ed25519 sessions across server restarts (prunes sessions >30 days old)."""
+        cutoff = time.time() - 30.0 * 86400.0
+        self.conn.execute("DELETE FROM sessions WHERE created_at < ?", (cutoff,))
+        self.conn.commit()
+        rows = self.conn.execute("SELECT token, player_id, nickname, created_at FROM sessions").fetchall()
+        return {
+            str(r["token"]): {
+                "player_id": str(r["player_id"]),
+                "nickname": str(r["nickname"]),
+                "created_at": float(r["created_at"]),
+            }
+            for r in rows
+        }
 
     def _seed_ai_roster(self) -> int:
         """Seed or update calibrated per-role AI fighters in SQLite while preserving their live ELO & W/L."""
@@ -364,14 +387,21 @@ class OnlineLobbyServer:
         return seeded
 
     def _recover_stale_pve_matches(self) -> None:
-        """Auto-forfeit any stale 'active' Ranked-PvE rows left behind (>15m old) to enforce Anti-SL across restarts."""
-        cutoff = time.time() - 900.0
+        """Clean up stale 'active' matches left in DB across restarts (Anti-SL for PvE >15m; void stale room/pvp)."""
+        now = time.time()
+        cutoff_pve = now - 900.0
         rows = self.conn.execute(
             "SELECT match_id, p0_id, p1_id FROM matches WHERE match_type = 'pve' AND status = 'active' AND created_at < ?",
-            (cutoff,),
+            (cutoff_pve,),
         ).fetchall()
         for r in rows:
             self._apply_pve_timeout_forfeit_db(str(r["match_id"]), str(r["p0_id"] or ""), str(r["p1_id"] or ""))
+        # Any non-PvE room/pvp match left 'active' after a server restart has no live UDP session -> void cleanly
+        self.conn.execute(
+            "UPDATE matches SET status = 'void_expired', settled_at = ? WHERE match_type != 'pve' AND status = 'active'",
+            (now,),
+        )
+        self.conn.commit()
 
     def _apply_pve_timeout_forfeit_db(self, match_id: str, human_id: str, ai_id: str) -> dict[str, Any]:
         """Settle an abandoned/timed-out Ranked-PvE match as an Anti-SL forfeit loss for the human."""
@@ -644,11 +674,17 @@ class OnlineLobbyServer:
 
         player = self._upsert_player(pub_hex, nickname)
         session_tok = secrets.token_urlsafe(24)
+        now = time.time()
         self.sessions[session_tok] = {
             "player_id": player["player_id"],
             "nickname": player["nickname"],
-            "created_at": time.time(),
+            "created_at": now,
         }
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sessions (token, player_id, nickname, created_at) VALUES (?, ?, ?, ?)",
+            (session_tok, player["player_id"], player["nickname"], now),
+        )
+        self.conn.commit()
         return web.json_response({
             "ok": True,
             "session_token": session_tok,
@@ -1387,13 +1423,15 @@ class OnlineLobbyServer:
             "stage": rec["stage"],
             "rounds_to_win": rec["rounds_to_win"],
             "input_delay": rec["input_delay"],
-            "max_rollback": 1 if rec["transport"] == "local_ai" else 8,
+            "max_rollback": 1 if rec["transport"] == "local_ai" else 10,
             "transport": rec["transport"],
             "session_token": rec["session_token"],
             "relay_host": self.public_relay_host,
             "relay_port": self.udp_port,
             "mod_manifest": rec["mod_manifest"],
             "ai_opponent": rec.get("ai_opponent"),
+            "created_at": rec.get("created_at", 0.0),
+            "age_sec": round(max(0.0, time.time() - float(rec.get("created_at", time.time()))), 1),
             "settled": rec["settled"],
             "settlement": rec["settlement"],
         }
@@ -1429,11 +1467,22 @@ class OnlineLobbyServer:
                 settlement = rec["settlement"]
             return web.json_response({"ok": True, "settled": True, "settlement": settlement})
 
-        # Settle immediately if both P0 & P1 submitted (or if claim_disconnect explicitly requested!)
+        # Settle immediately if:
+        #   - both P0 & P1 reported, OR
+        #   - handshake never completed (peer absent -> never leave a zombie active_match!), OR
+        #   - casual (non-ranked) room match was aborted/disconnected, OR
+        #   - Ranked PvP explicit disconnect claim
         claim_dc = bool(body.get("claim_disconnect", False))
+        rep_st = str(report.get("status") or "")
+        should_settle = (
+            len(rec["reports"]) >= 2
+            or rep_st == "handshake_timeout"
+            or (not rec["ranked"] and rep_st in ("aborted", "disconnect"))
+            or (claim_dc and rep_st == "disconnect")
+        )
 
-        if not rec["settled"] and (len(rec["reports"]) >= 2 or (claim_dc and report.get("status") == "disconnect")):
-            settlement = await self._settle_match(rec, force_disconnect_adjudication=claim_dc)
+        if not rec["settled"] and should_settle:
+            settlement = await self._settle_match(rec, force_disconnect_adjudication=True)
             return web.json_response({"ok": True, "settled": True, "settlement": settlement})
 
         return web.json_response({"ok": True, "settled": rec["settled"], "waiting_for_peer": True, "settlement": rec["settlement"]})
@@ -1677,32 +1726,40 @@ class OnlineLobbyServer:
                 audit_res = audit_input_log(in_hex, rec["player_count"])
                 input_gz_b64 = base64.b64encode(gzip.compress(bytes.fromhex(in_hex))).decode("ascii")
 
-        # Case 2: Single-client Disconnect / Rage-Quit Claim -> Cross-check UDP Relay Liveness!
+        # Case 2: Single-client Handshake Timeout / Casual Room Abort / Disconnect Claim
         elif force_disconnect_adjudication and (r0 or r1):
             reporter_seat = 0 if r0 else 1
             other_seat = 1 - reporter_seat
             rep = r0 if r0 else r1
-            seats_live = relay_live.get("seats") or {}
-            rep_live = seats_live.get(str(reporter_seat)) or {}
-            oth_live = seats_live.get(str(other_seat)) or {}
-
-            rep_pkts = int(rep_live.get("packets_in", 0))
-            oth_pkts = int(oth_live.get("packets_in", 0))
-            rep_last = float(rep_live.get("last_seen", 0.0))
-            oth_last = float(oth_live.get("last_seen", 0.0))
-
-            # Reporter stayed active on relay noticeably longer than silent peer -> forfeit!
-            if rep_pkts > 0 and (oth_pkts == 0 or rep_last - oth_last >= 1.5 or oth_live.get("saw_bye")):
-                status = "disconnect_forfeit"
-                winner_team = 1 if reporter_seat == 0 else 4
-                reason = "relay_liveness_adjudicated_forfeit"
-                in_hex = str(rep.get("input_log_hex") or "")
-                if in_hex:
-                    audit_res = audit_input_log(in_hex, rec["player_count"])
-                    input_gz_b64 = base64.b64encode(gzip.compress(bytes.fromhex(in_hex))).decode("ascii")
+            rep_st = str(rep.get("status") or "")
+            if rep_st == "handshake_timeout":
+                status = "handshake_timeout"
+                reason = "peer_handshake_timeout"
+            elif not rec["ranked"] and rep_st in ("aborted", "disconnect"):
+                status = "aborted"
+                reason = "room_match_aborted"
             else:
-                status = "void"
-                reason = "insufficient_relay_liveness_evidence"
+                seats_live = relay_live.get("seats") or {}
+                rep_live = seats_live.get(str(reporter_seat)) or {}
+                oth_live = seats_live.get(str(other_seat)) or {}
+
+                rep_pkts = int(rep_live.get("packets_in", 0))
+                oth_pkts = int(oth_live.get("packets_in", 0))
+                rep_last = float(rep_live.get("last_seen", 0.0))
+                oth_last = float(oth_live.get("last_seen", 0.0))
+
+                # Reporter stayed active on relay noticeably longer than silent peer -> forfeit!
+                if rep_pkts > 0 and (oth_pkts == 0 or rep_last - oth_last >= 1.5 or oth_live.get("saw_bye")):
+                    status = "disconnect_forfeit"
+                    winner_team = 1 if reporter_seat == 0 else 4
+                    reason = "relay_liveness_adjudicated_forfeit"
+                    in_hex = str(rep.get("input_log_hex") or "")
+                    if in_hex:
+                        audit_res = audit_input_log(in_hex, rec["player_count"])
+                        input_gz_b64 = base64.b64encode(gzip.compress(bytes.fromhex(in_hex))).decode("ascii")
+                else:
+                    status = "void"
+                    reason = "insufficient_relay_liveness_evidence"
 
         # Apply DB Stats & Ranked Elo Updates Atomically
         now = time.time()
@@ -1979,12 +2036,28 @@ class OnlineLobbyServer:
                 if now - self._last_pve_janitor >= 10.0:
                     self._last_pve_janitor = now
                     for mid, rec in list(self.active_matches.items()):
-                        if (
-                            rec.get("match_type") == "pve"
-                            and not rec.get("settled")
-                            and (now - float(rec.get("created_at", now))) > 900.0
-                        ):
-                            await self._settle_pve_timeout(rec)
+                        if rec.get("settled"):
+                            continue
+                        age = now - float(rec.get("created_at", now))
+                        if rec.get("match_type") == "pve":
+                            if age > 900.0:
+                                await self._settle_pve_timeout(rec)
+                            continue
+                        # Non-PvE (room / pvp) anti-zombie expiration:
+                        # 1) One side reported and peer stayed silent >20s -> adjudicate immediately
+                        reps = rec.get("reports") or {}
+                        if len(reps) >= 1:
+                            oldest_rep = min(float(r.get("submitted_at", now)) for r in reps.values())
+                            if (now - oldest_rep) >= 20.0:
+                                await self._settle_match(rec, force_disconnect_adjudication=True)
+                                continue
+                        # 2) Never started / both silent on UDP relay >45s, OR hard 20-min TTL -> void & unlock
+                        live = self.relay.get_session_liveness(rec["session_token"])
+                        seats_live = live.get("seats") or {}
+                        last_pkt = max((float(s.get("last_seen", 0.0)) for s in seats_live.values()), default=0.0)
+                        idle_sec = (now - last_pkt) if last_pkt > 0 else age
+                        if age > 1200.0 or (age > 45.0 and idle_sec > 45.0):
+                            await self._settle_match(rec, force_disconnect_adjudication=True)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
