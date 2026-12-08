@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.0.6",
+    version: "3.0.7",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -1098,6 +1098,79 @@
       }
 
       if (modCards.length) {
+        const subInstalledMap = (state.mods && state.mods.sub_installed) || {};
+        const _normSlug = (s) => String(s || "")
+          .toLowerCase()
+          .replace(/\.?(yyhstage|yyhchar|yyhpack|zip|7z|rar)$/i, "")
+          .replace(/^\[(stage|char|character|hd|texture)\s*mod\]\s*/i, "")
+          .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+          .trim();
+        const _verTag = (s) => {
+          const m = String(s || "").toLowerCase().match(/\bv(\d+)(?:\.\d+)*\b/);
+          return m ? `v${m[1]}` : "";
+        };
+        const _tokens = (s) => {
+          const stop = new Set(["a", "an", "the", "for", "of", "and", "in", "to", "with", "mod", "yyh", "yyhmt"]);
+          return new Set(_normSlug(s).split(/\s+/).filter(w => w.length >= 2 && !stop.has(w)));
+        };
+        const localPool = [
+          ...hd.map(m => ({ tab: "hd", kind: "hd_pack", m })),
+          ...cm.map(m => ({ tab: "char", kind: "char_mod", m })),
+          ...sm.map(m => ({ tab: "stage", kind: "stage_mod", m })),
+        ];
+        const findInstalledMatch = (it, dlUrl, dlFile) => {
+          // 1. Exact record from previous subscription install
+          const keys = [it.uid, it.page_url, dlUrl].filter(Boolean);
+          for (const k of keys) {
+            const rec = subInstalledMap[k];
+            if (rec && rec.mod_id) {
+              const found = localPool.find(x => x.kind === rec.kind && x.m.id === rec.mod_id);
+              if (found) {
+                const f0 = (Array.isArray(it.files) && it.files[0]) || null;
+                const remoteMd5 = String((f0 && f0.md5) || it.md5 || "").toLowerCase();
+                const remoteVer = String(it.version || "").trim();
+                const hasUpdate = Boolean(
+                  (remoteMd5 && rec.md5 && remoteMd5 !== rec.md5) ||
+                  (dlUrl && rec.file_url && dlUrl !== rec.file_url) ||
+                  (remoteVer && rec.version && remoteVer !== rec.version)
+                );
+                return { installed: true, hasUpdate, tab: found.tab, local: found.m };
+              }
+            }
+          }
+          // 2. Fallback match against already-installed local mods (handles pre-existing or local imports)
+          const itemTitle = _normSlug(it.name || "");
+          const fileStem = _normSlug(dlFile || "");
+          const itemVer = _verTag(`${it.name || ""} ${dlFile || ""} ${it.version ? "v" + it.version : ""}`);
+          const itemToks = _tokens(it.name || "");
+          const fileToks = _tokens(dlFile || "");
+          for (const entry of localPool) {
+            if (it.kind && it.kind !== "unknown" && it.kind !== entry.kind) continue;
+            const locId = _normSlug(entry.m.id || "");
+            const locZh = _normSlug(entry.m.name || "");
+            const locEn = _normSlug(entry.m.name_en || "");
+            const locVer = _verTag(`${entry.m.id || ""} ${entry.m.name || ""} ${entry.m.name_en || ""} ${entry.m.version ? "v" + entry.m.version : ""}`);
+            if (itemVer && locVer && itemVer !== locVer) continue;
+            if ((locId && (fileStem === locId || itemTitle === locId)) ||
+                (locZh && itemTitle === locZh) ||
+                (locEn && itemTitle === locEn)) {
+              return { installed: true, hasUpdate: false, tab: entry.tab, local: entry.m };
+            }
+            const candToks = new Set([..._tokens(entry.m.name_en || ""), ..._tokens(entry.m.name || ""), ..._tokens(entry.m.id || "")]);
+            if (itemToks.size >= 3 && candToks.size >= 2) {
+              let overlap = 0;
+              for (const t of itemToks) if (candToks.has(t)) overlap++;
+              if (overlap / itemToks.size >= 0.78) {
+                return { installed: true, hasUpdate: false, tab: entry.tab, local: entry.m };
+              }
+            }
+            if (locId.length >= 6 && (fileStem.includes(locId) || (fileToks.size >= 3 && [..._tokens(entry.m.id)].every(t => fileToks.has(t))))) {
+              return { installed: true, hasUpdate: false, tab: entry.tab, local: entry.m };
+            }
+          }
+          return { installed: false, hasUpdate: false, tab: "", local: null };
+        };
+
         container.innerHTML = modCards.map(({ it, feed }, idx) => {
           const f0 = (Array.isArray(it.files) && it.files[0]) || null;
           const dlUrl = (f0 && (f0.download_url || f0.url)) || it.download_url || "";
@@ -1107,14 +1180,28 @@
           const thumbHtml = it.thumb
             ? `<img src="${escHtml(it.thumb)}" alt="" onerror="this.onerror=null;this.src='${fallbackIcon}';this.style.objectFit='contain';this.style.padding='6px';" />`
             : `<img src="${fallbackIcon}" alt="" style="object-fit:contain;padding:6px;" />`;
+          const match = findInstalledMatch(it, dlUrl, dlFile);
           const tags = [];
           if (it.category) tags.push(it.category);
           if (it.version && it.version !== "1.0") tags.push(`v${it.version}`);
           if (sizeTxt) tags.push(sizeTxt);
           if (it.author) tags.push(`by ${it.author}`);
           if (!sizeTxt && dlFile) tags.push(dlFile);
+          const en = state.lang === "en";
+          let actionHtml = "";
+          if (dlUrl) {
+            if (match.installed && match.hasUpdate) {
+              actionHtml = `<button class="btn-secondary" data-dl-idx="${idx}" title="${escHtml(dlFile || it.name || 'Mod')}">${en ? "⬆ Update" : "⬆ 更新"}</button>`;
+            } else if (match.installed) {
+              actionHtml = `
+                <button type="button" class="btn-installed-pill" data-goto-mod-tab="${match.tab}" title="${en ? "Already installed locally — click to view" : "本地已安装，点击前往对应标签页管理"}">${en ? "✓ Installed" : "✓ 已安装"}</button>
+                <button type="button" class="btn-reinstall-mini" data-dl-idx="${idx}" title="${escHtml((en ? "Redownload & reinstall: " : "重新下载覆盖安装：") + (dlFile || it.name || 'Mod'))}">${en ? "↻ Reinstall" : "↻ 重装"}</button>`;
+            } else {
+              actionHtml = `<button class="btn-secondary" data-dl-idx="${idx}" title="${escHtml(dlFile || it.name || 'Mod')}">${en ? "⬇ Install" : "⬇ 一键安装"}</button>`;
+            }
+          }
           return `
-            <div class="mod-item">
+            <div class="mod-item ${match.installed ? "enabled" : ""}">
               <div class="mod-thumb">${thumbHtml}</div>
               <div class="mod-info">
                 <div class="mod-name">
@@ -1127,11 +1214,20 @@
                 </div>
               </div>
               <div class="mod-actions">
-                ${dlUrl ? `<button class="btn-secondary" data-dl-idx="${idx}" title="${escHtml(dlFile || it.name || 'Mod')}">⬇ 一键安装</button>` : ""}
+                ${actionHtml}
               </div>
             </div>`;
         }).join("");
 
+        container.querySelectorAll("[data-goto-mod-tab]").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const targetTab = btn.dataset.gotoModTab;
+            if (!targetTab) return;
+            playSfx("tick");
+            state.activeModTab = targetTab;
+            renderModsView();
+          });
+        });
         container.querySelectorAll("[data-open-mod]").forEach(btn => {
           btn.addEventListener("click", () => {
             const u = decodeURIComponent(btn.dataset.openMod);
@@ -1152,6 +1248,9 @@
             }
             const res = await apiPost("/api/v1/mods/subs/download", {
               item: {
+                uid: it.uid || "",
+                page_url: it.page_url || "",
+                version: it.version || "",
                 name: it.name || "Mod",
                 filename: (f0 && (f0.filename || f0.name)) || it.filename || "",
                 kind: it.kind || "",

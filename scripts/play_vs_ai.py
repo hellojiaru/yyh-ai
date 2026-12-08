@@ -81,7 +81,7 @@ from multiplayer_config import (
 )
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 
-LAUNCHER_VERSION = "3.0.6"
+LAUNCHER_VERSION = "3.0.7"
 LAUNCHER_BUILD_DATE = "2026-12-08"
 ENABLE_ONLINE_UPDATER = True
 

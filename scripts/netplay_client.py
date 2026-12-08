@@ -32,6 +32,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
 HD_DLL = ROOT / "hd_client" / "bin" / "yyh_hd.dll"
+CORE_DLL = ROOT / "hd_client" / "bin" / "genesis_plus_gx_hd.dll"
+_FILE_SHA_CACHE: dict[tuple[str, float, int], str] = {}
 
 # Direct subprocess entry point: `python scripts/netplay_client.py --run-net-dll <cfg_path>`
 if len(sys.argv) >= 3 and sys.argv[1] == "--run-net-dll":
@@ -54,6 +56,14 @@ DEFAULT_KEY_FILE = ROOT / "online_server" / "data" / "client_identity.json"
 
 
 def compute_file_sha256(path: Path) -> str:
+    try:
+        st = path.stat()
+        ck = (str(path.resolve()), float(st.st_mtime), int(st.st_size))
+        cached = _FILE_SHA_CACHE.get(ck)
+        if cached:
+            return cached
+    except Exception:
+        ck = None
     h = hashlib.sha256()
     with path.open("rb") as f:
         while True:
@@ -61,7 +71,33 @@ def compute_file_sha256(path: Path) -> str:
             if not chunk:
                 break
             h.update(chunk)
-    return h.hexdigest().upper()
+    digest = h.hexdigest().upper()
+    if ck is not None:
+        _FILE_SHA_CACHE[ck] = digest
+    return digest
+
+
+def resolve_netplay_state_dir(
+    rom_path: Path,
+    *,
+    mod_patch_path: Path | None = None,
+    ranked: bool = False,
+) -> Path:
+    """Return an isolated per-(ROM, GPGX core DLL, Mod) builder-state directory.
+
+    Prevents Frame-0 WRAM desync caused by sharing a single un-namespaced
+    `hd_client/states/build_2p_tp.gpgxstate` across CN/JP/BR ROMs, older core DLLs,
+    or modded single-player runs.
+    """
+    rom_key = compute_file_sha256(rom_path)[:12].lower()
+    core_key = compute_file_sha256(CORE_DLL)[:8].lower() if CORE_DLL.is_file() else "nocore"
+    if (not ranked) and mod_patch_path and mod_patch_path.is_file():
+        mod_key = compute_file_sha256(mod_patch_path)[:8].lower()
+    else:
+        mod_key = "vanilla"
+    state_dir = ROOT / "hd_client" / "states" / f"net_{rom_key}_{core_key}_{mod_key}"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    return state_dir
 
 
 def load_or_create_identity(key_file: Path = DEFAULT_KEY_FILE) -> dict[str, str]:
@@ -377,8 +413,15 @@ def write_netplay_cfg(
             except Exception:
                 resolved_relay_ip = raw_relay_host
 
+    state_dir = resolve_netplay_state_dir(
+        rom_path,
+        mod_patch_path=mod_patch_path,
+        ranked=bool(match.get("ranked")),
+    )
+
     lines = [
         f"rom={rom_path.resolve()}",
+        f"state_dir={state_dir.resolve()}",
         f"match_id={match['match_id']}",
         f"session_token={match['session_token']}",
         f"mode={match['mode']}",
