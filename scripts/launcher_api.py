@@ -132,9 +132,12 @@ class UnifiedLauncherController:
         self.studio_lock = threading.Lock()
 
         # Subscription download progress state
+        self._dl_job_seq: int = 0
         self.dl_state: dict[str, Any] = {
+            "job_id": 0,
             "active": False,
             "cancel": False,
+            "stage": "",
             "title": "",
             "pct": 0.0,
             "got": 0,
@@ -918,9 +921,13 @@ class UnifiedLauncherController:
         with self.lock:
             if self.dl_state.get("active"):
                 return {"ok": False, "error": "当前已有正在进行的下载任务"}
+            self._dl_job_seq += 1
+            job_id = self._dl_job_seq
             self.dl_state = {
+                "job_id": job_id,
                 "active": True,
                 "cancel": False,
+                "stage": "downloading",
                 "title": str(item.get("name") or "Mod"),
                 "pct": 0.0,
                 "got": 0,
@@ -929,9 +936,12 @@ class UnifiedLauncherController:
                 "error": "",
                 "installed": None,
             }
+        expected_md5 = str(item.get("md5") or "").strip()
+        expected_sha256 = str(item.get("sha256") or "").strip()
 
         def _worker() -> None:
             ms = pva._get_mod_subs_mod()
+            tmp_path: Path | None = None
             try:
                 def _prog(got: int, tot: int) -> None:
                     with self.lock:
@@ -939,23 +949,36 @@ class UnifiedLauncherController:
                         self.dl_state["total"] = int(tot)
                         self.dl_state["pct"] = round((got / tot) * 100.0, 1) if tot > 0 else 0.0
 
-                kind, raw_bytes, tmp_path = ms.download_and_inspect_mod_archive(
+                tmp_path, kind, raw_bytes = ms.download_and_inspect_mod_archive(
                     file_url,
-                    on_progress=_prog,
-                    is_cancelled=lambda: bool(self.dl_state.get("cancel")),
+                    expected_md5=expected_md5,
+                    expected_sha256=expected_sha256,
+                    progress_cb=_prog,
+                    cancel_check=lambda: bool(self.dl_state.get("cancel")),
                 )
+                with self.lock:
+                    self.dl_state["stage"] = "installing"
+                    self.dl_state["pct"] = 100.0
                 if kind == "stage_mod" and raw_bytes is not None:
                     info = pva.install_stage_mod_bytes_launcher(raw_bytes)
+                    with self.lock:
+                        sid = info["id"]
+                        if sid in self.settings["disabled_stage_mods"]:
+                            self.settings["disabled_stage_mods"].remove(sid)
+                        self.asset_rev += 1
+                        pva.save_user_settings(self.settings)
                     res = {"kind": "stage_mod", "info": info}
                 elif kind == "char_mod" and raw_bytes is not None:
                     info = pva.install_char_mod_bytes_launcher(raw_bytes)
+                    with self.lock:
+                        cid = info["id"]
+                        if cid in self.settings["disabled_char_mods"]:
+                            self.settings["disabled_char_mods"].remove(cid)
+                        self.asset_rev += 1
+                        pva.save_user_settings(self.settings)
                     res = {"kind": "char_mod", "info": info}
-                elif tmp_path is not None:
+                elif kind == "hd_pack" and tmp_path is not None:
                     info = pva.import_hd_pack_zip(Path(tmp_path), lang=self.settings.get("lang", "zh"))
-                    try:
-                        Path(tmp_path).unlink(missing_ok=True)
-                    except Exception:
-                        pass
                     # Auto-enable newly installed HD pack
                     with self.lock:
                         pid = info["id"]
@@ -971,16 +994,24 @@ class UnifiedLauncherController:
 
                 with self.lock:
                     self.dl_state["active"] = False
+                    self.dl_state["stage"] = "done"
                     self.dl_state["done"] = True
                     self.dl_state["pct"] = 100.0
                     self.dl_state["installed"] = res
             except Exception as exc:
                 with self.lock:
                     self.dl_state["active"] = False
+                    self.dl_state["stage"] = "error"
                     self.dl_state["error"] = str(exc)
+            finally:
+                if tmp_path is not None:
+                    try:
+                        Path(tmp_path).unlink(missing_ok=True)
+                    except Exception:
+                        pass
 
         threading.Thread(target=_worker, daemon=True).start()
-        return {"ok": True}
+        return {"ok": True, "job_id": job_id}
 
     # ---- Dynamic Asset Resolvers (100% Zero-Copyright Compliant!) -----------
     # Default: live decoded 1994 original pixel portraits & stages from user's legal ROM.
@@ -1450,7 +1481,8 @@ class UnifiedLauncherController:
         self.netplay_state["running"] = False
 
     def launch_netplay_match(self, match: dict[str, Any]) -> dict[str, Any]:
-        if not self.rom_info or not Path(self.rom_info["path"]).is_file():
+        rom_abs = Path(self.rom_info.get("abs_path") or self.rom_info["path"]) if self.rom_info else None
+        if not rom_abs or not rom_abs.is_file():
             return {"ok": False, "error": "请先导入本地合法 ROM"}
         if self.netplay_proc is not None and self.netplay_proc.poll() is None:
             return {"ok": False, "error": "已有正在运行中的联机对局窗口"}
@@ -1498,7 +1530,7 @@ class UnifiedLauncherController:
         hd_packs = [str(d) for d in self._enabled_hd_pack_dirs()] if self._hd_visuals_active() else []
         cfg_path = npc.write_netplay_cfg(
             match,
-            rom_path=Path(self.rom_info["path"]),
+            rom_path=rom_abs,
             result_out=res_path,
             hd_packs=hd_packs,
             custom_kb=self.settings.get("custom_kb") or {},

@@ -1,12 +1,12 @@
 <div align="center">
 
-# 幽游白书 · 魔强统一战 — 强化学习实战 AI (`yyh-ai v3.0.4`)
+# 幽游白书 · 魔强统一战 — 强化学习实战 AI (`yyh-ai v3.0.5`)
 
 **全网首个公开可实战的 1994 世嘉 MD《幽游白书：魔强统一战》强化学习 AI + 60fps 回滚公网联机 + Electron 3.0 统一桌面端 + 三大 AI 创作工坊（角色 / 高清 / 地图）**
 *全 11 角色 · V3.0 单局自适应四档纯净 AI (`4f/8f/12f/16f`) · 公网 60fps GGPO 回滚联机 (`lobby.yyh-ai.com`) · 原版菜单自动 AI 托管 & 顶部 OSD · 角色/高清/地图三大内置工坊 + 一键复制 Agent 提示词 · Ed25519 签名在线增量热更 (`updates.yyh-ai.com`) · 纯 CPU 零显卡*
 
 [![Website](https://img.shields.io/badge/Official%20Site-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
-[![Version](https://img.shields.io/badge/Release-v3.0.4-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Version](https://img.shields.io/badge/Release-v3.0.5-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#三步开打无需-python无需独立显卡)
 [![HD-2D](https://img.shields.io/badge/Renderer-Procedural%20HD--2D%20OpenGL%203.3-ec4899.svg)](#-零素材程序化高清-hd-2d-引擎与合规架构)
@@ -15,7 +15,7 @@
 [![ROM Support](https://img.shields.io/badge/ROM-日版%20%7C%20巴西官方%20%7C%20简中-f59e0b.svg)](#关于游戏-rom原生满分适配日版巴西官方版与简体中文版)
 [![QQ Group](https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-958687155-12B7F5.svg)](#致谢与联系)
 
-[**English**](README.md) · **简体中文** · [**官网高速直连 (yyh-ai.com)**](https://yyh-ai.com/#download) · [**下载实战包 (v3.0.4)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v3.0.4 重磅升级**](#-v304-重磅升级亮点) · [**三大创作工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**QQ 交流群：958687155**](#致谢与联系) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
+[**English**](README.md) · **简体中文** · [**官网高速直连 (yyh-ai.com)**](https://yyh-ai.com/#download) · [**下载实战包 (v3.0.5)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**v3.0.5 重磅升级**](#-v305-重磅升级亮点) · [**三大创作工坊**](#-统一-mods-扩展中心与角色工坊character_studio) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类高手名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**QQ 交流群：958687155**](#致谢与联系) · [**B 站主页（暴走的回车）**](https://space.bilibili.com/1650370)
 
 <br>
 
@@ -27,13 +27,13 @@
 
 ---
 
-## ✨ v3.0.4 重磅升级亮点
+## ✨ v3.0.5 重磅升级亮点
 
 > **官方网站**：[https://yyh-ai.com](https://yyh-ai.com) · **公网联机大厅**：`https://lobby.yyh-ai.com`（香港 BGP 中继 `relay-hk.yyh-ai.com:19991`）· **增量热更源**：`https://updates.yyh-ai.com`
 
-> **v3.0.4 启动脚本编码紧急修复 + 纯净双入口去 Tkinter 正式版**（完整包含 `v3.0.1`–`v3.0.3` 全部更新）：
-> - **彻底修复 Windows `cmd.exe` 双击 `.bat` 乱码报错问题**：将 `运行启动器.bat` 与 `Launch_YYH_AI.bat` 全部重写为**纯 7-bit ASCII + 严格 Windows `CRLF (\r\n)` + 无括号 `goto` 结构**，彻底根治中文 Windows 下 `LF + chcp 65001` 引发的 `'?cd'` / 乱码行偏移错误，并在中文路径与含括号路径下实测通过。
-> - **根目录极简双入口 & 零 Tkinter 冗余**：仅保留中文 **`运行启动器.bat`** 与英文 **`Launch_YYH_AI.bat`**（三大创作工坊均在 Electron 客户端左侧栏一键进入），移除 `6,600+` 行废弃 Tk 代码及 `runtime/tcl/`，在线热更自动清理旧版 5 个多余 `.bat`。
+> **v3.0.5 全栈稳定版 — 社区 Mod 订阅一键下载修复 + 启动脚本/联机/去 Tk 全面验证**（完整包含 `v3.0.1`–`v3.0.4` 全部更新）：
+> - **彻底修复社区订阅（GameBanana 等）一键下载安装失败**：修复 `scripts/launcher_api.py` 调用 `download_and_inspect_mod_archive()` 的参数名与返回值解包错位，升级前端下载进度条为基于 `job_id` 的实时 MB 进度与明确成功/报错提示，并补齐 MD5/SHA-256 校验、三类 Mod（高清包/角色/地图）安装后自动启用与临时文件清理（已实测 GameBanana 46.3 MB 高清包全链路一键下载安装生效）。
+> - **纯 ASCII + 严格 CRLF 双入口与零 Tkinter 精简**：根目录仅保留中文 **`运行启动器.bat`** 与英文 **`Launch_YYH_AI.bat`**（彻底根治中文 Windows `cmd.exe` 报错乱码，中文/括号路径 0 报错），移除 `6,600+` 行废弃 Tk 代码及 `runtime/tcl/`，在线热更自动清理旧版 5 个多余 `.bat`。
 > - **完整包含 v3.0.2 & v3.0.1 联机回滚修复**：`genesis_plus_gx_hd.dll` 6 键手柄/分插器/YM2612 回滚状态机零偏移持久化（5,254 帧实测 0 偏移）、2.5 秒异常中止画面提示、ACK 驱动 512 帧 GGPO 抗丢包防卡死、无感重登与僵尸房清理。
 
 `v3.0` 是项目迄今最大规模的里程碑换代，带来 **V3.0「事不过三」单局自适应旗舰 AI、全新 Electron 3.0 统一桌面端、零 ROM 公网 60fps 回滚联机大厅、内置三大 AI 创作工坊（角色 / 高清 / 地图）、1994 原版菜单自动 AI 托管与 Ed25519 签名在线增量热更**：

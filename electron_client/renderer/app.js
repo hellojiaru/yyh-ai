@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.0.4",
+    version: "3.0.5",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -1155,11 +1155,22 @@
                 name: it.name || "Mod",
                 filename: (f0 && (f0.filename || f0.name)) || it.filename || "",
                 kind: it.kind || "",
+                md5: (f0 && f0.md5) || it.md5 || "",
+                sha256: (f0 && f0.sha256) || it.sha256 || "",
               },
               file_url: dlUrl,
             });
-            if (res.ok) toast(`⬇ 开始下载安装: ${it.name || "Mod"}`);
-            else toast(`⚠ ${res.error}`);
+            if (res.ok) {
+              const bar = $("#dlProgressBar");
+              if (bar) {
+                bar.classList.remove("hidden");
+                $("#dlText").textContent = `⬇ 正在连接下载 ${it.name || "Mod"}...`;
+                $("#dlFill").style.width = "0%";
+              }
+              toast(`⬇ 开始下载安装: ${it.name || "Mod"}`);
+            } else {
+              toast(`⚠ ${res.error}`, 4500);
+            }
           });
         });
       } else if (state.subFetching) {
@@ -2535,7 +2546,7 @@
   }
 
   // ---- 13. Background Live Status Polling -----------------------------------
-  let lastDlDone = false;
+  let lastDlReportedJobId = 0;
   function startStatusPoller() {
     setInterval(async () => {
       if (!API_BASE) return;
@@ -2579,18 +2590,26 @@
         const bar = $("#dlProgressBar");
         if (dl.active) {
           bar.classList.remove("hidden");
-          $("#dlText").textContent = `⬇ 正在下载 ${dl.title}... ${dl.pct}%`;
-          $("#dlFill").style.width = `${dl.pct}%`;
-          lastDlDone = false;
+          if (dl.stage === "installing") {
+            $("#dlText").textContent = `📦 正在校验并安装 ${dl.title}...`;
+            $("#dlFill").style.width = "100%";
+          } else {
+            const sizeInfo = dl.total > 0 ? ` (${fmtBytes(dl.got)} / ${fmtBytes(dl.total)})` : (dl.got > 0 ? ` (${fmtBytes(dl.got)})` : "");
+            $("#dlText").textContent = `⬇ 正在下载 ${dl.title}... ${dl.pct || 0}%${sizeInfo}`;
+            $("#dlFill").style.width = `${Math.max(0, Math.min(100, Number(dl.pct) || 0))}%`;
+          }
         } else {
           bar.classList.add("hidden");
-          if (dl.done && !lastDlDone) {
-            lastDlDone = true;
-            toast(`✅ 安装成功：${dl.title}，已刷新可用列表！`);
-            refreshModsFromDisk(true);
-          } else if (dl.error && !lastDlDone) {
-            lastDlDone = true;
-            toast(`⚠ 下载失败：${dl.error}`);
+          const jid = Number(dl.job_id || 0);
+          if (jid > 0 && jid !== lastDlReportedJobId) {
+            if (dl.done) {
+              lastDlReportedJobId = jid;
+              toast(`✅ 安装成功：${dl.title}，已刷新可用列表！`, 4500);
+              refreshModsFromDisk(true);
+            } else if (dl.error) {
+              lastDlReportedJobId = jid;
+              toast(`⚠ 下载失败：${dl.error}`, 5500);
+            }
           }
         }
       } catch (_) {}

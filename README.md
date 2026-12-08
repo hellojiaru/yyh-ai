@@ -1,12 +1,12 @@
 <div align="center">
 
-# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL Fighting AI (`yyh-ai v3.0.4`)
+# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL Fighting AI (`yyh-ai v3.0.5`)
 
 **The first publicly playable Reinforcement Learning AI + Live 60fps GGPO Rollback Netplay + Unified Electron 3.0 Desktop Client + 3 Embedded AI Mod Studios (Character / HD / Stage) for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (Sunset Fighters)**
 *All 11 Fighters · V3.0 In-Round Adaptive 4-Tier Clean AI (`4f/8f/12f/16f`) · Live 60fps Rollback Netplay (`lobby.yyh-ai.com`) · 1994 Vanilla Menu AI Takeover & OSD · Character / HD / Stage Studios + 1-Click Agent Prompts · Ed25519 Signed Delta Auto-Updater (`updates.yyh-ai.com`) · Pure CPU*
 
 [![Website](https://img.shields.io/badge/Official%20Site-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
-[![Version](https://img.shields.io/badge/Release-v3.0.4-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Version](https://img.shields.io/badge/Release-v3.0.5-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#3-step-quick-start-no-python-no-gpu-required)
 [![HD-2D](https://img.shields.io/badge/Renderer-Procedural%20HD--2D%20OpenGL%203.3-ec4899.svg)](#-procedural-hd-2d-engine--zero-asset-ip-clean-architecture)
@@ -15,7 +15,7 @@
 [![ROM Support](https://img.shields.io/badge/ROM-JP%20%7C%20Brazil%20%7C%20CN%20Verified-f59e0b.svg)](#rom-compatibility-no-rom-included)
 [![QQ Group](https://img.shields.io/badge/QQ%20Group-958687155-12B7F5.svg)](#credits--contact)
 
-**English** · [**简体中文**](README_CN.md) · [**Official Site (yyh-ai.com)**](https://yyh-ai.com/#download) · [**Download Portable Bundle (v3.0.4)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v3.0.4**](#-whats-new-in-v304) · [**3 Mod Studios**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame) · [**QQ Group: 958687155**](#credits--contact)
+**English** · [**简体中文**](README_CN.md) · [**Official Site (yyh-ai.com)**](https://yyh-ai.com/#download) · [**Download Portable Bundle (v3.0.5)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v3.0.5**](#-whats-new-in-v305) · [**3 Mod Studios**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame) · [**QQ Group: 958687155**](#credits--contact)
 
 <br>
 
@@ -27,13 +27,13 @@
 
 ---
 
-## ✨ What's New in v3.0.4
+## ✨ What's New in v3.0.5
 
 > **Official Site**: [https://yyh-ai.com](https://yyh-ai.com) · **Public Rollback Lobby**: `https://lobby.yyh-ai.com` (`relay-hk.yyh-ai.com:19991`) · **Delta Update CDN**: `https://updates.yyh-ai.com`
 
-> **v3.0.4 Windows `cmd.exe` Launcher Hotfix + Clean 2-Entry Zero-Tkinter Release** (cumulative over `v3.0.0`–`v3.0.3`):
-> - **Bulletproof `.bat` Launchers**: Rewrote `运行启动器.bat` and `Launch_YYH_AI.bat` as pure 7-bit ASCII + strict Windows `CRLF (\r\n)` with parentheseless `goto` error paths, permanently eliminating the `cmd.exe` `LF + chcp 65001` mid-line seek corruption (`'?cd'` / garbled text) on Chinese Windows and paths containing Chinese characters or parentheses.
-> - **Clean 2-Entry Root & Zero Legacy Tkinter**: Ships ONLY `运行启动器.bat` (ZH) and `Launch_YYH_AI.bat` (EN) for the Electron 3.0 Unified Client (all 3 Mod Studios launch right from the left sidebar), purged 6,600+ lines of obsolete Tk GUI code & `runtime/tcl/`, and auto-removes the 5 legacy `.bat` scripts on OTA upgrade.
+> **v3.0.5 Full-Stack Stability Release — Community Mod Subscription Download Fix + Bulletproof `.bat` Launchers** (cumulative over `v3.0.0`–`v3.0.4`):
+> - **Fixed 1-Click Community Mod Subscription Download & Install**: Fixed the `download_and_inspect_mod_archive` kwarg/return-tuple mismatch in `scripts/launcher_api.py` (which caused GameBanana 1-click installs to fail silently), added `job_id`-based live MB progress bar + MD5/SHA-256 verification + automatic enabling & temp-file cleanup for all 3 mod types (`hd_pack` / `char_mod` / `stage_mod`), and verified end-to-end against live GameBanana 46.3 MB HD-2D Pack v2.
+> - **Bulletproof `.bat` Launchers & Clean 2-Entry Zero-Tkinter Package**: Pure 7-bit ASCII + strict Windows `CRLF (\r\n)` launchers (`运行启动器.bat` & `Launch_YYH_AI.bat`), 6,600+ lines of obsolete Tk code & `runtime/tcl/` purged, and automatic cleanup of the 5 legacy `.bat` files on OTA upgrade.
 > - **Includes All `v3.0.2` & `v3.0.1` Netplay Fixes**: Bit-exact 6-button `gamepad[]`/`teamplayer[]`/YM2612 rollback persistence in `genesis_plus_gx_hd.dll` (`5,254/5,254` frames bit-exact), 2.5s visual disconnect/desync notice banner, ACK-driven 512-frame GGPO gap recovery, and persistent Ed25519 sessions.
 
 `v3.0` is our flagship generational milestone: **V3.0 In-Round Adaptive RL AI, the unified Electron 3.0 Desktop Client, live 60fps Zero-ROM GGPO Rollback Netplay, 3 Embedded AI Mod Studios (Character / HD / Stage), full 1994 Vanilla Menu AI Takeover + OSD, and Ed25519-signed incremental auto-updates**:
@@ -52,7 +52,7 @@
 
 ### 4. 1994 Vanilla Menu AI Takeover + L4 GPU Alt-Palette Remap + Ed25519 Delta Updater
 - **Direct `🕹 Vanilla Menu` Entry + Translucent Top OSD**: Boot straight into the 1994 title menu with HD packs, Mods, and automatic V3.0/V1.5 AI takeover on CPU slots (never hijacks Training dummy; press `F11` anytime to toggle); fixes 2v2 Tag team uniforms and multi-match L4 GPU palette remapping;
-- **Ed25519-Signed Two-Tier Delta Auto-Updater**: Click `v3.0.4` in the titlebar to check `https://updates.yyh-ai.com` (with automatic GitHub Releases fallback) — routine updates download only `~1–3 MB` with HTTP Range resume, SHA-256 verification, atomic rollback, and strict user-data protection.
+- **Ed25519-Signed Two-Tier Delta Auto-Updater**: Click `v3.0.5` in the titlebar to check `https://updates.yyh-ai.com` (with automatic GitHub Releases fallback) — routine updates download only `~1–3 MB` with HTTP Range resume, SHA-256 verification, atomic rollback, and strict user-data protection.
 
 ---
 
@@ -165,7 +165,7 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ## 3-Step Quick Start (No Python, No GPU Required)
 
-1. **Download & Extract**: Grab **`YYH-AI-v3.0.4-Windows-x64.zip`** from [**yyh-ai.com**](https://yyh-ai.com/#download) or [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 custom `.exe`, 0 ROMs, 0 savestates, 0 bundled IP art packs**).
+1. **Download & Extract**: Grab **`YYH-AI-v3.0.5-Windows-x64.zip`** from [**yyh-ai.com**](https://yyh-ai.com/#download) or [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 custom `.exe`, 0 ROMs, 0 savestates, 0 bundled IP art packs**).
 2. **Launch & Select Your ROM (Once)**: Double-click **`Launch_YYH_AI.bat`** (English) or **`运行启动器.bat`** (Chinese) — switch **`中文 | EN`** live anytime in the top-right corner. Click **Select / Change ROM** to point to your own legal `.md / .bin / .gen / .smd / .zip` copy. First launch generates local instant-entry cache once (~2–4s); every match afterward launches in **< 1 second**.
 3. **Pick a Mode, Controls & Fight**: Choose `1v1` / `2v2` / `1v3` / `4P FFA` (or click a 1-click **Quick** preset), configure 1–4 keyboards/gamepads in **Controller Pairing & Keybinds** (supports mid-match hot-reload), optionally import community packs in **Mods Hub**, and hit **`▶ Start Battle`**!
 
