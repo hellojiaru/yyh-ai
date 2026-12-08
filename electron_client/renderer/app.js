@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.0.3",
+    version: "3.0.4",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
