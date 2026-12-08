@@ -163,7 +163,10 @@ class UnifiedLauncherController:
         self._ranked_ai_model: Any = None
         self._ranked_ai_srv: Any = None
         self._launched_match_ids: set[str] = set()
-        self._online_pool = concurrent.futures.ThreadPoolExecutor(max_workers=5, thread_name_prefix="yyh-online")
+        self._session_waiting_for_match: bool = False
+        self._online_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="yyh-online")
+        self._slow_refresh_lock = threading.Lock()
+        self._slow_refresh_running: bool = False
         self._online_cache: dict[str, Any] = {
             "ts": 0.0,
             "url": "",
@@ -173,6 +176,12 @@ class UnifiedLauncherController:
             "recent_matches": [],
             "mods_rev": -1,
             "local_mods": [],
+            "last_status": None,
+            "last_status_ts": 0.0,
+            "last_prof": None,
+            "last_prof_ts": 0.0,
+            "last_rooms": [],
+            "last_rooms_ts": 0.0,
         }
         self.netplay_state: dict[str, Any] = {
             "running": False,
@@ -1241,8 +1250,17 @@ class UnifiedLauncherController:
         url = (server_url or "https://lobby.yyh-ai.com").strip().rstrip("/")
         if not (url.startswith("http://") or url.startswith("https://")):
             return {"ok": False, "error": "服务器地址必须以 http:// 或 https:// 开头"}
+        url_changed = (url != self.online_server_url)
         self.online_server_url = url
         self.online_client.server_url = url
+        if url_changed:
+            self.online_client.session_token = ""
+            self._online_cache["last_status"] = None
+            self._online_cache["last_prof"] = None
+            self._online_cache["last_rooms"] = []
+            self._online_cache["leaderboard"] = []
+            self._online_cache["recent_matches"] = []
+            self._online_cache["ts"] = 0.0
         with self.lock:
             self.settings["online_server_url"] = url
             try:
@@ -1252,8 +1270,50 @@ class UnifiedLauncherController:
         res = self.online_client.login(nickname=nickname)
         if res.get("ok"):
             self._online_cache["ts"] = 0.0
-            res["state"] = self.get_online_state(force_full=True)
+            self._trigger_slow_online_refresh(force=True)
+            res["state"] = self.get_online_state(force_full=False)
         return res
+
+    def _trigger_slow_online_refresh(self, force: bool = False) -> None:
+        """Refresh heavy leaderboard (62KB) & recent_matches (15KB) in a single non-blocking background task."""
+        now = time.monotonic()
+        with self._slow_refresh_lock:
+            if self._slow_refresh_running:
+                return
+            if (
+                not force
+                and self._online_cache.get("url") == self.online_server_url
+                and (now - float(self._online_cache.get("ts") or 0.0)) < 15.0
+            ):
+                return
+            self._slow_refresh_running = True
+            self._online_cache["ts"] = now
+            self._online_cache["url"] = self.online_server_url
+
+        target_url = self.online_server_url
+
+        def _run_slow() -> None:
+            try:
+                f_lb = self._online_pool.submit(self.online_client.leaderboard, 160, "all", 10.0)
+                f_ms = self._online_pool.submit(self.online_client.recent_matches, 20, 10.0)
+                lb_res = f_lb.result()
+                matches_res = f_ms.result()
+                if self.online_server_url != target_url:
+                    return
+                if lb_res.get("ok"):
+                    self._online_cache["leaderboard"] = lb_res.get("leaderboard") or []
+                    self._online_cache["leaderboard_counts"] = lb_res.get("counts") or {"all": 0, "human": 0, "ai": 0}
+                    self._online_cache["my_rank"] = lb_res.get("my_rank")
+                if matches_res.get("ok"):
+                    self._online_cache["recent_matches"] = matches_res.get("matches") or []
+                self._online_cache["ts"] = time.monotonic()
+            except Exception:
+                pass
+            finally:
+                with self._slow_refresh_lock:
+                    self._slow_refresh_running = False
+
+        threading.Thread(target=_run_slow, daemon=True, name="yyh-online-slow").start()
 
     @staticmethod
     def _detect_lan_ip() -> str:
@@ -1276,49 +1336,77 @@ class UnifiedLauncherController:
             and rom_sha == "C39D52B2E2298B3784ADA3DE70D64B26B67E172114C7D18494FAAD70FC4D7C06"
         )
         now = time.monotonic()
-        need_slow = (
-            force_full
-            or self._online_cache.get("url") != self.online_server_url
-            or (now - float(self._online_cache.get("ts") or 0.0)) >= 6.0
-        )
 
-        f_status = self._online_pool.submit(self.online_client.server_status)
-        f_prof = self._online_pool.submit(self.online_client.profile) if self.online_client.session_token else None
-        f_rooms = self._online_pool.submit(self.online_client.list_rooms)
-        f_lb = self._online_pool.submit(self.online_client.leaderboard, 160, "all") if need_slow else None
-        f_matches = self._online_pool.submit(self.online_client.recent_matches, 20) if need_slow else None
+        # Always keep heavy leaderboard/matches off the critical polling path!
+        self._trigger_slow_online_refresh(force=force_full)
+
+        # Lightweight fast-path polls over Keep-Alive HTTPS (profile + status + rooms)
+        f_status = self._online_pool.submit(self.online_client.server_status, 6.0)
+        f_prof = self._online_pool.submit(self.online_client.profile, 6.0) if self.online_client.session_token else None
+        need_rooms = force_full or (now - float(self._online_cache.get("last_rooms_ts") or 0.0)) >= 3.5
+        f_rooms = self._online_pool.submit(self.online_client.list_rooms, "", False, 6.0) if need_rooms else None
 
         srv_st = f_status.result()
-        connected = bool(srv_st.get("ok"))
-        prof = (f_prof.result() if f_prof is not None else {}) if connected else {}
-        # Transparent silent re-auth if server restarted / session expired (prevents stuck '登录中...'!)
-        if connected and self.online_client.session_token and not prof.get("ok"):
-            try:
-                re_res = self.online_client.login()
-                if re_res.get("ok"):
-                    prof = self.online_client.profile()
-                    need_slow = True
-                    f_lb = self._online_pool.submit(self.online_client.leaderboard, 160, "all")
-                    f_matches = self._online_pool.submit(self.online_client.recent_matches, 20)
-            except Exception:
-                pass
-        rooms_res = f_rooms.result() if connected else {}
-        if connected and need_slow and f_lb is not None and f_matches is not None:
-            lb_res = f_lb.result()
-            matches_res = f_matches.result()
-            if lb_res.get("ok"):
-                self._online_cache["leaderboard"] = lb_res.get("leaderboard") or []
-                self._online_cache["leaderboard_counts"] = lb_res.get("counts") or {"all": 0, "human": 0, "ai": 0}
-                self._online_cache["my_rank"] = lb_res.get("my_rank")
-            if matches_res.get("ok"):
-                self._online_cache["recent_matches"] = matches_res.get("matches") or []
-            self._online_cache["url"] = self.online_server_url
-            self._online_cache["ts"] = now
-        elif not connected:
-            self._online_cache["leaderboard"] = []
-            self._online_cache["leaderboard_counts"] = {"all": 0, "human": 0, "ai": 0}
-            self._online_cache["my_rank"] = None
-            self._online_cache["recent_matches"] = []
+        prof = f_prof.result() if f_prof is not None else {}
+        rooms_res = f_rooms.result() if f_rooms is not None else {}
+
+        # NEVER discard a valid profile (e.g. containing active_match!) just because server_status had a hiccup!
+        if srv_st.get("ok"):
+            self._online_cache["last_status"] = srv_st
+            self._online_cache["last_status_ts"] = now
+        if prof.get("ok"):
+            self._online_cache["last_prof"] = prof
+            self._online_cache["last_prof_ts"] = now
+        if rooms_res.get("ok"):
+            self._online_cache["last_rooms"] = rooms_res.get("rooms") or []
+            self._online_cache["last_rooms_ts"] = now
+
+        connected = bool(srv_st.get("ok") or prof.get("ok") or rooms_res.get("ok"))
+        # Brief grace window (12s) for single-packet transient Cloudflare hiccups so UI doesn't flicker to 0 rooms / offline
+        eff_status = srv_st if srv_st.get("ok") else (
+            self._online_cache.get("last_status")
+            if (connected or (now - float(self._online_cache.get("last_status_ts") or 0.0)) < 12.0)
+            else None
+        )
+        auth_failed = bool(
+            (not self.online_client.session_token)
+            or (prof.get("http_status") == 401)
+        )
+        eff_prof = prof if prof.get("ok") else (
+            self._online_cache.get("last_prof")
+            if (not auth_failed and (now - float(self._online_cache.get("last_prof_ts") or 0.0)) < 12.0)
+            else {}
+        )
+        if not isinstance(eff_prof, dict):
+            eff_prof = {}
+        logged_in = bool(eff_prof.get("ok"))
+        eff_connected = bool(connected or eff_status is not None)
+
+        if logged_in:
+            if eff_prof.get("in_ranked_queue") or eff_prof.get("room"):
+                self._session_waiting_for_match = True
+            elif not eff_prof.get("active_match"):
+                self._session_waiting_for_match = False
+
+        # Symmetric backend auto-launch for waiters (Ranked P0 & Custom Room Guest):
+        # Launches yyh_hd.dll immediately on the Python backend just like P1 & Room Host,
+        # immune to Electron background throttling, stateSeq discards, or UI render glitches!
+        am = eff_prof.get("active_match") if logged_in else None
+        if isinstance(am, dict) and am.get("match_id"):
+            am_id = str(am["match_id"])
+            am_age = float(am.get("age_sec") if am.get("age_sec") is not None else 0.0)
+            am_seat = int(am.get("local_seat", -1))
+            if (
+                not am.get("settled")
+                and am_seat >= 0
+                and am_age <= 45.0
+                and not self.netplay_state.get("running")
+                and am_id not in self._launched_match_ids
+                and (self._session_waiting_for_match or am_age <= 20.0)
+            ):
+                lres = self.launch_netplay_match(am)
+                if not lres.get("ok"):
+                    self.netplay_state["error"] = str(lres.get("error") or "启动联机窗口失败")
 
         if self._online_cache.get("mods_rev") != self.asset_rev:
             self._online_cache["local_mods"] = self._local_gameplay_mod_manifest(include_mods=True)
@@ -1327,18 +1415,19 @@ class UnifiedLauncherController:
         return {
             "ok": True,
             "server_url": self.online_server_url,
-            "server_online": connected,
-            "server_status": srv_st if connected else None,
-            "logged_in": bool(prof.get("ok")),
+            "server_online": eff_connected,
+            "server_status": eff_status,
+            "logged_in": logged_in,
+            "auth_required": auth_failed,
             "identity": {
                 "player_id": self.online_client.identity.get("player_id"),
                 "nickname": self.online_client.identity.get("nickname"),
             },
-            "player": prof.get("player") if prof.get("ok") else None,
-            "room": prof.get("room") if prof.get("ok") else None,
-            "in_ranked_queue": bool(prof.get("in_ranked_queue")) if prof.get("ok") else False,
-            "active_match": prof.get("active_match") if prof.get("ok") else None,
-            "rooms": rooms_res.get("rooms") or [],
+            "player": eff_prof.get("player") if logged_in else None,
+            "room": eff_prof.get("room") if logged_in else None,
+            "in_ranked_queue": bool(eff_prof.get("in_ranked_queue")) if logged_in else False,
+            "active_match": am,
+            "rooms": list(self._online_cache.get("last_rooms") or []) if eff_connected else [],
             "leaderboard": list(self._online_cache.get("leaderboard") or []),
             "leaderboard_counts": dict(self._online_cache.get("leaderboard_counts") or {"all": 0, "human": 0, "ai": 0}),
             "my_rank": self._online_cache.get("my_rank"),
@@ -1541,7 +1630,8 @@ class UnifiedLauncherController:
             ai_port=ai_port,
             rom_cpu_diff=rom_cpu_diff,
         )
-        proc = npc.spawn_netplay_process(cfg_path, python_exe=sys.executable)
+        log_path = Path(tempfile.gettempdir()) / f"yyh_net_log_{mid}_s{seat}.txt"
+        proc = npc.spawn_netplay_process(cfg_path, python_exe=sys.executable, log_path=log_path)
         self.netplay_proc = proc
         self.netplay_state = {
             "running": True,
@@ -1556,14 +1646,25 @@ class UnifiedLauncherController:
 
         def _monitor() -> None:
             try:
-                proc.wait()
+                rc = proc.wait()
                 res_obj = None
                 if res_path.is_file():
                     try:
                         res_obj = json.loads(res_path.read_text(encoding="utf-8"))
                     except Exception:
                         res_obj = None
-                if res_obj is None and is_local_ai:
+                err_tail = ""
+                if res_obj is None and rc != 0:
+                    try:
+                        if log_path.is_file():
+                            lines = [ln.strip() for ln in log_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                            err_tail = " | ".join(lines[-3:])[:260]
+                    except Exception:
+                        err_tail = ""
+                    self.netplay_state["error"] = f"联机对战窗口异常退出 (code={rc}){(': ' + err_tail) if err_tail else ''}"
+                    if is_local_ai or (not match.get("lan_direct")):
+                        res_obj = {"match_id": mid, "status": "aborted", "confirmed_frames": 0, "error": err_tail}
+                elif res_obj is None and is_local_ai:
                     # Process terminated abruptly without writing JSON -> report abort for Anti-SL settlement
                     res_obj = {"match_id": mid, "status": "aborted", "confirmed_frames": 0}
                 self.netplay_state["last_result"] = res_obj
@@ -1571,10 +1672,11 @@ class UnifiedLauncherController:
                     claim_dc = res_obj.get("status") in ("disconnect", "handshake_timeout", "aborted")
                     rep = self.online_client.report_match(mid, res_obj, claim_disconnect=claim_dc)
                     self.netplay_state["last_settlement"] = rep.get("settlement") or rep
-                    self.netplay_state["status"] = str(res_obj.get("status") or "finished")
+                    self.netplay_state["status"] = "error" if (rc != 0 and err_tail) else str(res_obj.get("status") or "finished")
                     self._online_cache["ts"] = 0.0
+                    self._trigger_slow_online_refresh(force=True)
                 else:
-                    self.netplay_state["status"] = str((res_obj or {}).get("status") or "closed")
+                    self.netplay_state["status"] = "error" if (rc != 0 and err_tail) else str((res_obj or {}).get("status") or "closed")
                 self.netplay_state["running"] = False
             except Exception as exc:
                 self.netplay_state["running"] = False
@@ -1701,19 +1803,36 @@ class UnifiedLauncherController:
         upd_mod = pva._get_updater_mod()
         if upd_mod is None:
             return
-        upd_cfg = upd_mod.normalize_update_settings(self.settings.get("update"))
-        if not upd_cfg.get("auto_check", True):
-            return
-        last_ts = float(upd_cfg.get("last_check_ts") or 0.0)
-        if time.time() - last_ts < float(upd_mod.AUTO_CHECK_INTERVAL_SEC):
-            return
+
+        periodic_sec = float(getattr(upd_mod, "PERIODIC_CHECK_INTERVAL_SEC", 30 * 60))
 
         def _bg() -> None:
+            # 1. Startup silent check (5-minute cooldown so new releases appear promptly on reopen)
             time.sleep(3.5)
             try:
-                self.check_for_updates(silent=True)
+                upd_cfg = upd_mod.normalize_update_settings(self.settings.get("update"))
+                last_ts = float(upd_cfg.get("last_check_ts") or 0.0)
+                if upd_cfg.get("auto_check", True) and (time.time() - last_ts >= float(upd_mod.AUTO_CHECK_INTERVAL_SEC)):
+                    self.check_for_updates(silent=True)
             except Exception:
                 pass
+
+            # 2. Periodic in-session silent check every 30 minutes while launcher stays open
+            while True:
+                time.sleep(periodic_sec)
+                try:
+                    upd_cfg = upd_mod.normalize_update_settings(self.settings.get("update"))
+                    if not upd_cfg.get("auto_check", True):
+                        continue
+                    with self.update_lock:
+                        st = str(self.update_state.get("status") or "idle")
+                    if st in ("checking", "downloading", "applying", "applied"):
+                        continue
+                    if self.netplay_state.get("running") or self.battle_state.get("running"):
+                        continue
+                    self.check_for_updates(silent=True)
+                except Exception:
+                    pass
 
         threading.Thread(target=_bg, daemon=True, name="yyh-silent-update-check").start()
 
@@ -1859,6 +1978,20 @@ class UnifiedLauncherController:
         return {"ok": True}
 
     def shutdown_all(self) -> None:
+        # Best-effort fast leave/cancel so closing Electron never leaves ghost ranked queues or rooms
+        if self.online_client.session_token:
+            def _cleanup_online() -> None:
+                try:
+                    self.online_client.cancel_ranked(timeout=1.2)
+                except Exception:
+                    pass
+                try:
+                    self.online_client.leave_room(timeout=1.2)
+                except Exception:
+                    pass
+            th = threading.Thread(target=_cleanup_online, daemon=True)
+            th.start()
+            th.join(timeout=1.5)
         self.stop_battle()
         self.stop_replay_viewer()
         self.stop_netplay()
@@ -2268,6 +2401,9 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                     payload["rom_crc32"] = rom_crc
                     payload["mod_manifest"] = ctrl._local_gameplay_mod_manifest(include_mods=use_mods)
                     res = ctrl.online_client.create_room(**payload)
+                    if res.get("ok"):
+                        ctrl._session_waiting_for_match = True
+                        ctrl._online_cache["last_rooms_ts"] = 0.0
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 
@@ -2280,6 +2416,9 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                     payload["rom_crc32"] = rom_crc
                     payload["mod_manifest"] = ctrl._local_gameplay_mod_manifest(include_mods=use_mods)
                     res = ctrl.online_client.join_room(**payload)
+                    if res.get("ok"):
+                        ctrl._session_waiting_for_match = True
+                        ctrl._online_cache["last_rooms_ts"] = 0.0
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 
@@ -2292,7 +2431,9 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                     return
 
                 if path == "/api/v1/online/rooms/leave":
+                    ctrl._session_waiting_for_match = False
                     res = ctrl.online_client.leave_room()
+                    ctrl._online_cache["last_rooms_ts"] = 0.0
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 
@@ -2315,6 +2456,8 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                     res = ctrl.online_client.queue_ranked(**payload)
                     if res.get("ok") and res.get("matched") and res.get("match"):
                         res["launch"] = ctrl.launch_netplay_match(res["match"])
+                    elif res.get("ok"):
+                        ctrl._session_waiting_for_match = True
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 
@@ -2335,6 +2478,7 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                     return
 
                 if path == "/api/v1/online/ranked/cancel":
+                    ctrl._session_waiting_for_match = False
                     res = ctrl.online_client.cancel_ranked()
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return

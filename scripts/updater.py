@@ -58,7 +58,9 @@ DEFAULT_R2_BASE_URL = "https://updates.yyh-ai.com"
 # Managed by `python scripts/build_update_release.py init-key --write-pubkey`.
 DEFAULT_PUBLIC_KEY_HEX = "8e8e530eb625c62af8d445d6d13df39176a5b18886057ad81c0a735f2004cac9"
 
-AUTO_CHECK_INTERVAL_SEC = 12 * 3600  # Silent background check cooldown (12h)
+AUTO_CHECK_INTERVAL_SEC = 5 * 60       # Startup silent check cooldown (5 min)
+PERIODIC_CHECK_INTERVAL_SEC = 30 * 60  # In-session periodic silent check (30 min)
+MANIFEST_CDN_RETRIES = 2               # Auto-retries for updates.yyh-ai.com / CDN before GitHub fallback
 MANIFEST_TIMEOUT_SEC = 10
 DOWNLOAD_TIMEOUT_SEC = 25
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024        # 2 MB
@@ -533,34 +535,49 @@ def fetch_verified_manifest(
     ctx = _ssl_context()
 
     for src in sources:
-        url = src.manifest_url()
-        try:
-            validate_update_url(url)
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "User-Agent": USER_AGENT,
-                    "Accept": "application/json",
-                    "Cache-Control": "no-cache",
-                    "Pragma": "no-cache",
-                },
-            )
-            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-                raw = resp.read(MAX_MANIFEST_BYTES + 1)
-                if len(raw) > MAX_MANIFEST_BYTES:
-                    raise ValueError("Manifest exceeds 2 MB limit.")
-            manifest = json.loads(raw.decode("utf-8"))
-            if not isinstance(manifest, dict):
-                raise ValueError("Manifest root must be a JSON object.")
-            if int(manifest.get("schema_version") or 0) != 1:
-                raise ValueError(f"Unsupported manifest schema_version: {manifest.get('schema_version')!r}")
+        base_url = src.manifest_url()
+        max_attempts = (1 + MANIFEST_CDN_RETRIES) if src.kind in ("r2", "direct_manifest") else 1
+        last_exc: Exception | None = None
+        for attempt in range(max_attempts):
+            try:
+                validate_update_url(base_url)
+                if src.kind in ("r2", "direct_manifest"):
+                    sep = "&" if "?" in base_url else "?"
+                    url = f"{base_url}{sep}t={int(time.time() * 1000)}"
+                else:
+                    url = base_url
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": USER_AGENT,
+                        "Accept": "application/json",
+                        "Cache-Control": "no-cache, no-store",
+                        "Pragma": "no-cache",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                    raw = resp.read(MAX_MANIFEST_BYTES + 1)
+                    if len(raw) > MAX_MANIFEST_BYTES:
+                        raise ValueError("Manifest exceeds 2 MB limit.")
+                manifest = json.loads(raw.decode("utf-8"))
+                if not isinstance(manifest, dict):
+                    raise ValueError("Manifest root must be a JSON object.")
+                if int(manifest.get("schema_version") or 0) != 1:
+                    raise ValueError(f"Unsupported manifest schema_version: {manifest.get('schema_version')!r}")
 
-            ok, sig_msg = verify_manifest_signature(manifest, public_key_hex)
-            if not ok:
-                raise ValueError(f"Security rejection: {sig_msg}")
-            return manifest, src, sig_msg
-        except Exception as exc:
-            errors.append(f"[{src.name}] {exc}")
+                ok, sig_msg = verify_manifest_signature(manifest, public_key_hex)
+                if not ok:
+                    raise ValueError(f"Security rejection: {sig_msg}")
+                return manifest, src, sig_msg
+            except Exception as exc:
+                last_exc = exc
+                # Never retry cryptographic or schema rejections on the same source
+                if isinstance(exc, ValueError) and ("Security rejection" in str(exc) or "Unsupported manifest" in str(exc)):
+                    break
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.6 * (attempt + 1))
+        if last_exc is not None:
+            errors.append(f"[{src.name}] {last_exc}")
 
     raise RuntimeError("All update sources failed:\n" + "\n".join(errors))
 

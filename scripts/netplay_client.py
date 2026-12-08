@@ -11,12 +11,18 @@ Handles:
 from __future__ import annotations
 
 import ctypes
+import gzip
 import hashlib
+import http.client
 import json
 import os
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -101,114 +107,213 @@ class NetplayClient:
         self.session_token: str = ""
         self.player: dict[str, Any] | None = None
         self.relay_info: dict[str, Any] = {}
+        self._auth_lock = threading.RLock()
+        self._ssl_ctx = ssl.create_default_context()
+        self._tls_local = threading.local()
+
+    def _get_conn_map(self) -> dict[tuple[str, str, int], tuple[http.client.HTTPConnection, float]]:
+        cmap = getattr(self._tls_local, "conns", None)
+        if cmap is None:
+            cmap = {}
+            self._tls_local.conns = cmap
+        return cmap
+
+    def _drop_conn(self, key: tuple[str, str, int]) -> None:
+        cmap = self._get_conn_map()
+        ent = cmap.pop(key, None)
+        if ent is not None:
+            try:
+                ent[0].close()
+            except Exception:
+                pass
 
     def _http(self, method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 8.0) -> dict[str, Any]:
         url = f"{self.server_url}{path}"
+        parsed = urllib.parse.urlsplit(url)
+        scheme = (parsed.scheme or "https").lower()
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if scheme == "https" else 80)
+        req_path = parsed.path or "/"
+        if parsed.query:
+            req_path = f"{req_path}?{parsed.query}"
+
         headers = {
             "Accept": "application/json",
-            "User-Agent": "YYH-AI-NetClient/1.0",
+            "Accept-Encoding": "gzip",
+            "Connection": "keep-alive",
+            "User-Agent": "YYH-AI-NetClient/1.1",
         }
-        if self.session_token:
-            headers["X-Session-Token"] = self.session_token
-        data_bytes = None
+        tok = self.session_token
+        if tok:
+            headers["X-Session-Token"] = tok
+        data_bytes: bytes | None = None
         if body is not None:
             headers["Content-Type"] = "application/json"
             data_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace")
+
+        key = (scheme, host, port)
+        cmap = self._get_conn_map()
+
+        for attempt in range(2):
+            ent = cmap.get(key)
+            reused = False
+            conn: http.client.HTTPConnection | None = None
+            now_m = time.monotonic()
+            if ent is not None and (now_m - ent[1]) < 25.0:
+                conn = ent[0]
+                conn.timeout = timeout
+                reused = True
+            else:
+                if ent is not None:
+                    self._drop_conn(key)
+                if scheme == "https":
+                    conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=self._ssl_ctx)
+                else:
+                    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+
             try:
-                err_obj = json.loads(raw)
-                err_obj.setdefault("http_status", e.code)
-                return err_obj
-            except Exception:
-                return {"ok": False, "error": f"HTTP {e.code}: {raw[:200]}", "http_status": e.code}
-        except Exception as e:
-            return {"ok": False, "error": f"无法连接联机服务器 ({self.server_url}): {e}"}
+                conn.request(method, req_path, body=data_bytes, headers=headers)
+                resp = conn.getresponse()
+                raw_bytes = resp.read()
+                status = int(resp.status)
+                enc = (resp.getheader("Content-Encoding") or "").lower()
+                conn_hdr = (resp.getheader("Connection") or "").lower()
+                if resp.will_close or conn_hdr == "close":
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    cmap.pop(key, None)
+                else:
+                    cmap[key] = (conn, time.monotonic())
 
-    def server_status(self) -> dict[str, Any]:
-        return self._http("GET", "/api/net/status")
+                if enc == "gzip" and raw_bytes:
+                    try:
+                        raw_bytes = gzip.decompress(raw_bytes)
+                    except Exception:
+                        pass
+                raw = raw_bytes.decode("utf-8", errors="replace")
+                if status >= 400:
+                    try:
+                        err_obj = json.loads(raw)
+                        if isinstance(err_obj, dict):
+                            err_obj.setdefault("ok", False)
+                            err_obj.setdefault("http_status", status)
+                            return err_obj
+                    except Exception:
+                        pass
+                    return {"ok": False, "error": f"HTTP {status}: {raw[:200]}", "http_status": status}
+                return json.loads(raw)
+            except (http.client.HTTPException, ConnectionError, BrokenPipeError, OSError) as e:
+                self._drop_conn(key)
+                if reused and attempt == 0:
+                    continue
+                return {"ok": False, "error": f"无法连接联机服务器 ({self.server_url}): {e}", "network_error": True}
+            except Exception as e:
+                self._drop_conn(key)
+                return {"ok": False, "error": f"无法连接联机服务器 ({self.server_url}): {e}", "network_error": True}
+        return {"ok": False, "error": f"无法连接联机服务器 ({self.server_url})", "network_error": True}
 
-    def login(self, nickname: str | None = None) -> dict[str, Any]:
-        # Nickname is deterministically derived from Ed25519 player_id on both client and server
-        nick = derive_player_nickname(self.identity.get("player_id") or "")
-        self.identity["nickname"] = nick
-        try:
-            self.identity_path.write_text(json.dumps(self.identity, indent=2, ensure_ascii=False), encoding="utf-8")
-        except Exception:
-            pass
-
-        pub_hex = self.identity["public_key_hex"]
-        seed_b = bytes.fromhex(self.identity["seed_hex"])
-        chal = self._http("POST", "/api/net/auth/challenge", {"public_key_hex": pub_hex})
-        if not chal.get("ok"):
-            return chal
-        nonce = chal["nonce"]
-        sig = uc.sign(seed_b, LOGIN_SIGN_DOMAIN + f"{nonce}:{nick}".encode("utf-8"))
-        res = self._http("POST", "/api/net/auth/login", {
-            "public_key_hex": pub_hex,
-            "nonce": nonce,
-            "nickname": nick,
-            "signature_hex": sig.hex(),
-        })
-        if res.get("ok"):
-            self.session_token = str(res["session_token"])
-            self.player = res["player"]
-            self.relay_info = res.get("relay") or {}
-            if self.player and self.player.get("nickname"):
-                self.identity["nickname"] = str(self.player["nickname"])
+    def _http_auth(self, method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 8.0) -> dict[str, Any]:
+        """Authenticated request: auto-logs in if token empty and retries ONCE strictly on HTTP 401."""
+        if not self.session_token:
+            with self._auth_lock:
+                if not self.session_token:
+                    lres = self.login()
+                    if not lres.get("ok"):
+                        return lres
+        used_tok = self.session_token
+        res = self._http(method, path, body, timeout=timeout)
+        if not res.get("ok") and res.get("http_status") == 401:
+            with self._auth_lock:
+                if self.session_token == used_tok:
+                    lres = self.login()
+                    if not lres.get("ok"):
+                        return res
+            res = self._http(method, path, body, timeout=timeout)
         return res
 
-    def profile(self) -> dict[str, Any]:
-        res = self._http("GET", "/api/net/profile")
+    def server_status(self, timeout: float = 6.0) -> dict[str, Any]:
+        return self._http("GET", "/api/net/status", timeout=timeout)
+
+    def login(self, nickname: str | None = None) -> dict[str, Any]:
+        with self._auth_lock:
+            # Nickname is deterministically derived from Ed25519 player_id on both client and server
+            nick = derive_player_nickname(self.identity.get("player_id") or "")
+            self.identity["nickname"] = nick
+            try:
+                self.identity_path.write_text(json.dumps(self.identity, indent=2, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+
+            pub_hex = self.identity["public_key_hex"]
+            seed_b = bytes.fromhex(self.identity["seed_hex"])
+            chal = self._http("POST", "/api/net/auth/challenge", {"public_key_hex": pub_hex})
+            if not chal.get("ok"):
+                return chal
+            nonce = chal["nonce"]
+            sig = uc.sign(seed_b, LOGIN_SIGN_DOMAIN + f"{nonce}:{nick}".encode("utf-8"))
+            res = self._http("POST", "/api/net/auth/login", {
+                "public_key_hex": pub_hex,
+                "nonce": nonce,
+                "nickname": nick,
+                "signature_hex": sig.hex(),
+            })
+            if res.get("ok"):
+                self.session_token = str(res["session_token"])
+                self.player = res["player"]
+                self.relay_info = res.get("relay") or {}
+                if self.player and self.player.get("nickname"):
+                    self.identity["nickname"] = str(self.player["nickname"])
+            return res
+
+    def profile(self, timeout: float = 6.0) -> dict[str, Any]:
+        res = self._http_auth("GET", "/api/net/profile", timeout=timeout)
         if res.get("ok") and res.get("player"):
             self.player = res["player"]
         return res
 
-    def list_rooms(self, mode: str = "", vanilla_only: bool = False) -> dict[str, Any]:
+    def list_rooms(self, mode: str = "", vanilla_only: bool = False, timeout: float = 6.0) -> dict[str, Any]:
         qs = urllib.parse.urlencode({
             k: v for k, v in [("mode", mode), ("vanilla_only", "1" if vanilla_only else "")] if v
         })
-        return self._http("GET", f"/api/net/rooms{'?' + qs if qs else ''}")
+        return self._http("GET", f"/api/net/rooms{'?' + qs if qs else ''}", timeout=timeout)
 
     def create_room(self, **kwargs: Any) -> dict[str, Any]:
-        return self._http("POST", "/api/net/rooms/create", kwargs)
+        return self._http_auth("POST", "/api/net/rooms/create", kwargs)
 
     def join_room(self, **kwargs: Any) -> dict[str, Any]:
-        return self._http("POST", "/api/net/rooms/join", kwargs)
+        return self._http_auth("POST", "/api/net/rooms/join", kwargs)
 
     def update_room(self, **kwargs: Any) -> dict[str, Any]:
-        return self._http("POST", "/api/net/rooms/update", kwargs)
+        return self._http_auth("POST", "/api/net/rooms/update", kwargs)
 
-    def leave_room(self) -> dict[str, Any]:
-        return self._http("POST", "/api/net/rooms/leave", {})
+    def leave_room(self, timeout: float = 8.0) -> dict[str, Any]:
+        return self._http_auth("POST", "/api/net/rooms/leave", {}, timeout=timeout)
 
     def start_room(self) -> dict[str, Any]:
-        return self._http("POST", "/api/net/rooms/start", {})
+        return self._http_auth("POST", "/api/net/rooms/start", {})
 
     def queue_ranked(self, **kwargs: Any) -> dict[str, Any]:
-        return self._http("POST", "/api/net/ranked/queue", kwargs)
+        return self._http_auth("POST", "/api/net/ranked/queue", kwargs)
 
     def start_ranked_ai(self, **kwargs: Any) -> dict[str, Any]:
-        return self._http("POST", "/api/net/ranked/ai_start", kwargs)
+        return self._http_auth("POST", "/api/net/ranked/ai_start", kwargs)
 
-    def cancel_ranked(self) -> dict[str, Any]:
-        return self._http("POST", "/api/net/ranked/cancel", {})
+    def cancel_ranked(self, timeout: float = 8.0) -> dict[str, Any]:
+        return self._http_auth("POST", "/api/net/ranked/cancel", {}, timeout=timeout)
 
     def ranked_status(self) -> dict[str, Any]:
-        return self._http("GET", "/api/net/ranked/status")
+        return self._http_auth("GET", "/api/net/ranked/status")
 
-    def leaderboard(self, limit: int = 160, kind: str = "all") -> dict[str, Any]:
-        return self._http("GET", f"/api/net/leaderboard?limit={limit}&kind={urllib.parse.quote(kind)}")
+    def leaderboard(self, limit: int = 160, kind: str = "all", timeout: float = 10.0) -> dict[str, Any]:
+        return self._http("GET", f"/api/net/leaderboard?limit={limit}&kind={urllib.parse.quote(kind)}", timeout=timeout)
 
-    def recent_matches(self, limit: int = 20) -> dict[str, Any]:
-        return self._http("GET", f"/api/net/matches?limit={limit}")
+    def recent_matches(self, limit: int = 20, timeout: float = 10.0) -> dict[str, Any]:
+        return self._http("GET", f"/api/net/matches?limit={limit}", timeout=timeout)
 
     def report_match(self, match_id: str, report: dict[str, Any], claim_disconnect: bool = False) -> dict[str, Any]:
-        return self._http("POST", "/api/net/match/report", {
+        return self._http_auth("POST", "/api/net/match/report", {
             "match_id": match_id,
             "report": report,
             "claim_disconnect": claim_disconnect,
@@ -258,6 +363,20 @@ def write_netplay_cfg(
         use_p2p = (raw_transport == "p2p") and bool(peer_ip) and (peer_port > 0)
         eff_transport = "p2p" if use_p2p else "relay"
 
+    raw_relay_host = str(match.get("relay_host") or "127.0.0.1").strip()
+    relay_port = int(match.get("relay_port") or 19991)
+    resolved_relay_ip = raw_relay_host
+    if eff_transport == "relay" and raw_relay_host:
+        try:
+            socket.inet_aton(raw_relay_host)
+        except OSError:
+            try:
+                infos = socket.getaddrinfo(raw_relay_host, relay_port, socket.AF_INET, socket.SOCK_DGRAM)
+                if infos:
+                    resolved_relay_ip = str(infos[0][4][0])
+            except Exception:
+                resolved_relay_ip = raw_relay_host
+
     lines = [
         f"rom={rom_path.resolve()}",
         f"match_id={match['match_id']}",
@@ -277,8 +396,8 @@ def write_netplay_cfg(
         f"bind_port={bind_port}",
         f"peer_ip={peer_ip or '127.0.0.1'}",
         f"peer_port={peer_port or 19993}",
-        f"relay_ip={match.get('relay_host', '127.0.0.1')}",
-        f"relay_port={match.get('relay_port', 19991)}",
+        f"relay_ip={resolved_relay_ip}",
+        f"relay_port={relay_port}",
         f"zoom={zoom}",
         f"sound={1 if sound_on else 0}",
         f"chromeless={1 if chromeless else 0}",
@@ -329,14 +448,31 @@ def spawn_netplay_process(
     cfg_path: Path,
     python_exe: str | None = None,
     headless: bool = False,
+    log_path: Path | None = None,
 ) -> subprocess.Popen[bytes]:
     """Launch yyh_hd.dll in an isolated Python child process (pure-DLL zero-EXE)."""
     exe = python_exe or sys.executable
     env = os.environ.copy()
     if headless:
         env["YYH_HEADLESS"] = "1"
-    return subprocess.Popen(
-        [exe, str(Path(__file__).resolve()), "--run-net-dll", str(cfg_path.resolve())],
-        cwd=str(ROOT),
-        env=env,
-    )
+    stderr_target: Any = None
+    log_fp = None
+    if log_path is not None:
+        try:
+            log_fp = open(log_path, "wb")
+            stderr_target = log_fp
+        except Exception:
+            stderr_target = None
+    try:
+        return subprocess.Popen(
+            [exe, str(Path(__file__).resolve()), "--run-net-dll", str(cfg_path.resolve())],
+            cwd=str(ROOT),
+            env=env,
+            stderr=stderr_target,
+        )
+    finally:
+        if log_fp is not None:
+            try:
+                log_fp.close()
+            except Exception:
+                pass

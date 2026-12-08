@@ -163,6 +163,9 @@ class LobbyRoom:
         return d
 
 
+QUEUE_HEARTBEAT_TTL_SEC = 18.0
+
+
 @dataclass
 class RankedQueueEntry:
     player_id: str
@@ -174,6 +177,7 @@ class RankedQueueEntry:
     input_delay: int
     yellow_card: bool
     enqueued_at: float = field(default_factory=time.time)
+    last_heartbeat_at: float = field(default_factory=time.time)
 
 
 class OnlineLobbyServer:
@@ -696,14 +700,30 @@ class OnlineLobbyServer:
         p = self._auth_player(request)
         if not p:
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
-        room_id = self.player_room.get(p["player_id"])
-        match_id = self.player_active_match.get(p["player_id"])
+        pid = p["player_id"]
+        q_ent = self.ranked_queue.get(pid)
+        if q_ent is not None:
+            q_ent.last_heartbeat_at = time.time()
+        room_id = self.player_room.get(pid)
+        match_id = self.player_active_match.get(pid)
+        am_payload = self._build_client_match_payload(match_id, pid) if match_id else None
+        if am_payload and match_id:
+            rec = self.active_matches.get(match_id)
+            if rec is not None:
+                delivered = rec.setdefault("_delivered_pids", set())
+                if pid not in delivered:
+                    delivered.add(pid)
+                    print(
+                        f"[YYH-MATCH] PROFILE_ACTIVE_MATCH match={match_id} seat={am_payload.get('local_seat')} "
+                        f"player={p['nickname']} age={am_payload.get('age_sec')}s settled={am_payload.get('settled')}",
+                        flush=True,
+                    )
         return web.json_response({
             "ok": True,
             "player": p,
             "room": self.rooms[room_id].to_detail() if (room_id and room_id in self.rooms) else None,
-            "in_ranked_queue": p["player_id"] in self.ranked_queue,
-            "active_match": self._build_client_match_payload(match_id, p["player_id"]) if match_id else None,
+            "in_ranked_queue": pid in self.ranked_queue,
+            "active_match": am_payload,
         })
 
     # ---- Lobby & Custom Rooms -----------------------------------------------
@@ -902,26 +922,26 @@ class OnlineLobbyServer:
         # Seat updates (fighter / ready / team)
         seat_obj = next((s for s in room.seats if s.player_id == pid), None)
         if seat_obj is not None and room.status == "waiting":
-            if "fighter_id" in body:
+            if body.get("fighter_id") is not None:
                 fid = int(body["fighter_id"])
                 if 1 <= fid <= 11:
                     seat_obj.fighter_id = fid
-            if "ready" in body:
+            if "ready" in body and body["ready"] is not None:
                 seat_obj.ready = bool(body["ready"])
-            if "team" in body and room.mode == "2v2":
+            if body.get("team") is not None and room.mode == "2v2":
                 tm = int(body["team"])
                 if tm in (1, 2):
                     seat_obj.team = tm
 
         # Host-only room settings
         if pid == room.host_id and room.status == "waiting":
-            if "stage" in body:
+            if body.get("stage") is not None:
                 st = int(body["stage"])
                 if 0 <= st <= 14 and (st & 1) == 0:
                     room.stage = st
-            if "rounds_to_win" in body:
+            if body.get("rounds_to_win") is not None:
                 room.rounds_to_win = max(1, min(5, int(body["rounds_to_win"])))
-            if "input_delay" in body:
+            if body.get("input_delay") is not None:
                 room.input_delay = max(0, min(6, int(body["input_delay"])))
 
         await self._push_to_room(room, "room_updated", room.to_detail())
@@ -1019,7 +1039,13 @@ class OnlineLobbyServer:
             await self._leave_room_internal(pid)
         if pid in self.player_active_match:
             mid = self.player_active_match[pid]
-            return web.json_response({"ok": True, "matched": True, "match": self._build_client_match_payload(mid, pid)})
+            am_cur = self._build_client_match_payload(mid, pid)
+            print(
+                f"[YYH-MATCH] QUEUE_RESUME_ACTIVE player={p['nickname']} match={mid} "
+                f"seat={(am_cur or {}).get('local_seat')} age={(am_cur or {}).get('age_sec')}s",
+                flush=True,
+            )
+            return web.json_response({"ok": True, "matched": True, "match": am_cur})
 
         body = await request.json()
         rom_crc = str(body.get("rom_crc32") or "").strip().upper()
@@ -1051,6 +1077,8 @@ class OnlineLobbyServer:
         self.conn.execute("UPDATE players SET favorite_fighter = ? WHERE player_id = ?", (fighter_id, pid))
         self.conn.commit()
 
+        now_q = time.time()
+        self._prune_stale_ranked_queue(now_q)
         self.ranked_queue[pid] = RankedQueueEntry(
             player_id=pid,
             nickname=p["nickname"],
@@ -1060,6 +1088,13 @@ class OnlineLobbyServer:
             rounds_to_win=rtw,
             input_delay=delay,
             yellow_card=p["yellow_card"],
+            enqueued_at=now_q,
+            last_heartbeat_at=now_q,
+        )
+        print(
+            f"[YYH-MATCH] QUEUE_JOIN player={p['nickname']} fighter={fighter_id} elo={p['elo']} "
+            f"region={region} delay={delay} qsize={len(self.ranked_queue)}",
+            flush=True,
         )
         # Try immediate pairing without waiting for the next 0.5s tick!
         await self._run_matchmaking_pass()
@@ -1079,7 +1114,12 @@ class OnlineLobbyServer:
         p = self._auth_player(request)
         if not p:
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
-        self.ranked_queue.pop(p["player_id"], None)
+        removed = self.ranked_queue.pop(p["player_id"], None)
+        print(
+            f"[YYH-MATCH] QUEUE_CANCEL player={p['nickname']} was_in_queue={removed is not None} "
+            f"qsize={len(self.ranked_queue)}",
+            flush=True,
+        )
         return web.json_response({"ok": True, "queue_size": len(self.ranked_queue)})
 
     def _pick_nearby_ranked_ai(self, human_id: str, human_elo: int) -> dict[str, Any] | None:
@@ -1255,6 +1295,8 @@ class OnlineLobbyServer:
             mid = self.player_active_match[pid]
             return web.json_response({"ok": True, "queued": False, "matched": True, "match": self._build_client_match_payload(mid, pid)})
         ent = self.ranked_queue.get(pid)
+        if ent is not None:
+            ent.last_heartbeat_at = time.time()
         return web.json_response({
             "ok": True,
             "queued": ent is not None,
@@ -1263,10 +1305,30 @@ class OnlineLobbyServer:
             "queue_size": len(self.ranked_queue),
         })
 
+    def _prune_stale_ranked_queue(self, now: float | None = None) -> int:
+        """Evict ghost/offline players from ranked queue if their client stopped polling."""
+        if not self.ranked_queue:
+            return 0
+        t = time.time() if now is None else now
+        stale_ids = [
+            pid for pid, ent in self.ranked_queue.items()
+            if (t - ent.last_heartbeat_at) > QUEUE_HEARTBEAT_TTL_SEC
+        ]
+        for pid in stale_ids:
+            ent = self.ranked_queue.pop(pid, None)
+            if ent is not None:
+                print(
+                    f"[YYH-MATCH] QUEUE_EVICT_STALE player={ent.nickname} "
+                    f"silent={round(t - ent.last_heartbeat_at, 1)}s waited={round(t - ent.enqueued_at, 1)}s",
+                    flush=True,
+                )
+        return len(stale_ids)
+
     async def _run_matchmaking_pass(self) -> None:
+        now = time.time()
+        self._prune_stale_ranked_queue(now)
         if len(self.ranked_queue) < 2:
             return
-        now = time.time()
         entries = sorted(self.ranked_queue.values(), key=lambda e: e.enqueued_at)
         matched_ids: set[str] = set()
 
@@ -1316,6 +1378,12 @@ class OnlineLobbyServer:
                     transport="relay",
                     room_id=None,
                     mod_manifest=[],
+                )
+                print(
+                    f"[YYH-MATCH] MATCHED match={match_rec['match_id']} tok={match_rec['session_token'][:8]} "
+                    f"P0={a.nickname}(f={a.fighter_id},wait={round(now-a.enqueued_at,1)}s,hb={round(now-a.last_heartbeat_at,1)}s) "
+                    f"vs P1={best_b.nickname}(f={best_b.fighter_id},wait={round(now-best_b.enqueued_at,1)}s) stage={stage} delay={delay}",
+                    flush=True,
                 )
                 await self._push_to_player(a.player_id, "ranked_matched", self._build_client_match_payload(match_rec["match_id"], a.player_id))
                 await self._push_to_player(best_b.player_id, "ranked_matched", self._build_client_match_payload(match_rec["match_id"], best_b.player_id))
@@ -1457,7 +1525,24 @@ class OnlineLobbyServer:
         report = dict(body.get("report") or body)
         report["submitted_by"] = pid
         report["submitted_at"] = time.time()
+        seat = seat_map[pid]
+        was_settled = bool(rec.get("settled"))
         rec["reports"][pid] = report
+        print(
+            f"[YYH-MATCH] REPORT match={match_id} seat={seat} player={p['nickname']} "
+            f"status={report.get('status')} pk={report.get('packets_sent')}/{report.get('packets_recv')} "
+            f"cf={report.get('confirmed_frames')} rtt={report.get('avg_rtt_ms')} already_settled={was_settled}",
+            flush=True,
+        )
+        # Preserve late peer report in SQLite even if match already settled (e.g. handshake_timeout) for forensics
+        if was_settled and seat in (0, 1):
+            col = "p0_report_json" if seat == 0 else "p1_report_json"
+            self.conn.execute(
+                f"UPDATE matches SET {col} = ? WHERE match_id = ? AND {col} IS NULL",
+                (json.dumps(report), match_id),
+            )
+            self.conn.commit()
+            return web.json_response({"ok": True, "settled": True, "settlement": rec["settlement"]})
 
         # Ranked-PvE: single human client reports directly -> settle immediately with human-only anti-cheat + Anti-SL!
         if rec.get("match_type") == "pve":
@@ -1870,6 +1955,15 @@ class OnlineLobbyServer:
         }
         rec["settled"] = True
         rec["settlement"] = settlement
+        relay_seats = {
+            s: int(v.get("packets_in", 0))
+            for s, v in (relay_live.get("seats") or {}).items()
+        }
+        print(
+            f"[YYH-MATCH] SETTLED match={rec['match_id']} status={status} reason={reason} "
+            f"winner={winner_team} reports={sorted(rec['reports'].keys())} relay_pkts={relay_seats}",
+            flush=True,
+        )
 
         # Free active match locks & restore room to waiting
         for pl in rec["players"]:

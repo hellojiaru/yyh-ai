@@ -66,6 +66,7 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
         self.sessions: dict[bytes, RelaySession] = {}
         self.total_packets_forwarded: int = 0
         self.total_bytes_forwarded: int = 0
+        self._last_unknown_log: float = 0.0
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         self.transport = transport  # type: ignore[assignment]
@@ -141,6 +142,14 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
 
         sess = self.sessions.get(token_b)
         if sess is None:
+            now_u = time.time()
+            if now_u - self._last_unknown_log >= 5.0:
+                self._last_unknown_log = now_u
+                print(
+                    f"[YYH-RELAY] UNKNOWN_TOKEN tok={token_b.hex()[:8]} seat={sender_seat} "
+                    f"msg={msg_type} from={addr[0]}:{addr[1]}",
+                    flush=True,
+                )
             return
 
         now = time.time()
@@ -158,7 +167,18 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
             if ep is None:
                 ep = RelayEndpoint(seat=sender_seat, addr=addr, first_seen=now, last_seen=now)
                 sess.seats[sender_seat] = ep
+                print(
+                    f"[YYH-RELAY] SEAT_ONLINE match={sess.match_id} seat={sender_seat} "
+                    f"addr={addr[0]}:{addr[1]} msg={msg_type} peer_mask=0x{sess.peer_mask():02x}",
+                    flush=True,
+                )
             else:
+                if ep.addr != addr:
+                    print(
+                        f"[YYH-RELAY] SEAT_REBIND match={sess.match_id} seat={sender_seat} "
+                        f"old={ep.addr[0]}:{ep.addr[1]} new={addr[0]}:{addr[1]}",
+                        flush=True,
+                    )
                 ep.addr = addr
                 ep.last_seen = now
             ep.packets_in += 1
@@ -180,13 +200,19 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
             ack[25] = sess.peer_mask()
             struct.pack_into("<HI", ack, 26, 0, seq)
             self.transport.sendto(bytes(ack), addr)
-            # Replay cached player HELLOs + early inputs to spectators so even late-joining specs sync from Frame 0!
+            # Replay cached player HELLOs immediately to newly registered player/spectator seats!
             if sender_seat == 0xFF:
                 for h_pkt in sess.cached_hellos.values():
                     self.transport.sendto(h_pkt, addr)
                 if is_new_spec and sess.input_history:
                     for hist_pkt in sess.input_history:
                         self.transport.sendto(hist_pkt, addr)
+            elif sender_seat < 4 and sess.cached_hellos:
+                for other_s, h_pkt in list(sess.cached_hellos.items()):
+                    if other_s != sender_seat:
+                        self.transport.sendto(h_pkt, addr)
+                        self.total_packets_forwarded += 1
+                        self.total_bytes_forwarded += len(h_pkt)
             return
 
         # Spectators are receive-only

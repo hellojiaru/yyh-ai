@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.0.5",
+    version: "3.0.6",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -1694,6 +1694,9 @@
     autoConnectAttempted: false,
     lastAutoReauthMs: 0,
     connecting: false,
+    refreshInFlight: false,
+    refreshQueued: false,
+    lastNetplayErrShown: "",
     busyAction: "", // "" | "queueing" | "ai_starting" | "cancelling" | "launching"
     lastRkError: "",
     queueStartMs: 0,
@@ -1808,11 +1811,16 @@
     if (onlineState.connecting) return;
     onlineState.connecting = true;
     renderOnlineConnBadge();
+    let gotState = false;
     try {
       const url = ($("#inputOnlineServer")?.value || onlineState.data?.server_url || "https://lobby.yyh-ai.com").trim() || "https://lobby.yyh-ai.com";
       const res = await apiPost("/api/v1/online/connect", { server_url: url, nickname: "" });
       if (res.ok) {
-        onlineState.data = res.state || onlineState.data;
+        onlineState.autoConnectAttempted = true;
+        if (res.state && res.state.ok) {
+          gotState = true;
+          await applyOnlineStateResponse(res.state);
+        }
         if (!silent) {
           playSfx("confirm");
           toast(`✔ 已连接联机服：${res.player?.nickname || ""}`);
@@ -1824,16 +1832,24 @@
       if (!silent) toast(`⚠ 连接异常：${err.message}`, 4000);
     } finally {
       onlineState.connecting = false;
-      await refreshOnlineState(true);
+      renderOnlineConnBadge();
+      if (!gotState) {
+        await refreshOnlineState(true, true);
+      }
     }
   }
 
   async function ensureOnlineAutoConnect() {
-    await refreshOnlineState(true);
+    populateOnlineSelects();
+    const inp = $("#inputOnlineServer");
+    if (inp && !onlineState.data && state.settings?.online_server_url) {
+      inp.value = state.settings.online_server_url;
+    }
     const d = onlineState.data;
-    if (!onlineState.autoConnectAttempted && (!d || !d.logged_in)) {
-      onlineState.autoConnectAttempted = true;
+    if (!d || !d.logged_in) {
       await doOnlineConnect(true);
+    } else {
+      await refreshOnlineState(true, true);
     }
   }
 
@@ -1857,7 +1873,70 @@
     }
   }
 
-  async function refreshOnlineState(silent = true) {
+  async function applyOnlineStateResponse(res) {
+    if (!res || !res.ok) return;
+    onlineState.data = res;
+
+    // Record any active or finished match IDs so we NEVER re-launch a finished match!
+    if (res.netplay?.match_id) onlineState.launchedMatchIds.add(res.netplay.match_id);
+    if (res.netplay?.last_result?.match_id) onlineState.launchedMatchIds.add(res.netplay.last_result.match_id);
+    if (res.netplay?.last_settlement?.match_id) onlineState.launchedMatchIds.add(res.netplay.last_settlement.match_id);
+    if (onlineState.busyAction === "launching" && res.netplay?.running) {
+      onlineState.busyAction = "";
+    }
+
+    // Surface backend netplay launch/runtime errors clearly instead of failing silently
+    const npErr = String(res.netplay?.error || "").trim();
+    if (npErr) {
+      const errKey = `${res.netplay?.match_id || ""}:${npErr}`;
+      if (onlineState.lastNetplayErrShown !== errKey) {
+        onlineState.lastNetplayErrShown = errKey;
+        onlineState.lastRkError = npErr;
+        toast(`⚠ ${npErr}`, 5500);
+      }
+    }
+
+    syncQueueTicker(Boolean(res.in_ranked_queue) && !res.netplay?.running);
+    try {
+      renderOnlineView();
+    } catch (err) {
+      console.error("[YYH-ONLINE] renderOnlineView error:", err);
+    }
+
+    // Self-heal ONLY when server actually requires authentication (HTTP 401 / no token), NOT on transient network blips!
+    if (res.server_online && res.auth_required && !res.logged_in && !onlineState.connecting) {
+      const nowMs = Date.now();
+      if (nowMs - (onlineState.lastAutoReauthMs || 0) >= 8000) {
+        onlineState.lastAutoReauthMs = nowMs;
+        doOnlineConnect(true);
+      }
+    }
+
+    // Fallback auto-launch netplay window for freshly matched active games (idempotent with Python backend auto-launch!)
+    const am = res.active_match;
+    const isFreshActive = am && (am.age_sec === undefined || Number(am.age_sec) <= 45);
+    if (am && isFreshActive && !am.settled && !res.netplay?.running && !onlineState.launchedMatchIds.has(am.match_id)) {
+      onlineState.launchedMatchIds.add(am.match_id);
+      onlineState.busyAction = "launching";
+      syncQueueTicker(false);
+      try { renderOnlineView(); } catch (_) {}
+      playSfx("fight");
+      const lres = await apiPost("/api/v1/online/match/launch", { match: am });
+      onlineState.busyAction = "";
+      if (!lres.ok) {
+        onlineState.lastRkError = `启动联机窗口失败：${lres.error}`;
+        toast(`⚠ 启动联机窗口失败：${lres.error}`, 4500);
+      }
+      try { renderOnlineView(); } catch (_) {}
+    }
+  }
+
+  async function refreshOnlineState(silent = true, forceQueue = false) {
+    if (onlineState.refreshInFlight) {
+      if (forceQueue) onlineState.refreshQueued = true;
+      return;
+    }
+    onlineState.refreshInFlight = true;
     const reqSeq = onlineState.stateSeq;
     try {
       populateOnlineSelects();
@@ -1865,47 +1944,15 @@
       if (!res.ok) return;
       // Discard stale poll result if user clicked Queue/Cancel/Room action while poll was in-flight!
       if (reqSeq !== onlineState.stateSeq) return;
-      onlineState.data = res;
-
-      // Record any active or finished match IDs so we NEVER re-launch a finished match!
-      if (res.netplay?.match_id) onlineState.launchedMatchIds.add(res.netplay.match_id);
-      if (res.netplay?.last_result?.match_id) onlineState.launchedMatchIds.add(res.netplay.last_result.match_id);
-      if (res.netplay?.last_settlement?.match_id) onlineState.launchedMatchIds.add(res.netplay.last_settlement.match_id);
-      if (onlineState.busyAction === "launching" && res.netplay?.running) {
-        onlineState.busyAction = "";
-      }
-
-      syncQueueTicker(Boolean(res.in_ranked_queue) && !res.netplay?.running);
-      renderOnlineView();
-
-      // Self-heal if server restarted or session expired while client remained open!
-      if (res.server_online && !res.logged_in && !onlineState.connecting) {
-        const nowMs = Date.now();
-        if (nowMs - (onlineState.lastAutoReauthMs || 0) >= 5000) {
-          onlineState.lastAutoReauthMs = nowMs;
-          doOnlineConnect(true);
-        }
-      }
-
-      // Auto-launch netplay window ONLY for freshly matched active games (never pop up stale zombie matches!)
-      const am = res.active_match;
-      const isFreshActive = am && (am.age_sec === undefined || Number(am.age_sec) <= 30);
-      if (am && isFreshActive && !am.settled && !res.netplay?.running && !onlineState.launchedMatchIds.has(am.match_id)) {
-        onlineState.launchedMatchIds.add(am.match_id);
-        onlineState.busyAction = "launching";
-        syncQueueTicker(false);
-        renderOnlineView();
-        playSfx("fight");
-        const lres = await apiPost("/api/v1/online/match/launch", { match: am });
-        onlineState.busyAction = "";
-        if (!lres.ok) {
-          onlineState.lastRkError = `启动联机窗口失败：${lres.error}`;
-          toast(`⚠ 启动联机窗口失败：${lres.error}`, 4500);
-        }
-        renderOnlineView();
-      }
+      await applyOnlineStateResponse(res);
     } catch (err) {
       if (!silent) toast(`⚠ 拉取联机状态失败：${err.message}`);
+    } finally {
+      onlineState.refreshInFlight = false;
+      if (onlineState.refreshQueued) {
+        onlineState.refreshQueued = false;
+        refreshOnlineState(true, false);
+      }
     }
   }
 
@@ -2281,9 +2328,14 @@
       use_local_mods: false,
     });
     if (res.ok) {
+      onlineState.stateSeq++;
+      if (onlineState.data && res.room) {
+        onlineState.data.room = res.room;
+        try { renderOnlineView(); } catch (_) {}
+      }
       playSfx("confirm");
       toast("✔ 已进入房间");
-      refreshOnlineState(true);
+      refreshOnlineState(true, true);
     } else {
       toast(`⚠ 进房失败：${res.error}`, 4500);
     }
@@ -2467,10 +2519,14 @@
         });
         if (res.ok) {
           $("#createRoomDrawer")?.classList.add("hidden");
+          onlineState.stateSeq++;
+          if (onlineState.data && res.room) {
+            onlineState.data.room = res.room;
+            try { renderOnlineView(); } catch (_) {}
+          }
           playSfx("confirm");
           toast(`✔ 房间已创建！邀请码：${res.room?.invite_code}`);
-          onlineState.stateSeq++;
-          refreshOnlineState(true);
+          refreshOnlineState(true, true);
         } else {
           toast(`⚠ 建房失败：${res.error}`, 4000);
         }
@@ -3150,8 +3206,8 @@
     $("#updCurVer").textContent = `v${u.current_version || state.version}`;
     $("#updTgtVer").textContent = plan?.target_version ? `v${plan.target_version}` : "—";
     $("#updAutoCheckLbl").textContent = en
-      ? "Silent background check on launch (every 12h, zero disturbance offline)"
-      : "启动时后台静默检查更新（每 12 小时，离线零打扰）";
+      ? "Silent background check on launch & every 30m (zero disturbance offline)"
+      : "启动及每 30 分钟后台静默检查更新（离线零打扰）";
     $("#updBtnCheck").textContent = en ? "🔄 Check Now" : "🔄 重新检查";
     $("#updBtnOpenWeb").textContent = en ? "🌐 Official Download" : "🌐 官网下载页";
     $("#updSaveSettings").textContent = en ? "Save" : "保存";
@@ -3281,7 +3337,11 @@
     const res = await apiGet("/api/v1/update/status");
     if (res.ok) state.update = res.update;
     renderUpdateModal();
-    if (autoCheckIfIdle && (!state.update || state.update.status === "idle" || state.update.status === "error")) {
+    const st = state.update?.status || "idle";
+    const lastChecked = Number(state.update?.last_checked_ts || state.update?.settings?.last_check_ts || 0);
+    const staleOver1Min = ((Date.now() / 1000) - lastChecked) >= 60;
+    const canAutoCheck = st !== "checking" && st !== "downloading" && st !== "applying" && st !== "applied";
+    if (canAutoCheck && (staleOver1Min || (autoCheckIfIdle && (!state.update || st === "idle" || st === "error")))) {
       triggerUpdateCheck();
     }
     if (state.updatePoller) clearInterval(state.updatePoller);
