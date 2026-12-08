@@ -1,12 +1,12 @@
 <div align="center">
 
-# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL Fighting AI (`yyh-ai v3.0.2`)
+# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL Fighting AI (`yyh-ai v3.0.3`)
 
 **The first publicly playable Reinforcement Learning AI + Live 60fps GGPO Rollback Netplay + Unified Electron 3.0 Desktop Client + 3 Embedded AI Mod Studios (Character / HD / Stage) for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (Sunset Fighters)**
 *All 11 Fighters · V3.0 In-Round Adaptive 4-Tier Clean AI (`4f/8f/12f/16f`) · Live 60fps Rollback Netplay (`lobby.yyh-ai.com`) · 1994 Vanilla Menu AI Takeover & OSD · Character / HD / Stage Studios + 1-Click Agent Prompts · Ed25519 Signed Delta Auto-Updater (`updates.yyh-ai.com`) · Pure CPU*
 
 [![Website](https://img.shields.io/badge/Official%20Site-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
-[![Version](https://img.shields.io/badge/Release-v3.0.2-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Version](https://img.shields.io/badge/Release-v3.0.3-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#3-step-quick-start-no-python-no-gpu-required)
 [![HD-2D](https://img.shields.io/badge/Renderer-Procedural%20HD--2D%20OpenGL%203.3-ec4899.svg)](#-procedural-hd-2d-engine--zero-asset-ip-clean-architecture)
@@ -15,7 +15,7 @@
 [![ROM Support](https://img.shields.io/badge/ROM-JP%20%7C%20Brazil%20%7C%20CN%20Verified-f59e0b.svg)](#rom-compatibility-no-rom-included)
 [![QQ Group](https://img.shields.io/badge/QQ%20Group-958687155-12B7F5.svg)](#credits--contact)
 
-**English** · [**简体中文**](README_CN.md) · [**Official Site (yyh-ai.com)**](https://yyh-ai.com/#download) · [**Download Portable Bundle (v3.0.2)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v3.0.2**](#-whats-new-in-v302) · [**3 Mod Studios**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame) · [**QQ Group: 958687155**](#credits--contact)
+**English** · [**简体中文**](README_CN.md) · [**Official Site (yyh-ai.com)**](https://yyh-ai.com/#download) · [**Download Portable Bundle (v3.0.3)**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**What's New in v3.0.3**](#-whats-new-in-v303) · [**3 Mod Studios**](#-unified-mods-hub--yyh-character-studio) · [**60fps Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Human Hall of Fame**](#-human-challenger-hall-of-fame) · [**QQ Group: 958687155**](#credits--contact)
 
 <br>
 
@@ -27,14 +27,14 @@
 
 ---
 
-## ✨ What's New in v3.0.2
+## ✨ What's New in v3.0.3
 
 > **Official Site**: [https://yyh-ai.com](https://yyh-ai.com) · **Public Rollback Lobby**: `https://lobby.yyh-ai.com` (`relay-hk.yyh-ai.com:19991`) · **Delta Update CDN**: `https://updates.yyh-ai.com`
 
-> **v3.0.2 Rollback Determinism & UX Hotfix** (cumulative over `v3.0.0` / `v3.0.1`):
-> - **Bit-Exact 6-Button Gamepad & Multitap Rollback Fix**: Persists 6-button `gamepad[]`, Port 2 `teamplayer[]`, and YM2612 `fm_cycles_busy` inside a zero-upstream-edit savestate trailer in `genesis_plus_gx_hd.dll`, eliminating rare mid-poll rollback desyncs (`5,254 / 5,254` consecutive rollback frames verified bit-exact on a real WAN ranked match).
-> - **2.5s Visual Notice Banner on Abnormal Exit**: Displays a clear on-screen banner with frame/RTT metrics before returning to the lobby on `desync`, `disconnect`, or `handshake_timeout` instead of closing silently.
-> - **Includes All `v3.0.1` Fixes**: ACK-driven 512-frame GGPO gap recovery (zero sliding-window deadlocks), `max_rollback=10`, 30s HD cold-start handshake window, SQLite-persisted Ed25519 sessions with silent auto-reauth, zombie room auto-cleanup, and fixed Electron in-app delta updater.
+> **v3.0.3 Clean Launcher Cleanup & Zero-Tkinter Overhaul** (cumulative over `v3.0.0` / `v3.0.1` / `v3.0.2`):
+> - **Clean 2-Entry Root Folder**: Ships ONLY `运行启动器.bat` (ZH) and `Launch_YYH_AI.bat` (EN) for the Electron 3.0 Unified Client (all 3 Mod Studios launch right from the left sidebar); OTA updates from `v3.0.1`/`v3.0.2` automatically clean up the 5 deprecated `.bat` scripts.
+> - **Zero Legacy Tkinter Code**: Removed 6,600+ lines of obsolete Tk GUI code and unused `runtime/tcl/` runtime bloat.
+> - **Includes All `v3.0.2` & `v3.0.1` Netplay Fixes**: Bit-exact 6-button `gamepad[]`/`teamplayer[]`/YM2612 rollback persistence in `genesis_plus_gx_hd.dll` (`5,254/5,254` frames bit-exact), 2.5s visual disconnect/desync notice banner, ACK-driven 512-frame GGPO gap recovery, and persistent Ed25519 sessions.
 
 `v3.0` is our flagship generational milestone: **V3.0 In-Round Adaptive RL AI, the unified Electron 3.0 Desktop Client, live 60fps Zero-ROM GGPO Rollback Netplay, 3 Embedded AI Mod Studios (Character / HD / Stage), full 1994 Vanilla Menu AI Takeover + OSD, and Ed25519-signed incremental auto-updates**:
 
@@ -52,7 +52,7 @@
 
 ### 4. 1994 Vanilla Menu AI Takeover + L4 GPU Alt-Palette Remap + Ed25519 Delta Updater
 - **Direct `🕹 Vanilla Menu` Entry + Translucent Top OSD**: Boot straight into the 1994 title menu with HD packs, Mods, and automatic V3.0/V1.5 AI takeover on CPU slots (never hijacks Training dummy; press `F11` anytime to toggle); fixes 2v2 Tag team uniforms and multi-match L4 GPU palette remapping;
-- **Ed25519-Signed Two-Tier Delta Auto-Updater**: Click `v3.0.2` in the titlebar to check `https://updates.yyh-ai.com` (with automatic GitHub Releases fallback) — routine updates download only `~1–3 MB` with HTTP Range resume, SHA-256 verification, atomic rollback, and strict user-data protection.
+- **Ed25519-Signed Two-Tier Delta Auto-Updater**: Click `v3.0.3` in the titlebar to check `https://updates.yyh-ai.com` (with automatic GitHub Releases fallback) — routine updates download only `~1–3 MB` with HTTP Range resume, SHA-256 verification, atomic rollback, and strict user-data protection.
 
 ---
 
@@ -111,7 +111,7 @@ While preserving 100% authentic 1994 Mega Drive physics, hitboxes, frame data, a
 
 - **HD Texture Packs ([`hd_packs/README.md`](hd_packs/README.md))**: Optionally import community L3 stage/portrait or L4 fighter `.zip` packs; any omitted asset falls back automatically to Built-in Procedural HD-2D (`F7` toggles loaded L4 fighter packs live).
 - **Character Mods ([`char_mods/README.md`](char_mods/README.md))**: Import original `.yyhchar` fighters or zero-ROM-asset vanilla skill mods via **Mods Hub**; mounted strictly as volatile in-RAM `.yyhpatch` deltas against a verified official ROM.
-- **Character Studio ([`character_studio/AGENT_API.md`](character_studio/AGENT_API.md) · [`LICENSE`](LICENSE))**: Launch via `启动_角色工坊.bat` (or inside **Mods Hub → Character Studio**) to author sprites, palettes, animations, hitboxes, Skill-Forge 68000 scripts, FX, and Z80 voice banks visually or programmatically via REST API & Python SDK.
+- **3 Embedded Mod Studios (Character / HD / Stage)**: Lazy-launch directly from the Electron 3.0 left rail to author original fighters, 13 KB pure-JSON vanilla skill mods, L4 HD texture packs, and 2048×1024 dual-plane weather/gimmick stages visually or programmatically via REST API & bundled `.agents/skills`.
 - **IP Compliance & Architecture Spec**: Full legal/architectural guidelines are documented transparently in [`docs/IP_COMPLIANCE_AND_ARCHITECTURE_GUIDE.md`](docs/IP_COMPLIANCE_AND_ARCHITECTURE_GUIDE.md).
 
 ---
@@ -165,7 +165,7 @@ https://github.com/user-attachments/assets/62f12499-f2a2-4044-bb48-4f73c8541dc8
 
 ## 3-Step Quick Start (No Python, No GPU Required)
 
-1. **Download & Extract**: Grab **`YYH-AI-v3.0.2-Windows-x64.zip`** from [**yyh-ai.com**](https://yyh-ai.com/#download) or [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 custom `.exe`, 0 ROMs, 0 savestates, 0 bundled IP art packs**).
+1. **Download & Extract**: Grab **`YYH-AI-v3.0.3-Windows-x64.zip`** from [**yyh-ai.com**](https://yyh-ai.com/#download) or [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) and extract the entire archive to a normal folder (**0 custom `.exe`, 0 ROMs, 0 savestates, 0 bundled IP art packs**).
 2. **Launch & Select Your ROM (Once)**: Double-click **`Launch_YYH_AI.bat`** (English) or **`运行启动器.bat`** (Chinese) — switch **`中文 | EN`** live anytime in the top-right corner. Click **Select / Change ROM** to point to your own legal `.md / .bin / .gen / .smd / .zip` copy. First launch generates local instant-entry cache once (~2–4s); every match afterward launches in **< 1 second**.
 3. **Pick a Mode, Controls & Fight**: Choose `1v1` / `2v2` / `1v3` / `4P FFA` (or click a 1-click **Quick** preset), configure 1–4 keyboards/gamepads in **Controller Pairing & Keybinds** (supports mid-match hot-reload), optionally import community packs in **Mods Hub**, and hit **`▶ Start Battle`**!
 

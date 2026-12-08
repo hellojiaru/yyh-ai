@@ -6,17 +6,20 @@ cd /d "%~dp0"
 
 set "ELEC_EXE=%~dp0electron_client\node_modules\electron\dist\electron.exe"
 
-if exist "%ELEC_EXE%" (
-    if not exist "scripts\launcher_api.py" (
-        echo [Error] scripts\launcher_api.py not found! Please extract the entire ZIP archive to a folder first.
-        echo.
-        pause
-        exit /b 1
-    )
-    start "" /D "%~dp0electron_client" "%ELEC_EXE%" "%~dp0electron_client" --lang en %*
-    exit /b 0
+if not exist "%ELEC_EXE%" (
+    echo [Error] Electron 3.0 runtime not found: %ELEC_EXE%
+    echo Please extract the entire ZIP archive to a normal folder before double-clicking Launch_YYH_AI.bat.
+    echo.
+    pause
+    exit /b 1
 )
 
-echo [Info] Electron 3.0 runtime not found; falling back to classic Tk launcher...
-call "%~dp0启动_经典启动器_Tk.bat" --default-lang en %*
-exit /b %ERRORLEVEL%
+if not exist "scripts\launcher_api.py" (
+    echo [Error] scripts\launcher_api.py not found! Please verify the archive was extracted cleanly.
+    echo.
+    pause
+    exit /b 1
+)
+
+start "" /D "%~dp0electron_client" "%ELEC_EXE%" "%~dp0electron_client" --lang en %*
+exit /b 0

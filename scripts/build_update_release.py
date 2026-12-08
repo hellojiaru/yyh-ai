@@ -374,7 +374,7 @@ def cmd_build(args: argparse.Namespace) -> int:
     notes_zh = _load_notes(args.notes_zh, args.notes_zh_file)
     notes_en = _load_notes(args.notes_en, args.notes_en_file)
     removals = [
-        updater.validate_managed_rel_path(x.strip())
+        updater.validate_managed_rel_path(x.strip(), for_removal=True)
         for x in (args.removals or "").split(",")
         if x.strip()
     ]
