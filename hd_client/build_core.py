@@ -62,10 +62,17 @@ def main() -> None:
     libretro_comm = GPGX / "libretro" / "libretro-common"
     zlib_dir = GPGX / "libretro" / "deps" / "zlib-1.2.11"
 
+    wrapped_skip = {
+        GPGX / "core" / "input_hw" / "gamepad.c",
+        GPGX / "core" / "input_hw" / "teamplayer.c",
+        GPGX / "core" / "sound" / "sound.c",
+    }
     sources: list[pathlib.Path] = []
     for d in src_dirs:
         if d.is_dir():
-            sources.extend(sorted(d.glob("*.c")))
+            for p in sorted(d.glob("*.c")):
+                if p not in wrapped_skip:
+                    sources.append(p)
 
     extra_c = [
         libretro_comm / "streams" / "file_stream.c",
@@ -91,6 +98,9 @@ def main() -> None:
         zlib_dir / "zutil.c",
         GPGX / "libretro" / "libretro.c",
         HOOK,
+        HD_ROOT / "core_hook" / "yyh_gamepad_wrap.c",
+        HD_ROOT / "core_hook" / "yyh_teamplayer_wrap.c",
+        HD_ROOT / "core_hook" / "yyh_sound_wrap.c",
     ]
     for f in extra_c:
         if f.exists():
@@ -148,14 +158,19 @@ def main() -> None:
     for s in sources:
         stem = s.stem.lower()
         is_gpgx_system = (s == GPGX / "core" / "system.c")
-        if seen_names[stem] == 1 and not is_gpgx_system:
+        is_gpgx_libretro = (s == GPGX / "libretro" / "libretro.c")
+        if seen_names[stem] == 1 and not is_gpgx_system and not is_gpgx_libretro:
             batch_files.append(s)
             objs.append(BUILD_DIR / f"{s.stem}.obj")
         else:
             idx = used_counts.get(stem, 0)
             used_counts[stem] = idx + 1
             obj = BUILD_DIR / f"{s.stem}_{idx}.obj"
-            extra = " /Drender_line=yyh_wrap_render_line" if is_gpgx_system else ""
+            extra = ""
+            if is_gpgx_system:
+                extra = " /Drender_line=yyh_wrap_render_line"
+            elif is_gpgx_libretro:
+                extra = " /Dstate_save=yyh_wrap_state_save /Dstate_load=yyh_wrap_state_load"
             single_files.append((s, obj, extra))
             objs.append(obj)
 

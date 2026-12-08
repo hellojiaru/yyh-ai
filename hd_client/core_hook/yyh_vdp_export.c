@@ -156,3 +156,115 @@ YYH_EXPORT void yyh_gpgx_load_ext_state(const YYH_CoreExtState *in) {
     hvc_latch           = in->hvc_latch;
     m68k.refresh_cycles = in->m68k_refresh_cycles;
 }
+
+/* ============================================================================
+ * Bit-Exact Rollback Savestate Trailer ("YYHX" v1 at STATE_SIZE - 512)
+ * Linked via /Dstate_save=yyh_wrap_state_save /Dstate_load=yyh_wrap_state_load
+ * on libretro.c (ZERO edits to upstream Genesis-Plus-GX!).
+ * Captures runtime hardware state omitted by stock state_save()/state_load() and
+ * wiped by system_reset() -> io_reset() -> input_reset():
+ *   - 6-button gamepad TH-toggle state machine (gamepad[], flipflop[], latch)
+ *   - Port 2 SEGA Team Player 4P multitap state machine (teamplayer[])
+ *   - Active input.pad[] snapshot
+ *   - YM2612 busy-flag cycle expiry (fm_cycles_busy)
+ *   - VDP / 68k timing counters (v_counter, odd_frame, interlaced, im2_flag,
+ *     dma_endCycles, hvc_latch, m68k.refresh_cycles)
+ * 100% backward compatible with legacy .gpgxstate files (which have zeros at tail).
+ * ==========================================================================*/
+extern size_t yyh_gamepad_state_size(void);
+extern void   yyh_gamepad_save_raw(void *out, size_t cap);
+extern void   yyh_gamepad_load_raw(const void *in, size_t len);
+extern size_t yyh_teamplayer_state_size(void);
+extern void   yyh_teamplayer_save_raw(void *out, size_t cap);
+extern void   yyh_teamplayer_load_raw(const void *in, size_t len);
+extern int    yyh_sound_get_fm_cycles_busy(void);
+extern void   yyh_sound_set_fm_cycles_busy(int val);
+
+#define YYH_ROLLBACK_TRAILER_OFF (STATE_SIZE - 512)
+
+typedef struct {
+    char     magic[4];            /* "YYHX" */
+    uint32_t version;             /* 1 */
+    uint16_t v_counter;
+    uint8_t  odd_frame;
+    uint8_t  interlaced;
+    uint8_t  im2_flag;
+    uint8_t  pad0[3];
+    uint32_t dma_endCycles;
+    uint32_t hvc_latch;
+    int32_t  m68k_refresh_cycles;
+    int32_t  fm_cycles_busy;
+    uint32_t pad_bytes;
+    uint32_t gamepad_bytes;
+    uint32_t teamplayer_bytes;
+    uint8_t  pad_raw[32];
+    uint8_t  gamepad_raw[192];
+    uint8_t  teamplayer_raw[64];
+} YYH_RollbackTrailer;
+
+int yyh_wrap_state_save(unsigned char *state) {
+    int n = state_save(state);
+    if (n > 0 && n <= YYH_ROLLBACK_TRAILER_OFF && sizeof(YYH_RollbackTrailer) <= 512) {
+        YYH_RollbackTrailer tr;
+        memset(&tr, 0, sizeof(tr));
+        tr.magic[0] = 'Y'; tr.magic[1] = 'Y'; tr.magic[2] = 'H'; tr.magic[3] = 'X';
+        tr.version             = 1u;
+        tr.v_counter           = v_counter;
+        tr.odd_frame           = odd_frame;
+        tr.interlaced          = interlaced;
+        tr.im2_flag            = im2_flag;
+        tr.dma_endCycles       = dma_endCycles;
+        tr.hvc_latch           = hvc_latch;
+        tr.m68k_refresh_cycles = m68k.refresh_cycles;
+        tr.fm_cycles_busy      = yyh_sound_get_fm_cycles_busy();
+
+        size_t psz = sizeof(input.pad);
+        if (psz <= sizeof(tr.pad_raw)) {
+            tr.pad_bytes = (uint32_t)psz;
+            memcpy(tr.pad_raw, input.pad, psz);
+        }
+        size_t gsz = yyh_gamepad_state_size();
+        if (gsz <= sizeof(tr.gamepad_raw)) {
+            tr.gamepad_bytes = (uint32_t)gsz;
+            yyh_gamepad_save_raw(tr.gamepad_raw, gsz);
+        }
+        size_t tsz = yyh_teamplayer_state_size();
+        if (tsz <= sizeof(tr.teamplayer_raw)) {
+            tr.teamplayer_bytes = (uint32_t)tsz;
+            yyh_teamplayer_save_raw(tr.teamplayer_raw, tsz);
+        }
+        memcpy(state + YYH_ROLLBACK_TRAILER_OFF, &tr, sizeof(tr));
+    }
+    return n;
+}
+
+int yyh_wrap_state_load(unsigned char *state) {
+    int n = state_load(state);
+    if (!n) return 0;
+    if (n <= YYH_ROLLBACK_TRAILER_OFF && sizeof(YYH_RollbackTrailer) <= 512) {
+        YYH_RollbackTrailer tr;
+        memcpy(&tr, state + YYH_ROLLBACK_TRAILER_OFF, sizeof(tr));
+        if (tr.magic[0] == 'Y' && tr.magic[1] == 'Y' && tr.magic[2] == 'H' && tr.magic[3] == 'X' &&
+            tr.version == 1u) {
+            v_counter           = tr.v_counter;
+            odd_frame           = tr.odd_frame;
+            interlaced          = tr.interlaced;
+            im2_flag            = tr.im2_flag;
+            dma_endCycles       = tr.dma_endCycles;
+            hvc_latch           = tr.hvc_latch;
+            m68k.refresh_cycles = tr.m68k_refresh_cycles;
+            yyh_sound_set_fm_cycles_busy(tr.fm_cycles_busy);
+
+            if (tr.pad_bytes == sizeof(input.pad) && tr.pad_bytes <= sizeof(tr.pad_raw)) {
+                memcpy(input.pad, tr.pad_raw, tr.pad_bytes);
+            }
+            if (tr.gamepad_bytes > 0 && tr.gamepad_bytes <= sizeof(tr.gamepad_raw)) {
+                yyh_gamepad_load_raw(tr.gamepad_raw, tr.gamepad_bytes);
+            }
+            if (tr.teamplayer_bytes > 0 && tr.teamplayer_bytes <= sizeof(tr.teamplayer_raw)) {
+                yyh_teamplayer_load_raw(tr.teamplayer_raw, tr.teamplayer_bytes);
+            }
+        }
+    }
+    return n;
+}

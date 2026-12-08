@@ -83,7 +83,7 @@ from multiplayer_config import (
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 from launcher_help import open_advanced_settings_dialog, open_help_guide_dialog
 
-LAUNCHER_VERSION = "3.0.1"
+LAUNCHER_VERSION = "3.0.2"
 LAUNCHER_BUILD_DATE = "2026-12-08"
 ENABLE_ONLINE_UPDATER = True
 

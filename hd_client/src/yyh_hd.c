@@ -5465,6 +5465,12 @@ static bool  g_net_victory_active = false;
 static float g_net_victory_sec    = 0.0f;
 static float g_net_victory_total  = 5.5f;
 
+/* Post-Match Abnormal Exit Notice Hold (desync / disconnect / handshake_timeout: 2.5s visual notice!) */
+static bool  g_net_notice_active  = false;
+static int   g_net_notice_kind    = 0; /* 1=desync, 2=disconnect, 3=handshake_timeout */
+static float g_net_notice_sec     = 0.0f;
+static float g_net_notice_total   = 2.5f;
+
 static int net_seat_to_slot(int seat) {
     if (g_net.cfg.player_count == 2) return (seat == 0) ? 0 : 3;
     return (seat >= 0 && seat < 4) ? seat : 0;
@@ -5830,6 +5836,103 @@ static void render_netplay_hud_overlay(void) {
                                            1.00f, 0.99f, 0.82f, 1.00f, 0.82f, 0.26f, ta * pulse, true);
             net_hud_draw_centered_ascii_grad("PRESS ENTER / SPACE / ESC TO CONTINUE", 22, 640.0f, 574.0f,
                                              0.80f, 0.80f, 0.84f, 0.92f, 1.00f, 0.62f, 0.78f, 0.94f, ta * 0.90f, false);
+        }
+        return;
+    }
+
+    /* ---- 3b. Post-Match Abnormal Exit Notice Hold (2.5s Banner for Desync / Disconnect / Timeout) ---- */
+    if (g_net_notice_active) {
+        float t = g_net_notice_sec;
+        float fade_in = (t < 0.20f) ? (t / 0.20f) : 1.0f;
+        float ease_in = 1.0f - (1.0f - fade_in) * (1.0f - fade_in) * (1.0f - fade_in);
+        bool is_desync = (g_net_notice_kind == 1);
+
+        hud_rect_solid(0.0f, 0.0f, 1280.0f, 768.0f, 0.02f, 0.01f, 0.05f, 0.66f * ease_in);
+
+        float cy = 384.0f;
+        float bh = 310.0f * (0.25f + 0.75f * ease_in);
+        float by = cy - bh * 0.5f;
+        if (is_desync) {
+            hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                                0.30f, 0.06f, 0.14f, 0.94f * ease_in,
+                                0.08f, 0.03f, 0.09f, 0.96f * ease_in);
+            hud_rect_trim_line(0.0f, by - 3.0f, 1280.0f, 6.0f, 1.00f, 0.56f, 0.62f, ease_in, 0.92f, 0.16f, 0.28f);
+            hud_rect_trim_line(0.0f, by + bh - 3.0f, 1280.0f, 6.0f, 1.00f, 0.56f, 0.62f, ease_in, 0.92f, 0.16f, 0.28f);
+        } else {
+            hud_rect_anime_band(0.0f, by, 1280.0f, bh,
+                                0.26f, 0.14f, 0.05f, 0.94f * ease_in,
+                                0.08f, 0.05f, 0.04f, 0.96f * ease_in);
+            hud_rect_trim_line(0.0f, by - 3.0f, 1280.0f, 6.0f, 1.00f, 0.88f, 0.48f, ease_in, 0.96f, 0.54f, 0.08f);
+            hud_rect_trim_line(0.0f, by + bh - 3.0f, 1280.0f, 6.0f, 1.00f, 0.88f, 0.48f, ease_in, 0.96f, 0.54f, 0.08f);
+        }
+
+        if (ease_in > 0.45f) {
+            float ta = (ease_in - 0.45f) / 0.55f;
+            uint32_t cps_buf[160];
+            char utf_buf[256];
+
+            /* Top Mode Ribbon */
+            snprintf(utf_buf, sizeof(utf_buf), "%s · 对局中止提示",
+                     is_rk ? "天梯排位赛" : "好友联机");
+            osd_utf8_to_cps(utf_buf, cps_buf, 160);
+            net_hud_draw_centered_cps_grad(cps_buf, 28, 640.0f, 274.0f, 0.90f, 0.90f,
+                                           0.84f, 0.96f, 1.00f, 0.42f, 0.82f, 0.98f, ta, false);
+
+            /* Main Reason Headline */
+            const char *headline = (g_net_notice_kind == 1)
+                ? "同步校验异常 · SYNC LOST"
+                : ((g_net_notice_kind == 2) ? "对手连接超时 · DISCONNECTED"
+                                            : "联机握手超时 · TIMEOUT");
+            osd_utf8_to_cps(headline, cps_buf, 160);
+            if (is_desync) {
+                net_hud_draw_centered_cps_grad(cps_buf, 44, 640.0f, 344.0f, 1.04f, 1.04f,
+                                               1.00f, 0.94f, 0.96f, 1.00f, 0.34f, 0.44f, ta, true);
+            } else {
+                net_hud_draw_centered_cps_grad(cps_buf, 44, 640.0f, 344.0f, 1.04f, 1.04f,
+                                               1.00f, 0.98f, 0.84f, 1.00f, 0.66f, 0.14f, ta, true);
+            }
+
+            /* Clear Chinese Explanation */
+            if (g_net_notice_kind == 1) {
+                int df = (g_net.desync_frame >= 0) ? g_net.desync_frame : (g_net.confirmed_frame + 1);
+                snprintf(utf_buf, sizeof(utf_buf),
+                         is_rk ? "第 %d 帧 WRAM 校验偏移，本局已安全中止（天梯不扣分）"
+                               : "第 %d 帧 WRAM 校验偏移，本局已安全中止",
+                         df);
+            } else if (g_net_notice_kind == 2) {
+                int to_s = g_net.cfg.disconnect_timeout_ms / 1000;
+                if (to_s < 1) to_s = 15;
+                snprintf(utf_buf, sizeof(utf_buf), "超过 %d 秒未收到对手数据包，对局已自动结束", to_s);
+            } else {
+                snprintf(utf_buf, sizeof(utf_buf),
+                         is_rk ? "对手未能在 30 秒内完成初始帧同步，已取消本局（天梯不扣分）"
+                               : "对手未能在 30 秒内完成初始帧同步，已取消本局");
+            }
+            osd_utf8_to_cps(utf_buf, cps_buf, 160);
+            net_hud_draw_centered_cps_grad(cps_buf, 28, 640.0f, 404.0f, 0.92f, 0.92f,
+                                           0.98f, 0.98f, 1.00f, 0.82f, 0.88f, 0.96f, ta, false);
+
+            /* Technical Network Metrics Line */
+            double avg_rtt = (g_net.rtt_samples > 0) ? (g_net.rtt_sum_ms / (double)g_net.rtt_samples) : g_net.rtt_ms;
+            if (g_net_notice_kind == 1) {
+                snprintf(utf_buf, sizeof(utf_buf), "FRAME %d   RTT %.0fMS   RB:%d   STATUS: DESYNC",
+                         (g_net.desync_frame >= 0) ? g_net.desync_frame : (g_net.confirmed_frame + 1),
+                         avg_rtt, g_net.rollback_count);
+            } else if (g_net_notice_kind == 2) {
+                snprintf(utf_buf, sizeof(utf_buf), "CONFIRMED %dF   RTT %.0fMS   RB:%d   STATUS: DISCONNECT",
+                         g_net.confirmed_frame + 1, avg_rtt, g_net.rollback_count);
+            } else {
+                snprintf(utf_buf, sizeof(utf_buf), "CLOUD RELAY HANDSHAKE TIMEOUT   STATUS: CANCELLED");
+            }
+            net_hud_draw_centered_ascii_grad(utf_buf, 22, 640.0f, 448.0f, 0.84f, 0.84f,
+                                             0.76f, 0.90f, 1.00f, 0.50f, 0.72f, 0.92f, ta * 0.92f, false);
+
+            /* Countdown Prompt */
+            float rem_f = fmaxf(0.0f, g_net_notice_total - g_net_notice_sec);
+            snprintf(utf_buf, sizeof(utf_buf), "按回车 / 空格 / ESC 立即返回大厅（%.1f 秒后自动退出）", rem_f);
+            osd_utf8_to_cps(utf_buf, cps_buf, 160);
+            net_hud_draw_centered_cps_grad(cps_buf, 22, 640.0f, 500.0f, 0.88f, 0.88f,
+                                           1.00f, 0.96f, 0.76f, 0.98f, 0.78f, 0.28f, ta, false);
         }
         return;
     }
@@ -8384,6 +8487,9 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
     g_net.banner_round_frames = 100;
     g_net_victory_active = false;
     g_net_victory_sec = 0.0f;
+    g_net_notice_active = false;
+    g_net_notice_kind = 0;
+    g_net_notice_sec = 0.0f;
     g_net.desync_frame = -1;
     g_net.ai_connected = false;
     g_net.ai_q_idx = 4;
@@ -8953,6 +9059,67 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             g_sdl.Delay(16);
         }
         g_net_victory_active = false;
+    } else if (!headless_run && (strcmp(g_net.end_status, "desync") == 0 ||
+                                 strcmp(g_net.end_status, "disconnect") == 0 ||
+                                 strcmp(g_net.end_status, "handshake_timeout") == 0)) {
+        /* 2.5s visual notice hold so players clearly see WHY a match ended instead of an abrupt silent close */
+        g_net.ko_pending = false;
+        g_net.banner_round_frames = 0;
+        g_net_notice_kind = (strcmp(g_net.end_status, "desync") == 0) ? 1
+                          : ((strcmp(g_net.end_status, "disconnect") == 0) ? 2 : 3);
+        g_net_notice_active = true;
+        g_net_notice_sec = 0.0f;
+        g_net_notice_total = 2.5f;
+
+        const char *ntitle = (g_net_notice_kind == 1)
+            ? "YYH NETPLAY — SYNC LOST (DESYNC) | Returning to Lobby..."
+            : ((g_net_notice_kind == 2) ? "YYH NETPLAY — PEER DISCONNECTED | Returning to Lobby..."
+                                        : "YYH NETPLAY — HANDSHAKE TIMEOUT | Returning to Lobby...");
+        g_sdl.SetWindowTitle(win, ntitle);
+
+        uint64_t nt0 = net_now_us();
+        bool holding = true;
+        while (holding) {
+            g_net_notice_sec = (float)((double)(net_now_us() - nt0) / 1000000.0);
+            if (g_net_notice_sec >= g_net_notice_total) break;
+
+            SDL_Event nev;
+            while (g_sdl.PollEvent(&nev)) {
+                if (nev.type == SDL_QUIT) {
+                    holding = false;
+                } else if (nev.type == SDL_KEYDOWN && !nev.key.repeat) {
+                    int sc = nev.key.keysym.scancode;
+                    if (sc == SDL_SCANCODE_ESCAPE) {
+                        holding = false;
+                    } else if (g_net_notice_sec >= 0.35f &&
+                               (sc == SDL_SCANCODE_RETURN || sc == 88 || sc == SDL_SCANCODE_SPACE)) {
+                        holding = false;
+                    }
+                }
+            }
+            if (g_net_notice_sec >= 0.35f) {
+                g_sdl.GameControllerUpdate();
+                for (int gi = 0; gi < 4; ++gi) {
+                    if (!g_controllers[gi]) continue;
+                    if (g_sdl.GameControllerGetButton(g_controllers[gi], SDL_CONTROLLER_BUTTON_START) ||
+                        g_sdl.GameControllerGetButton(g_controllers[gi], SDL_CONTROLLER_BUTTON_A) ||
+                        g_sdl.GameControllerGetButton(g_controllers[gi], SDL_CONTROLLER_BUTTON_B)) {
+                        holding = false;
+                        break;
+                    }
+                }
+            }
+            if (!holding) break;
+
+            render_frame_to_fbo();
+            int ww = init_w, wh = init_h;
+            g_sdl.GetWindowSize(win, &ww, &wh);
+            present_fbo_to_window(ww, wh);
+            g_sdl.GL_SwapWindow(win);
+            g_sdl.Delay(16);
+        }
+        g_net_notice_active = false;
+        g_net_notice_kind = 0;
     }
 
     for (int i = 0; i < YYH_NET_RING_SIZE; ++i) {
