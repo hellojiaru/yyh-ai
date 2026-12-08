@@ -100,6 +100,13 @@ FX_ANIM_SKILL_BASE = 82  # 82 + slot_idx (0..6)
 FX_ANIM_SUPER_FINISH = 95  # super_storm sprite with a knockdown hitbox
 FX_ANIM_SUPER_VISUAL = 96  # same sprite with no attack box
 FX_ANIM_SUPER_IMPACT_VISUAL = 97  # large finisher graphic without a hitbox
+FX_ANIM_BODY_BOMBS_VISUAL = 98  # paired bomb burst, damage is applied by the matching melee hit
+BODY_BOMB_ORBIT_META = 90
+BODY_BOMB_ORBIT_STEPS = 16
+BODY_BOMB_SPIKED_STEPS = 32
+BODY_BOMB_SPIKED_TILES = 4
+BODY_BOMB_ORBIT_VRAM = 0x36     # Reserve the last ten tiles in the body page for the overlays.
+BODY_BOMB_BLAST_TICKS = (4, 6, 7, 6, 5)
 # Overcharge Giant Spirit Gun FX animations (89..94): Lv9 (80x80), Lv10 (96x96), Lv11 MAX (128x128)
 FX_ANIM_OVERCHARGE_LV9 = 89
 FX_ANIM_OVERCHARGE_LV10 = 90
@@ -683,6 +690,81 @@ def _pack_symmetric_quadrant_fx(
     return bytes(tile_bytes), header + bytes(desc_bytes), rel
 
 
+def _spiked_bomb_quadrant() -> np.ndarray:
+    # A jagged violet rim and detached sparks surround the opaque black core.
+    pixels = (
+        "................",
+        "...l............",
+        "............l...",
+        "...........ll...",
+        "....l......lwl..",
+        ".....lv...lwwl..",
+        ".....lvv..lvdl..",
+        "......lvvldssl..",
+        "......ldddssilll",
+        "....llldvsiidsdd",
+        "...lwvvdsiiiiiii",
+        "..lvvddsiiiiiiii",
+        ".llvsiiiiiiiiiii",
+        "...llsviiiiiiiii",
+        ".....llviiiiiiii",
+        "......lviiiisddi",
+    )
+    colors = {".": 0, "i": 1, "w": 2, "s": 6, "d": 7, "v": 8, "l": 11}
+    return np.array([[colors[pixel] for pixel in row] for row in pixels], dtype=np.uint8)
+
+
+def _dark_bomb_blast(base_tile: int) -> tuple[bytes, list[bytes]]:
+    """Build five impact frames from four cloud tiles, one flare, and one ember."""
+    y, x = np.indices((16, 16))
+    dx, dy = 15.5 - x, 15.5 - y
+    radius, angle = np.hypot(dx, dy), np.arctan2(dy, dx)
+    edge = 13 + 2.5 * np.cos(angle * 14) + np.sin(angle * 7)
+    cloud = np.zeros((16, 16), dtype=np.uint8)
+    cloud[radius < edge] = 11
+    cloud[radius < edge - 2.5] = 8
+    cloud[radius < edge - 4.0] = 7
+    cloud[radius < edge - 6.0] = 1
+    cloud[(radius < edge) & (radius > edge - 2.5) & (np.cos(angle * 14) > 0.4)] = 2
+    cloud[(radius < 10) & (radius > 5) & (np.cos(angle * 19 + radius * 0.5) > 0.84)] = 11
+    cloud[4, 5] = 11  # Retain one isolated fleck in each corner.
+    cloud_tiles, cloud_meta, count = _pack_symmetric_quadrant_fx(cloud, base_tile)
+    assert count == 4
+    flare = np.array([
+        [0,0,0,0,0,0,11,11], [0,0,0,0,11,11,2,2], [0,0,0,11,2,2,2,11],
+        [0,0,11,2,2,11,11,8], [0,11,2,2,11,8,7,11], [0,11,2,11,8,7,11,2],
+        [11,2,2,11,7,11,2,2], [11,2,11,8,11,2,2,11],
+    ], dtype=np.uint8)
+    ember = np.array([
+        [0,0,0,0,0,0,0,2], [0,0,0,0,0,0,11,0], [0,0,0,0,0,11,8,0],
+        [0,0,0,0,11,8,0,0], [0,0,0,11,7,0,0,0], [0,0,11,8,0,0,0,0],
+        [0,11,7,0,0,0,0,0], [8,0,0,0,0,0,0,0],
+    ], dtype=np.uint8)
+    tiles = cloud_tiles + encode_col_major_4bpp(flare) + encode_col_major_4bpp(ember)
+    cloud_pieces = [(bx & 0x7f, by, size, tile)
+                    for bx, by, size, tile in struct.iter_unpack("BBBB", cloud_meta[4:])]
+
+    def meta(*, dense=False, flares=(), embers=()):
+        pieces = list(cloud_pieces) if dense else []
+        for cx, cy in flares:
+            pieces.extend((64 + cx + x, 64 + cy + y, flip, 4) for x, y, flip in
+                          ((-4,-4,0), (4,-4,0x10), (-4,4,0x20), (4,4,0x30)))
+        pieces.extend((64 + x, 64 + y, flip, 5) for x, y, flip in embers)
+        desc = bytearray(struct.pack(">HH", 0x8000 | base_tile, 6))
+        for piece in pieces:
+            desc.extend(piece)
+        desc[-4] |= 0x80
+        return bytes(desc)
+
+    return tiles, [
+        meta(flares=((0,0),), embers=((-12,-6,0x10),(13,7,0x20),(8,-12,0),(-5,11,0x30))),
+        meta(dense=True, flares=((-13,9),(8,-14)), embers=((18,-10,0),(17,13,0x20))),
+        meta(dense=True, flares=((-21,3),(4,-20),(20,12)), embers=((-15,20,0x30),(26,-7,0))),
+        meta(flares=((-22,-8),(15,15)), embers=((10,-22,0),(26,-13,0),(-10,23,0x30),(-31,9,0x30))),
+        meta(embers=((-29,-14,0x10),(-12,26,0x30),(12,-28,0),(28,18,0x20),(34,-5,0))),
+    ]
+
+
 def _pack_fx_h_mirror(arr: np.ndarray, cur_tile: int, cx_off: int = 0, cy_off: int = 0) -> tuple[bytes, bytes, int]:
     """Pack ONLY the left half of a horizontally symmetric FX sprite and mirror the right half via MD VDP H-flip
     (cuts VRAM tile footprint in half!)."""
@@ -856,8 +938,17 @@ def build_character_fx_tables_and_bank(
 ) -> dict[str, Any]:
     """Build 64KB FX+Clone Tile Bank & relocated Meta/Anim/Hitbox tables with 8 custom FX + 7 per-skill hitboxes!"""
     from .m68k_parametric import SKILL_ORDER, normalize_skills_commands
+    from .skill_forge import uses_body_bombs, uses_bomb_orbits, uses_bomb_wave
 
     cfg = normalize_skills_commands(skills)
+    body_bombs = uses_body_bombs(cfg) or uses_bomb_wave(cfg)
+    bomb_orbits = uses_bomb_orbits(cfg)
+    layered_orbits = uses_bomb_orbits(cfg, style="spiked_depth")
+    spiked_orbits = layered_orbits or uses_bomb_orbits(cfg, style="spiked")
+    dark_blast = uses_bomb_orbits(cfg, impact_style="dark_blast")
+    orbit_steps = BODY_BOMB_SPIKED_STEPS if spiked_orbits else BODY_BOMB_ORBIT_STEPS
+    orbit_slots = orbit_steps if layered_orbits else 2 * orbit_steps
+    impact_slots = len(BODY_BOMB_BLAST_TICKS) if dark_blast else 1 + int(spiked_orbits)
     fxc = normalize_fx_config(fx_config)
     custom_fx = custom_fx_frames or {}
 
@@ -890,7 +981,7 @@ def build_character_fx_tables_and_bank(
     # 2. Build 22 custom FX & 1:1 Clone meta-sprite slots (slots 60..81) + 6 Overcharge Giant Spirit Gun slots (82..87)
     orig_n_ms = struct.unpack_from(">H", orig_rom, orig_fx_meta_base)[0] // 2  # 60
     assert orig_n_ms == 60, f"Unexpected original FX meta-sprite count at 0x{orig_fx_meta_base:06X}: {orig_n_ms}"
-    extra_ms = 30
+    extra_ms = 30 + (orbit_slots + impact_slots if bomb_orbits else 0)
     new_n_ms = orig_n_ms + extra_ms
     delta_ms = extra_ms * 2
     ms_ptrs = bytearray(new_n_ms * 2)
@@ -959,6 +1050,72 @@ def build_character_fx_tables_and_bank(
             tb, db, nt = _pack_symmetric_quadrant_fx(quad, cur_tile, max_tiles=max_t)
             add_fx_slot(sid, tb, db, nt)
 
+    if bomb_orbits:
+        if spiked_orbits:
+            quadrant = _spiked_bomb_quadrant()
+            if layered_orbits:
+                # Keep the same black core and spike silhouette, inset by two pixels per side.
+                sample = (np.arange(14) * 16 + 8) // 14
+                quadrant = np.pad(quadrant[np.ix_(sample, sample)], ((2, 0), (2, 0)))
+            bomb_tiles, bomb_desc, bomb_tile_count = _pack_symmetric_quadrant_fx(quadrant, cur_tile)
+            assert bomb_tile_count == BODY_BOMB_SPIKED_TILES
+            radius_x, radius_y = (30, 16) if layered_orbits else (33, 17)
+        else:
+            bomb = np.array([
+                [0,0,0,0,8,2,0,0],
+                [0,0,8,11,8,0,0,0],
+                [0,8,11,6,7,11,0,0],
+                [8,11,1,1,1,6,8,0],
+                [8,7,1,1,1,1,8,0],
+                [8,7,1,1,1,6,8,0],
+                [0,8,7,6,7,8,0,0],
+                [0,0,8,11,8,0,0,0],
+            ],dtype=np.uint8)
+            bomb_tiles, bomb_desc, bomb_tile_count = _pack_fx_rect(bomb, cur_tile)
+            radius_x, radius_y = 25, 11
+        for count in ((1,) if layered_orbits else (2, 1)):
+            for phase in range(orbit_steps):
+                offset = phase if layered_orbits else (2 - count) * orbit_steps + phase
+                if spiked_orbits and count == 2 and phase >= orbit_steps // 2:
+                    # Identical bombs trade places after half a turn. Reuse the descriptor.
+                    slot = BODY_BOMB_ORBIT_META + offset
+                    previous_slot = slot - orbit_steps // 2
+                    ms_ptrs[slot*2:slot*2+2] = ms_ptrs[previous_slot*2:previous_slot*2+2]
+                    continue
+                desc = bytearray(bomb_desc[:4])
+                for idx in range(count):
+                    theta = phase * 2 * math.pi / orbit_steps + idx * math.pi
+                    dx, dy = round(radius_x * math.cos(theta)), round(radius_y * math.sin(theta))
+                    for i in range(4, len(bomb_desc), 4):
+                        bx, by, size_flip, tile = bomb_desc[i:i+4]
+                        desc.extend(((bx & 0x7F) + dx, by + dy, size_flip, tile))
+                desc[-4] |= 0x80
+                add_fx_slot(BODY_BOMB_ORBIT_META + offset, bomb_tiles if offset == 0 else b"",
+                            bytes(desc), bomb_tile_count if offset == 0 else 0)
+        impact_meta = BODY_BOMB_ORBIT_META + orbit_slots
+        if dark_blast:
+            tiles, frames = _dark_bomb_blast(cur_tile)
+            assert len(frames) == impact_slots
+            for i, desc in enumerate(frames):
+                add_fx_slot(impact_meta + i, tiles if i == 0 else b"", desc, len(tiles) // 32 if i == 0 else 0)
+        else:
+            impact = custom_fx.get("impact_burst")
+            if impact is None:
+                impact = generate_fx_sprite("impact_burst", g_style, seed=710)
+            if spiked_orbits:
+                tb, db, nt = _pack_symmetric_quadrant_fx(impact[:16, :16], cur_tile)
+                add_fx_slot(impact_meta, tb, db, nt)
+                # A second frame reuses the impact tiles as the four quadrants fly apart.
+                spread = bytearray(db)
+                for i in range(4, len(spread), 4):
+                    spread[i] += -4 if (spread[i] & 0x7F) < 64 else 4
+                    spread[i+1] += -4 if spread[i+1] < 64 else 4
+                add_fx_slot(impact_meta + 1, b"", bytes(spread), 0)
+            else:
+                sample = np.arange(24) * 32 // 24
+                tb, db, nt = _pack_fx_rect(impact[np.ix_(sample, sample)], cur_tile)
+                add_fx_slot(impact_meta, tb, db, nt)
+
     fx_meta_bytes = bytes(ms_ptrs) + bytes(ms_body)
     assert len(fx_meta_bytes) <= 0x1000, f"FX Meta table overflow: {len(fx_meta_bytes)}B"
 
@@ -966,7 +1123,7 @@ def build_character_fx_tables_and_bank(
     #    orig 85 + 22 base FX + 14 per-skill + 12 Overcharge + 4 super frames.
     first_hb_data = struct.unpack_from(">H", orig_rom, orig_fx_hbox_base + 2)[0]
     orig_n_hb = first_hb_data // 4  # 85
-    extra_hb = 22 + 14 + 12 + 6
+    extra_hb = 22 + 14 + 12 + 6 + (2 if body_bombs else 0)
     new_n_hb = orig_n_hb + extra_hb
     delta_hb = extra_hb * 4
     hb_hdr = bytearray(new_n_hb * 4)
@@ -1079,13 +1236,17 @@ def build_character_fx_tables_and_bank(
     impact_a, impact_b = H + 52, H + 53
     add_hb(impact_a, 0x00, impact_fx["ms_a"], None)
     add_hb(impact_b, 0x00, impact_fx["ms_b"], None)
+    if body_bombs:
+        bombs_a, bombs_b = H + 54, H + 55
+        add_hb(bombs_a, 0x00, FX_SPEC_BY_KEY["heal_pillar"]["ms_a"], None)
+        add_hb(bombs_b, 0x00, FX_SPEC_BY_KEY["heal_pillar"]["ms_b"], None)
 
     fx_hbox_bytes = bytes(hb_hdr) + bytes(hb_data)
     assert len(fx_hbox_bytes) <= 0x1000, f"FX Hitbox table overflow: {len(fx_hbox_bytes)}B"
 
     # 4. Build extended FX anim table (base, per-skill, Overcharge, super finisher).
     orig_n_an = struct.unpack_from(">H", orig_rom, orig_fx_anim_base)[0] // 2  # 72
-    extra_an = 10 + 7 + 6 + 3
+    extra_an = 10 + 7 + 6 + 3 + int(body_bombs)
     new_n_an = orig_n_an + extra_an
     delta_an = extra_an * 2
     an_ptrs = bytearray(new_n_an * 2)
@@ -1138,6 +1299,9 @@ def build_character_fx_tables_and_bank(
                 (4, visual_a, 0, 0, 0), (4, visual_b, 0x80, 0, 0)])
     add_fx_anim(FX_ANIM_SUPER_IMPACT_VISUAL, [(3, impact_a, 0, 0, 0), (3, impact_b, 0, 0, 0),
                 (4, impact_a, 0, 0, 0), (4, impact_b, 0x80, 0, 0)])
+    if body_bombs:
+        add_fx_anim(FX_ANIM_BODY_BOMBS_VISUAL, [(3, bombs_a, 0, 0, 0), (4, bombs_b, 0, 0, 0),
+                    (4, bombs_a, 0, 0, -2), (4, bombs_b, 0x80, 0, -2)])
 
     fx_anim_bytes = bytes(an_ptrs) + bytes(an_body)
     assert len(fx_anim_bytes) <= 0x1000, f"FX Anim table overflow: {len(fx_anim_bytes)}B"

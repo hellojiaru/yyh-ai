@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import copy
 import io
 import json
 import mimetypes
@@ -160,6 +161,7 @@ class UnifiedLauncherController:
         self.online_client: npc.NetplayClient = npc.NetplayClient(server_url=self.online_server_url)
         self.local_online_proc: subprocess.Popen[bytes] | None = None
         self.netplay_proc: subprocess.Popen[bytes] | None = None
+        self._net_live_keys_path: Path | None = None
         self._ranked_ai_model: Any = None
         self._ranked_ai_srv: Any = None
         self._launched_match_ids: set[str] = set()
@@ -366,10 +368,83 @@ class UnifiedLauncherController:
                 on_done=self._bump_asset_rev,
             )
 
+    def _push_live_controls_if_running(self) -> bool:
+        """Hot-push updated KB1/KB2/Gamepad bindings to any active HD battle or Netplay window."""
+        pushed = False
+        pad_overrides_int = {
+            int(k): v
+            for k, v in (self.settings.get("custom_pad_overrides") or {}).items()
+            if str(k).isdigit() and isinstance(v, dict) and v
+        }
+        ck1 = dict(self.settings.get("custom_kb") or {})
+        ck2 = dict(self.settings.get("custom_kb2") or {})
+        cpad = dict(self.settings.get("custom_pad") or {})
+
+        sess = self.battle_session
+        if sess is not None and self.battle_state.get("running"):
+            slot_devs: list[str] | None = None
+            try:
+                cur_mode = str(sess.mode or self.settings.get("mode", "1v1"))
+                raw_mr = (self.settings.get("roster_by_mode") or {}).get(cur_mode, {})
+                defs = default_seats_for_mode(cur_mode)
+                active_slots = MODE_ACTIVE_SLOTS.get(cur_mode, (0, 3))
+                cur_seats = {
+                    sl: (SeatConfig.from_dict(raw_mr.get(str(sl)), sl) if isinstance(raw_mr.get(str(sl)), dict) else defs[sl])
+                    for sl in active_slots
+                }
+                fresh_pads = self.pad_poller.poll_all(self.settings.get("lang", "zh"))
+                self.last_pads = fresh_pads
+                resolved_devs, _ = resolve_seat_devices(cur_mode, cur_seats, fresh_pads)
+                slot_devs = ["none", "none", "none", "none"]
+                for sl in active_slots:
+                    if cur_seats[sl].brain_kind == "human":
+                        slot_devs[sl] = resolved_devs.get(sl, "kb1")
+            except Exception:
+                slot_devs = None
+            try:
+                if sess.push_live_controls(
+                    custom_kb=ck1,
+                    custom_kb2=ck2,
+                    custom_pad=cpad,
+                    custom_pad_overrides=pad_overrides_int,
+                    slot_devs=slot_devs,
+                ):
+                    pushed = True
+            except Exception:
+                pass
+
+        net_lk = self._net_live_keys_path
+        if net_lk is not None and self.netplay_state.get("running"):
+            try:
+                lines: list[str] = []
+                active_kb1 = {**pva.KB_PRESET_WASD, **ck1}
+                active_pad = cpad if cpad else pva.PAD_PRESET_DEFAULT
+                for act_k, key_tok in active_kb1.items():
+                    if key_tok:
+                        lines.append(f"kb1_{act_k}={key_tok}")
+                for act_k, toks in active_pad.items():
+                    if toks:
+                        lines.append(f"pad_{act_k}={'|'.join(str(t) for t in toks)}")
+                for pi, ov_map in pad_overrides_int.items():
+                    if 0 <= int(pi) <= 3:
+                        for act_k, toks in ov_map.items():
+                            if toks:
+                                lines.append(f"pad{int(pi)}_{act_k}={'|'.join(str(t) for t in toks)}")
+                tmp = net_lk.with_suffix(".txt.tmp")
+                tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                os.replace(tmp, net_lk)
+                pushed = True
+            except Exception:
+                pass
+        return pushed
+
     def save_settings_patch(self, patch: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         with self.lock:
             visual_keys = {"hd_renderer", "enabled_hd_packs", "hd_pack_order", "disabled_char_mods", "disabled_stage_mods"}
+            control_keys = {"custom_kb", "custom_kb2", "custom_pad", "custom_pad_overrides", "roster_by_mode"}
             visual_changed = False
+            controls_changed = False
+            old_custom_pad = copy.deepcopy(self.settings.get("custom_pad"))
             allowed_keys = {
                 "lang", "mode", "preset", "single_lane", "roster_by_mode",
                 "custom_kb", "custom_kb2", "custom_pad", "custom_pad_overrides",
@@ -382,7 +457,16 @@ class UnifiedLauncherController:
                 if k in allowed_keys:
                     if k in visual_keys and self.settings.get(k) != v:
                         visual_changed = True
+                    if k in control_keys and self.settings.get(k) != v:
+                        controls_changed = True
                     self.settings[k] = v
+
+            # Electron 3.0 edits unified custom_pad (no per-pad override UI). When custom_pad changes,
+            # clear any stale legacy v2.x custom_pad_overrides so pad0_* cannot silently shadow user edits!
+            if "custom_pad" in patch and self.settings.get("custom_pad") != old_custom_pad:
+                if self.settings.get("custom_pad_overrides"):
+                    self.settings["custom_pad_overrides"] = {}
+                    controls_changed = True
 
             if visual_changed:
                 self.asset_rev += 1
@@ -398,6 +482,8 @@ class UnifiedLauncherController:
             if self.rom_info:
                 self.settings["rom_path"] = self.rom_info.get("path", "")
             pva.save_user_settings(self.settings)
+            if controls_changed:
+                self._push_live_controls_if_running()
             return dict(self.settings), visual_changed
 
     def poll_gamepads(self, lang: str | None = None) -> dict[str, dict[str, Any]]:
@@ -432,11 +518,36 @@ class UnifiedLauncherController:
             sm["enabled"] = sm["id"] not in dis_sm
             sm["thumb_url"] = f"/assets/stage/{urllib.parse.quote('stage_mod:' + sm['id'])}/thumb?v={v}"
 
+        installed_sets = {
+            "hd_pack": {p["id"] for p in packs},
+            "char_mod": {cm["id"] for cm in char_mods},
+            "stage_mod": {sm["id"] for sm in stage_mods},
+        }
+        raw_sub_inst = self.settings.get("sub_installed_records")
+        sub_installed: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_sub_inst, dict):
+            pruned = False
+            for k, rec in raw_sub_inst.items():
+                if not isinstance(rec, dict):
+                    pruned = True
+                    continue
+                rk = str(rec.get("kind") or "")
+                rid = str(rec.get("mod_id") or "")
+                if rk in installed_sets and rid in installed_sets[rk]:
+                    sub_installed[str(k)] = dict(rec)
+                else:
+                    pruned = True
+            if pruned:
+                with self.lock:
+                    self.settings["sub_installed_records"] = sub_installed
+                    pva.save_user_settings(self.settings)
+
         return {
             "hd_packs": packs,
             "char_mods": char_mods,
             "stage_mods": stage_mods,
             "subscriptions": list(self.settings.get("mod_subscriptions") or []),
+            "sub_installed": sub_installed,
             "hd_client_available": pva._has_hd_client(),
             "hd_visuals_active": self._hd_visuals_active(),
             "asset_rev": v,
@@ -947,6 +1058,8 @@ class UnifiedLauncherController:
             }
         expected_md5 = str(item.get("md5") or "").strip()
         expected_sha256 = str(item.get("sha256") or "").strip()
+        sub_item_key = str(item.get("uid") or item.get("page_url") or file_url).strip()
+        sub_item_ver = str(item.get("version") or "").strip()
 
         def _worker() -> None:
             ms = pva._get_mod_subs_mod()
@@ -1002,6 +1115,18 @@ class UnifiedLauncherController:
                     raise ValueError("未能识别下载的 Mod 格式")
 
                 with self.lock:
+                    if sub_item_key and isinstance(res.get("info"), dict) and res["info"].get("id"):
+                        recs = dict(self.settings.get("sub_installed_records") or {})
+                        recs[sub_item_key] = {
+                            "kind": str(res["kind"]),
+                            "mod_id": str(res["info"]["id"]),
+                            "file_url": str(file_url),
+                            "md5": expected_md5.lower(),
+                            "version": sub_item_ver,
+                            "installed_at": time.time(),
+                        }
+                        self.settings["sub_installed_records"] = recs
+                        pva.save_user_settings(self.settings)
                     self.dl_state["active"] = False
                     self.dl_state["stage"] = "done"
                     self.dl_state["done"] = True
@@ -1617,6 +1742,8 @@ class UnifiedLauncherController:
                     return {"ok": False, "error": f"启动本地天梯 AI 推理引擎失败: {exc}"}
 
         hd_packs = [str(d) for d in self._enabled_hd_pack_dirs()] if self._hd_visuals_active() else []
+        net_live_keys_path = Path(tempfile.gettempdir()) / f"yyh_net_live_keys_{mid}_s{seat}.txt"
+        self._net_live_keys_path = net_live_keys_path
         cfg_path = npc.write_netplay_cfg(
             match,
             rom_path=rom_abs,
@@ -1624,6 +1751,7 @@ class UnifiedLauncherController:
             hd_packs=hd_packs,
             custom_kb=self.settings.get("custom_kb") or {},
             custom_pad=self.settings.get("custom_pad") or {},
+            live_keys_file=net_live_keys_path,
             sound_on=bool(self.settings.get("sound_on", True)),
             zoom=int(self.settings.get("zoom", 4)),
             chromeless=False,
@@ -1683,6 +1811,12 @@ class UnifiedLauncherController:
                 self.netplay_state["status"] = "error"
                 self.netplay_state["error"] = str(exc)
             finally:
+                if self._net_live_keys_path == net_live_keys_path:
+                    self._net_live_keys_path = None
+                try:
+                    net_live_keys_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
                 if is_local_ai:
                     self._stop_ranked_ai_server()
 

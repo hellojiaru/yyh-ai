@@ -1085,6 +1085,10 @@ def _compile_single_mod_into_slot(
         if cfl.get("severity") == "warning":
             warnings.append(cfl["message"])
 
+    from .fx_builder import BODY_BOMB_ORBIT_VRAM
+    from .skill_forge import uses_bomb_orbits
+    if uses_bomb_orbits(normalize_skills_commands(data.get("skills"))) and max_frame_tiles > BODY_BOMB_ORBIT_VRAM:
+        raise ValueError(f"绕身暗弹预留了 10 个瓦片，角色单帧上限为 {BODY_BOMB_ORBIT_VRAM}")
     fx = build_character_fx_tables_and_bank(
         orig_rom,
         loaded_frames,
@@ -1223,6 +1227,17 @@ def _append_global_engine_hooks(
     )
     add_verified_hook(0x01AEFA, "0C 2D 00 01 00 60", b"\x4E\xF9" + struct.pack(">I", labels["mod_st21"]), "State 0x21")
     add_verified_hook(0x01B146, "0C 2D 00 01 00 60", b"\x4E\xF9" + struct.pack(">I", labels["mod_st23"]), "State 0x23")
+    if "body_bombs_hit" in labels:
+        damage_hook = b"\x4E\xB9" + struct.pack(">I", labels["body_bombs_hit"]) + b"\x4E\x71"
+        add_verified_hook(0x01F424, "91 6C 00 78 10 2B 00 66", damage_hook, "Clean melee damage")
+        reset_hook = b"\x4E\xB9" + struct.pack(">I", labels["body_bombs_round_reset"])
+        add_verified_hook(0x012708, "3B 7C 00 DF 00 78", reset_hook, "Round initial HP and equipped bombs")
+    if "body_bombs_draw" in labels:
+        render_hook = b"\x4E\xB9" + struct.pack(">I", labels["body_bombs_draw"])
+        add_verified_hook(0x015B78,"4E B9 00 01 EB 40",render_hook,"Body bomb overlay")
+    if "body_bombs_launch" in labels:
+        launch_hook = b"\x4E\xB9" + struct.pack(">I", labels["body_bombs_launch"]) + b"\x4E\x71"
+        add_verified_hook(0x01F50A, "D4 FC 00 10 B4 F8 A0 08", launch_hook, "Body bomb knockback")
 
     # Standardize CRAM Line 3 (2P) indices 3,4,5 to RED/ORANGE/GOLD (matching Line 1 / 1P) so 2P/4P Mods & FX
     # render in authentic colors while keeping Line 0 (stage) & Line 2 (classic cyan SP bar in 1v1) untouched!

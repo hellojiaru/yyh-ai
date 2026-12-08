@@ -31,9 +31,13 @@ from .fx_builder import (
     FX_ANIM_OVERCHARGE_LV10,
     FX_ANIM_OVERCHARGE_LV11,
     FX_ANIM_SKILL_BASE,
+    FX_ANIM_SIGIL,
     FX_ANIM_SUPER_FINISH,
     FX_ANIM_SUPER_VISUAL,
     FX_ANIM_SUPER_IMPACT_VISUAL,
+    FX_ANIM_BODY_BOMBS_VISUAL,
+    BODY_BOMB_ORBIT_META, BODY_BOMB_ORBIT_STEPS, BODY_BOMB_ORBIT_VRAM,
+    BODY_BOMB_SPIKED_STEPS, BODY_BOMB_SPIKED_TILES, BODY_BOMB_BLAST_TICKS,
     FX_SPEC_BY_KEY,
 )
 
@@ -47,6 +51,17 @@ ROM_NATIVE_FX_HBOX = 0x000D9A3A
 
 # Verified Treasure 1994 Particle / Flash Subroutines
 FN_FX_HIT_SPARK   = 0x0001FDBE  # d5.w=x, d6.w=y (allocates from global pool!)
+BODY_BOMBS_BONUS  = 0xFC       # Main fighter only. Cleared by the round-initialization hook.
+BODY_BOMB_IMPACT_Y = 0xF6
+BODY_BOMB_PHASE = 0xF8
+BODY_BOMB_FLASH = 0xF9
+BODY_BOMB_IMPACT_X = 0xFA
+BODY_BOMB_COUNT = 0xFC
+BODY_BOMB_DAMAGE = 0xFD
+BODY_BOMB_LAUNCH_BIT = 7        # Damage byte flag; the flash byte uses the same bit while a hit is resolving.
+BODY_BOMB_BLAST_SFX = 0x79      # The engine's shared projectile explosion cue.
+FN_QUEUE_BATTLE_SFX = 0x00021960
+FN_HIT_BLOWBACK = 0x0001F660     # Native airborne blowback state and reaction animation, A4 = victim.
 FN_FX_MEGA_BLAST  = 0x0001FE36  # d5.w=x, d6.w=y (massive Lv7/Lv8 Spirit Gun explosion!)
 FN_FIGHTER_KO_SFX = 0x0001FA70  # a4=defeated fighter (KO scream + $F558=0xA0 slow-mo!)
 FN_FX_DASH_DUST   = 0x00020202  # a5=fighter
@@ -92,7 +107,7 @@ SKILL_FORGE_CONDITIONS: list[dict[str, Any]] = [
     {"type": "at_kf",           "params": ["kf", "tick?"],                    "desc": "指定动画关键帧与帧内计数触发"},
     {"type": "kf_range",        "params": ["min_kf", "max_kf", "every_n?"],   "desc": "在关键帧区间 [min_kf..max_kf] 内持续触发"},
     {"type": "on_hit_confirm",  "params": [],                                 "desc": "近身/突进攻击命中对手 ($89 bit 0)"},
-    {"type": "on_clean_hit",    "params": ["kf"],                             "desc": "该关键帧的本体命中已清除目标掩码且目标进入受创动作，排除格挡"},
+    {"type": "on_clean_hit",    "params": ["kf", "include_launch"],           "desc": "该关键帧的本体命中已清除目标掩码且目标进入受创动作，排除格挡"},
     {"type": "on_guard_or_hit", "params": [],                                 "desc": "攻击命中或被对手防御 ($89 bit 0/3)"},
     {"type": "on_got_hit",      "params": [],                                 "desc": "架势期间受到敌方攻击 ($89 bit 2，当身核心)"},
     {"type": "on_button_press", "params": ["buttons"],                        "desc": "出招中按下按键 (A/B/C/A_OR_B/ANY，$72 边沿)"},
@@ -111,13 +126,13 @@ SKILL_FORGE_PRIMITIVES: list[dict[str, Any]] = [
         "op": "spawn_projectile",
         "title": "⚡ 自定义 / 原版飞行道具发射",
         "desc": "发射自定义 16 色特效弹或 1994 原版 ROM 特效弹（支持多发轮转槽位、重力抛物线、Y 轴追踪、穿透属性与真实 CRAM Line 1/2/3）",
-        "params": ["dx", "dy", "vx", "vy", "slot", "fx_source", "rom_fx_anim", "cram_line", "gravity", "homing_y", "pierce", "die_on_anim_end", "finisher"],
+        "params": ["dx", "dy", "vx", "vy", "slot", "fx_source", "rom_fx_anim", "cram_line", "gravity", "homing_y", "pierce", "die_on_anim_end", "arm_frames", "burst_on_hit", "burst_on_ground", "finisher"],
     },
     {
         "op": "spawn_fx_burst",
         "title": "✨ 瞬态特效 / 原版粒子爆发",
-        "desc": "瞬态特效贴图、无判定技能精灵（skill_sprite）或原版粒子",
-        "params": ["kind", "dx", "dy", "slot"],
+        "desc": "瞬态特效贴图、无判定技能精灵或原版粒子。爆破类特效可用 sound=explosion 同步播放原生爆响。",
+        "params": ["kind", "dx", "dy", "slot", "sound", "sound_delay"],
     },
     {
         "op": "camera_shake",
@@ -172,6 +187,18 @@ SKILL_FORGE_PRIMITIVES: list[dict[str, Any]] = [
         "title": "🔥 霸体与攻倍黑炎护体 (吃黑龙机制)",
         "desc": "开启 $64 bit 4 护体霸体、强化攻击倍率并可选喷发原版黑炎粒子",
         "params": ["set_armor", "atk_mult", "black_flame"],
+    },
+    {
+        "op": "equip_body_bombs",
+        "title": "装备随身炸弹",
+        "desc": "charges=2 时装备两枚绕身炸弹。近战命中追加 bonus_damage 并消耗一枚。orbit_style 可选 spiked 或 spiked_depth，launch_on_hit 开启击飞，impact_style=dark_blast 开启分段爆炸与音效。",
+        "params": ["bonus_damage", "charges", "orbit_style", "launch_on_hit", "impact_style"],
+    },
+    {
+        "op": "switch_lane",
+        "title": "原生换线",
+        "desc": "结束地面脚本并进入原版换线状态。已经生成的子对象留在原线。",
+        "params": [],
     },
     {
         "op": "flow_control",
@@ -487,6 +514,8 @@ VALID_ACTION_OPS = {
     "modify_vitals",
     "buff_aura",
     "lane_shift",
+    "switch_lane",
+    "equip_body_bombs",
     "play_voice",
     "jump_kf",
     "set_anim",
@@ -538,6 +567,8 @@ def validate_and_normalize_skill_script(script: dict[str, Any] | None) -> dict[s
                 nw["every_n"] = _clamp_int(when.get("every_n"), 1, 32, 1)
         elif wtype == "on_clean_hit":
             nw["kf"] = _clamp_int(when.get("kf"), 0, 63, 1)
+            if when.get("include_launch") is True:
+                nw["include_launch"] = True
         elif wtype == "on_button_press":
             btn = str(when.get("buttons", "A_OR_B")).strip().upper()
             if btn == "A/B":
@@ -597,17 +628,27 @@ def validate_and_normalize_skill_script(script: dict[str, Any] | None) -> dict[s
                 na["homing_y"] = _clamp_float(ra.get("homing_y"), 0.0, 1.5, 0.0)
                 na["pierce"] = bool(ra.get("pierce", False))
                 na["die_on_anim_end"] = bool(ra.get("die_on_anim_end", False))
+                if fxs == "custom" and ra.get("arm_frames"):
+                    na["arm_frames"] = _clamp_int(ra["arm_frames"], 1, 60, 16)
+                if fxs == "custom" and not na["pierce"] and ra.get("burst_on_hit"):
+                    na["burst_on_hit"] = True
+                if fxs == "custom" and ra.get("burst_on_ground"):
+                    na["burst_on_ground"] = True
                 if ra.get("finisher") and na["fx_source"] == "custom":
                     na["finisher"] = True
                     na["slot"] = 3
             elif op == "spawn_fx_burst":
                 kd = str(ra.get("kind", "custom_burst")).strip().lower()
-                if kd not in ("custom_burst", "skill_sprite", "super_impact", "hit_spark", "dash_dust", "ground_dust", "black_flame"):
+                if kd not in ("custom_burst", "bomb_wave", "skill_sprite", "super_impact", "hit_spark", "dash_dust", "ground_dust", "black_flame"):
                     kd = "custom_burst"
                 na["kind"] = kd
                 na["dx"] = _clamp_int(ra.get("dx"), -160, 160, 20)
                 na["dy"] = _clamp_int(ra.get("dy"), -140, 80, -28)
-                na["slot"] = 3 if kd == "super_impact" else _clamp_int(ra.get("slot"), 1, 3, 3)
+                na["slot"] = 3 if kd in ("bomb_wave", "super_impact") else _clamp_int(ra.get("slot"), 1, 3, 3)
+                if kd in ("custom_burst", "bomb_wave", "super_impact") and ra.get("sound") == "explosion":
+                    na["sound"] = "explosion"
+                    if ra.get("sound_delay"):
+                        na["sound_delay"] = _clamp_int(ra["sound_delay"], 1, 6, 2)
             elif op == "camera_shake":
                 na["frames"] = _clamp_int(ra.get("frames"), 1, 32, 8)
                 na["amplitude"] = _clamp_int(ra.get("amplitude"), 32, 768, 256)
@@ -648,6 +689,16 @@ def validate_and_normalize_skill_script(script: dict[str, Any] | None) -> dict[s
                 na["self_hp"] = _clamp_int(ra.get("self_hp"), -223, 223, 0)
                 na["self_sp"] = _clamp_int(ra.get("self_sp"), -223, 223, 0)
                 na["enemy_sp"] = _clamp_int(ra.get("enemy_sp"), -223, 223, 0)
+            elif op == "equip_body_bombs":
+                na["bonus_damage"] = _clamp_int(ra.get("bonus_damage"), 1, 40, 18)
+                if ra.get("charges")==2:
+                    na["charges"] = 2
+                    if ra.get("orbit_style") in ("spiked", "spiked_depth"):
+                        na["orbit_style"] = ra["orbit_style"]
+                    if ra.get("launch_on_hit") is True:
+                        na["launch_on_hit"] = True
+                    if ra.get("impact_style") == "dark_blast":
+                        na["impact_style"] = "dark_blast"
             elif op == "buff_aura":
                 na["set_armor"] = bool(ra.get("set_armor", True))
                 na["atk_mult"] = _clamp_int(ra.get("atk_mult"), 1, 2, 1)
@@ -679,12 +730,15 @@ def validate_and_normalize_skill_script(script: dict[str, Any] | None) -> dict[s
 
         norm_rules.append({"when": nw, "actions": norm_acts})
 
-    return {
+    normalized = {
         "version": SKILL_FORGE_VERSION,
         "preset": preset_id,
         "desc": str(script.get("desc") or "").strip()[:240],
         "rules": norm_rules,
     }
+    if script.get("body_bombs_from_kf") is not None:
+        normalized["body_bombs_from_kf"] = _clamp_int(script["body_bombs_from_kf"], 0, 63, 0)
+    return normalized
 
 
 # Estimated VRAM tile footprint of each custom FX slot (slot 1: 0x40..0x57 = 24t; slot 2: 0x58..0x6F = 24t; slot 3: 0x70.. = 48t+)
@@ -1718,6 +1772,275 @@ def emit_overcharge_spirit_gun_helpers(a: Any) -> None:
     a.rts()
 
 
+def uses_body_bombs(skills: dict[str, Any]) -> bool:
+    return any(action["op"] == "equip_body_bombs"
+               for skill in skills.values() if skill.get("enabled") and skill.get("behavior") == "custom_script"
+               for rule in skill["script"]["rules"] for action in rule["actions"])
+
+
+def uses_bomb_wave(skills: dict[str, Any]) -> bool:
+    return any(action["op"] == "spawn_fx_burst" and action.get("kind") == "bomb_wave"
+               for skill in skills.values() if skill.get("enabled") and skill.get("behavior") == "custom_script"
+               for rule in skill["script"]["rules"] for action in rule["actions"])
+
+
+def uses_bomb_orbits(skills: dict[str, Any], *, style: str | None = None, launch: bool = False,
+                    impact_style: str | None = None) -> bool:
+    return any(action["op"] == "equip_body_bombs" and action.get("charges") == 2
+               and (style is None or action.get("orbit_style") == style)
+               and (not launch or action.get("launch_on_hit"))
+               and (impact_style is None or action.get("impact_style") == impact_style)
+               for skill in skills.values() if skill.get("enabled") and skill.get("behavior") == "custom_script"
+               for rule in skill["script"]["rules"] for action in rule["actions"])
+
+
+def emit_bomb_overlay(a: Any, char_id: int, arena: dict[str,int], *, spiked: bool,
+                      layered: bool, dark_blast: bool) -> None:
+    orbit_steps = BODY_BOMB_SPIKED_STEPS if spiked else BODY_BOMB_ORBIT_STEPS
+    a.label("body_bombs_draw")
+    a.jsr_abs(FN_DRAW_SPRITE)
+    a.emit(0x40E7)
+    a.cmpi_w_a5(char_id,0x20)
+    a.bne("bombs_draw_exit")
+    a.movem_save(0xFFFE)
+    a.emit(0x4A2D,BODY_BOMB_COUNT)
+    a.beq("bombs_draw_impact")
+    a.emit(0x4A6D,0x78)
+    a.ble("bombs_draw_impact")
+    a.emit(0x522D,BODY_BOMB_PHASE)
+    a.emit_hex("78 00 18 2D")
+    a.emit(BODY_BOMB_PHASE)
+    a.emit(0x0244,63,0xE24C if spiked else 0xE44C,0xD844)  # One cycle per 64 frames.
+    a.move_w_imm_d(BODY_BOMB_ORBIT_VRAM,0)
+    a.emit_hex("34 2D 00 40 36 2D 00 44")
+    a.emit(0x0443,46 if layered else 49 if spiked else 43)
+    if layered:
+        a.emit(0x3E04)  # Retain the first bomb's phase for its opposite partner.
+        a.bsr("draw_layered_bomb")
+        a.cmpi_b_a5(2,BODY_BOMB_COUNT)
+        a.bne("bombs_draw_impact")
+        a.emit(0x3807,0x0844,5)  # Add half a cycle modulo 32; D4 is a word offset.
+        a.bsr("draw_layered_bomb")
+    else:
+        a.emit(0x0644,2*BODY_BOMB_ORBIT_META)
+        a.cmpi_b_a5(1,BODY_BOMB_COUNT)
+        a.bne("bombs_draw_orbit")
+        a.emit(0x0644,2*orbit_steps)
+        a.label("bombs_draw_orbit")
+        a.emit(0x1C2D,0x26)
+        a.bsr("draw_bomb_sprite")
+
+    a.label("bombs_draw_impact")
+    a.emit(0x4A2D,BODY_BOMB_FLASH)
+    a.beq("bombs_draw_restore")
+    if dark_blast:
+        # Queue the cue at the same update phase as the native projectile impact.
+        a.cmpi_b_a5(sum(BODY_BOMB_BLAST_TICKS),BODY_BOMB_FLASH)
+        a.bne("bombs_tick_impact")
+        a.emit(0x7000 | BODY_BOMB_BLAST_SFX)
+        a.jsr_abs(FN_QUEUE_BATTLE_SFX)
+        a.label("bombs_tick_impact")
+    a.emit(0x532D,BODY_BOMB_FLASH)
+    a.move_w_imm_d(BODY_BOMB_ORBIT_VRAM + (BODY_BOMB_SPIKED_TILES if spiked else 1),0)
+    orbit_slots = orbit_steps if layered else 2 * orbit_steps
+    a.move_w_imm_d(2 * (BODY_BOMB_ORBIT_META + orbit_slots),4)
+    if dark_blast:
+        remaining = sum(BODY_BOMB_BLAST_TICKS)
+        for duration in BODY_BOMB_BLAST_TICKS[:-1]:
+            remaining -= duration
+            a.cmpi_b_a5(remaining,BODY_BOMB_FLASH)
+            a.bcc("bombs_impact_position")
+            a.emit(0x5444)  # Advance the word offset to the next explosion frame.
+        a.label("bombs_impact_position")
+    elif spiked:
+        a.cmpi_b_a5(12,BODY_BOMB_FLASH)
+        a.bcc("bombs_impact_position")
+        a.emit(0x5444)  # Next meta-sprite: the same impact tiles spread outwards.
+        a.label("bombs_impact_position")
+    a.emit(0x342D,BODY_BOMB_IMPACT_X,0x362D,BODY_BOMB_IMPACT_Y)
+    a.emit(0x1C2D,0x26)
+    if layered:
+        a.emit(0x5106)  # Place the blast in front of the contact point.
+    a.bsr("draw_bomb_sprite")
+    a.label("bombs_draw_restore")
+    a.movem_rest(0x7FFF)
+    a.label("bombs_draw_exit")
+    a.emit(0x44DF)  # Restore the native draw call's condition codes.
+    a.rts()
+
+    if layered:
+        a.label("draw_layered_bomb")
+        a.emit(0x1C2D,0x26,0x0804,5)
+        a.bne("bomb_behind_fighter")
+        a.emit(0x5906)  # Lower native depth is in front of the fighter.
+        a.bra("bomb_layer_set")
+        a.label("bomb_behind_fighter")
+        a.emit(0x5806)
+        a.label("bomb_layer_set")
+        a.emit(0x0644,2 * BODY_BOMB_ORBIT_META)
+        a.bra("draw_bomb_sprite")
+
+    # Render-only native sprite record: world X/Y in D2/D3, meta offset in D4,
+    # depth in D6 and reserved tile offset in D0. It does not take an attack slot.
+    a.label("draw_bomb_sprite")
+    a.movem_save(0xFFFE)
+    a.emit_hex("32 2D 00 24 02 41 E7 FF D0 41 3A 2D 00 3E")
+    a.emit(0x4FEF,0xFFA8,0x2A4F,0x204F)  # Zero a temporary $58-byte draw record.
+    a.emit(0x7200,0x7E15)
+    a.label("bombs_zero_draw")
+    a.emit(0x20C1)
+    a._branch(0x51CF,"bombs_zero_draw")
+    a.move_l_imm_a5(int(arena["fx_meta"]),0x1C)
+    a.move_l_imm_a5(int(arena["fx_bank"]),0x20)
+    a.emit_hex("3B 40 00 24 1B 46 00 26 3B 44 00 3C 3B 45 00 3E 3B 42 00 40 3B 43 00 44")
+    a.jsr_abs(0x0156F0)  # Native world-to-screen projection.
+    a.jsr_abs(FN_OBJ_RENDER_RET)
+    a.emit(0x4FEF,0x0058)
+    a.movem_rest(0x7FFF)
+    a.rts()
+
+
+def emit_body_bomb_hooks(a: Any, skills: dict[str, Any], char_id: int, arena: dict[str,int]) -> None:
+    if not uses_body_bombs(skills):
+        return
+
+    orbiting = uses_bomb_orbits(skills)
+    layered = uses_bomb_orbits(skills, style="spiked_depth")
+    spiked = layered or uses_bomb_orbits(skills, style="spiked")
+    launch = uses_bomb_orbits(skills, launch=True)
+    dark_blast = uses_bomb_orbits(skills, impact_style="dark_blast")
+    a.label("body_bombs_round_reset")
+    if orbiting:
+        a.clr_w_a5(BODY_BOMB_IMPACT_Y)
+        a.clr_l_a5(BODY_BOMB_PHASE)
+    a.clr_w_a5(BODY_BOMBS_BONUS)
+    a.move_w_imm_a5(223, 0x78)
+    a.rts()
+
+    # The engine calls this only on the unblocked damage path. A3 is the
+    # attack source, A4 is the defender, and D0 is the native hit damage.
+    a.label("body_bombs_hit")
+    a.emit(0x4A40)
+    a.ble("bb_apply")
+    a.emit(0x0C6B, char_id, 0x0020)
+    a.bne("bb_apply")
+    a.emit(0x4A2B if orbiting else 0x4A6B, BODY_BOMBS_BONUS)
+    a.beq("bb_apply")
+    a.emit(0x4A6C, 0x0078)
+    a.ble("bb_apply")
+    # Intrinsic early blasts in a confirmed combo leave carried bombs for its finisher.
+    for index, skill in enumerate(skills.values()):
+        if not skill.get("enabled") or skill.get("behavior") != "custom_script":
+            continue
+        threshold = skill["script"].get("body_bombs_from_kf")
+        if threshold is None:
+            continue
+        next_skill = f"bb_chain_{index}"
+        a.emit(0x0C2B, 0x21, 0x5D)
+        a.bne(next_skill)
+        a.emit(0x0C2B, int(skill["anim_id"]), 0x5F)
+        a.bne(next_skill)
+        a.emit(0x0C2B, threshold, 0x59)
+        a.bcs("bb_apply")
+        a.label(next_skill)
+    a.movem_save(0x7FFE)  # D1-D7 / A0-A6
+    a.emit(0x320B, 0x0241, 0x03FF)  # Only the main fighter, never its sub-objects.
+    a.bne("bb_restore")
+    a.emit(0x320C, 0x0241, 0x03FF)
+    a.bne("bb_restore")
+    if orbiting:
+        a.emit(0x7200,0x122B,BODY_BOMB_DAMAGE)
+        if launch:
+            a.emit(0x0241,0x007F)
+        a.emit(0xD041)
+        a.emit(0x532B,BODY_BOMB_COUNT)
+        if dark_blast:
+            # A1 and A2 are the colliding boxes. Match the native contact-point projection.
+            a.emit(0x3229,0xA200,0xD26A,0xA400,0xE241,0x3741,BODY_BOMB_IMPACT_X)
+            a.emit(0x3229,0xA204,0xD26A,0xA404,0xE241,0x3741,BODY_BOMB_IMPACT_Y)
+            a.emit(0x177C,sum(BODY_BOMB_BLAST_TICKS),BODY_BOMB_FLASH)
+        else:
+            a.emit(0x376C,0x0040,BODY_BOMB_IMPACT_X,0x322C,0x0044)
+            a.emit(0x0441,35,0x3741,BODY_BOMB_IMPACT_Y)
+            a.emit(0x177C,20 if spiked else 15,BODY_BOMB_FLASH)
+        if launch:
+            a.emit(0x082B,BODY_BOMB_LAUNCH_BIT,BODY_BOMB_DAMAGE)
+            a.beq("bb_restore")
+            a.emit(0x08EB,BODY_BOMB_LAUNCH_BIT,BODY_BOMB_FLASH)
+        a.bra("bb_restore")
+    else:
+        a.emit(0xD06B, BODY_BOMBS_BONUS)  # Add to this hit before HP/KO handling.
+        a.emit(0x426B, BODY_BOMBS_BONUS)
+        emit_paired_bomb_burst(a)
+    a.label("bb_restore")
+    a.movem_rest(0x7FFE)
+    a.label("bb_apply")
+    a.emit_hex("91 6C 00 78 10 2B 00 66")  # Original HP subtract and stun load.
+    a.rts()
+    if orbiting:
+        emit_bomb_overlay(a,char_id,arena,spiked=spiked,layered=layered,dark_blast=dark_blast)
+    if launch:
+        emit_bomb_launch(a,char_id)
+
+
+def emit_bomb_launch(a: Any, char_id: int) -> None:
+    a.label("body_bombs_launch")
+    a.emit(0x0C6B,char_id,0x20)
+    a.bne("bomb_launch_done")
+    a.emit(0x08AB,BODY_BOMB_LAUNCH_BIT,BODY_BOMB_FLASH)
+    a.beq("bomb_launch_done")
+    a.emit(0x4A6C,0x78)  # A fatal hit keeps the native KO reaction.
+    a.ble("bomb_launch_done")
+    a.movem_save(0xFFFE)
+    a.jsr_abs(FN_HIT_BLOWBACK)
+    a.emit(0x297C,0xFFFA,0xC000,0x14)  # Launch up at 5.25 pixels per frame.
+    a.emit(0x0C2C,0,0x61)
+    a.bne("bomb_launch_right")
+    a.emit(0x297C,0xFFFD,0x8000,0x10)
+    a.bra("bomb_launch_hitstop")
+    a.label("bomb_launch_right")
+    a.emit(0x297C,0x0002,0x8000,0x10)
+    a.label("bomb_launch_hitstop")
+    for compare, move, actor in ((0x0C2B,0x177C,"attacker"), (0x0C2C,0x197C,"victim")):
+        a.emit(compare,7,0x69)
+        a.bcs(f"bomb_launch_{actor}_ready")
+        a.emit(move,7,0x69)
+        a.label(f"bomb_launch_{actor}_ready")
+    a.movem_rest(0x7FFF)
+    a.label("bomb_launch_done")
+    a.emit_hex("D4 FC 00 10 B4 F8 A0 08")  # Resume the native collision iterator and its condition codes.
+    a.rts()
+
+
+def emit_paired_bomb_burst(a: Any) -> None:
+    a.emit(0x3F00)                    # Preserve the augmented damage during FX allocation.
+    a.emit(0x2A4B)                    # A5 = original fighter for spawn_mod_obj.
+    for slot, tiles in ((1, 0x40), (2, 0x58), (3, 0x70)):
+        a.move_l_imm_d((tiles << 16) | (slot << 8), 0)
+        a.emit(0x4A6D, (slot << 8) + 4)
+        a.beq("bb_spawn")
+    # Spare the live attack objects. The native global FX pool can still
+    # show both impacts when all three fighter sub-slots are occupied.
+    for dx, dy in ((-12, -35), (12, -27)):
+        a.movem_save(0xFFFE)
+        a.emit_hex("3A 2C 00 40 3C 2C 00 44")
+        a.emit(0x0445 if dx < 0 else 0x0645, abs(dx))
+        a.emit(0x0446, -dy)
+        a.jsr_abs(FN_FX_HIT_SPARK)
+        a.movem_rest(0x7FFF)
+    a.bra("bb_damage_saved")
+
+    a.label("bb_spawn")
+    a.move_l_lbl_to_d("sub_obj_once_fx", 1)
+    a.emit_hex("34 2C 00 40 36 2C 00 44")
+    a.emit(0x0443, 17)
+    a.emit_hex("78 00 7A 00 7C 00 7E 00")
+    a.move_w_imm_d(FX_ANIM_BODY_BOMBS_VISUAL, 6)
+    a.bsr("spawn_mod_obj")
+    a.label("bb_damage_saved")
+    a.emit(0x301F)
+
+
 def emit_skill_forge_helpers(a: Any, *, skills: dict[str, Any] | None = None) -> None:
     """Emit shared Skill-Forge 68000 subroutines into `arena['engine']` (only emitted when needed!).
 
@@ -1730,6 +2053,19 @@ def emit_skill_forge_helpers(a: Any, *, skills: dict[str, Any] | None = None) ->
       - `forge_reflect_scan`: Scans all 12 fighter sub-object slots (`$FF8400..$FF9000` + `$100/$200/$300`)
         and reflects matching enemy projectiles in-place!
     """
+    if any(action.get("sound_delay")
+           for skill in (skills or {}).values() if skill.get("enabled") and skill.get("behavior") == "custom_script"
+           for rule in skill["script"]["rules"] for action in rule["actions"]):
+        a.label("sub_obj_delayed_blast")
+        a.emit(0x4A6D,0x48)
+        a.beq("delayed_blast_draw")
+        a.emit(0x536D,0x48)
+        a.bne("delayed_blast_draw")
+        a.emit(0x7000 | BODY_BOMB_BLAST_SFX)
+        a.jsr_abs(FN_QUEUE_BATTLE_SFX)
+        a.label("delayed_blast_draw")
+        a.jmp_lbl("sub_obj_once_fx")
+
     # 1. sub_obj_forge_bolt
     a.label("sub_obj_forge_bolt")
     a.emit_hex("4A 38 F5 50")           # tst.b $f550.w
@@ -1737,6 +2073,15 @@ def emit_skill_forge_helpers(a: Any, *, skills: dict[str, Any] | None = None) ->
     a.emit_hex("4A 38 F5 5A")           # tst.b $f55a.w
     a.bne("fgb_draw")
     a.clr_b_a5(0x6A)
+    a.emit_hex("4A 6D 00 48")           # tst.w $48(a5): optional trap arming timer
+    a.beq("fgb_active")
+    a.emit_hex("53 6D 00 48")           # subq.w #1,$48(a5)
+    a.bne("fgb_arming")
+    a.emit_hex("1B 6D 00 4A 00 5F")     # Replace harmless sigil with the attack animation.
+    a.clr_b_a5(0x59)
+    a.clr_b_a5(0x60)
+    a.move_b_imm_a5(0xFF, 0x5B)
+    a.label("fgb_active")
     a.jsr_abs(FN_FX_ANIM_TICK)
 
     a.cmpi_b_a5(1, 0x60)
@@ -1751,7 +2096,10 @@ def emit_skill_forge_helpers(a: Any, *, skills: dict[str, Any] | None = None) ->
     a.bne("fgb_move")
     a.emit_hex("10 2D 00 89")           # move.b $89(a5), d0
     a.emit_hex("02 00 00 19")           # andi.b #$19, d0
-    a.bne("fgb_kill")
+    a.beq("fgb_move")
+    a.btst_b_a5(3, 0x4B)
+    a.beq("fgb_kill")
+    a.jmp_lbl("sub_obj_impact")
 
     a.label("fgb_move")
     a.emit_hex("20 2D 00 4C")           # move.l $4C(a5), d0 (gravity)
@@ -1785,7 +2133,10 @@ def emit_skill_forge_helpers(a: Any, *, skills: dict[str, Any] | None = None) ->
     a.emit_hex("4A AD 00 14")
     a.ble("fgb_chk_x")
     a.emit_hex("30 2D 00 9C B0 6D 00 44")
-    a.ble("fgb_kill")
+    a.bgt("fgb_chk_x")
+    a.btst_b_a5(4, 0x4B)
+    a.beq("fgb_kill")
+    a.jmp_lbl("diag_ground_splash")
 
     a.label("fgb_chk_x")
     a.emit_hex("30 2D 00 40")
@@ -1801,6 +2152,17 @@ def emit_skill_forge_helpers(a: Any, *, skills: dict[str, Any] | None = None) ->
     a.label("fgb_draw")
     a.jsr_abs(FN_DRAW_SPRITE)
     a.jsr_abs(FN_CHECK_COLLIDE)
+    a.jmp_abs(FN_OBJ_RENDER_RET)
+
+    a.label("fgb_arming")
+    a.jsr_abs(FN_FX_ANIM_TICK)
+    a.cmpi_b_a5(1, 0x60)
+    a.bne("fgb_arming_draw")
+    a.clr_b_a5(0x59)
+    a.clr_b_a5(0x60)
+    a.move_b_imm_a5(0xFF, 0x5B)
+    a.label("fgb_arming_draw")
+    a.jsr_abs(FN_DRAW_SPRITE)
     a.jmp_abs(FN_OBJ_RENDER_RET)
 
     a.label("fgb_kill")
@@ -2051,7 +2413,12 @@ def emit_custom_script_handler(
             a.emit_hex("30 2D 00 9C B0 6A 00 9C")
             a.bne(f"{r_lbl}_skip")
             a.emit_hex("0C 2A 00 04 00 5D")
+            if when.get("include_launch"):
+                a.beq(f"{r_lbl}_hurt_animation")
+                a.emit_hex("0C 2A 00 05 00 5D")
             a.bne(f"{r_lbl}_skip")
+            if when.get("include_launch"):
+                a.label(f"{r_lbl}_hurt_animation")
             a.emit_hex("0C 2A 00 20 00 5F")
             a.blt(f"{r_lbl}_skip")
             a.emit_hex("0C 2A 00 2B 00 5F")
@@ -2165,13 +2532,21 @@ def emit_custom_script_handler(
                 if act.get("finisher") and slot_idx == 6:
                     use_anim = FX_ANIM_SUPER_FINISH
                 a.emit_hex("7C 00 1C 2D 00 61 E1 4E")  # d6 = (facing << 8)
-                a.emit(0x0046, use_anim & 0xFF)        # ori.w #use_anim, d6
-                a.emit_hex("7E 00")
+                arm_frames = int(act.get("arm_frames", 0))
+                initial_anim = FX_ANIM_SIGIL if arm_frames else use_anim
+                a.emit(0x0046, initial_anim & 0xFF)
+                a.move_w_imm_d(arm_frames, 7)
                 a.bsr("spawn_mod_obj")                 # returns a1 = spawned sub-obj!
                 # Configure forge_bolt flags ($4A.w), gravity ($4C.l), homing ($54.l)
-                bflags = (1 if act["pierce"] else 0) | (2 if act["homing_y"] > 0 else 0) | (4 if act["die_on_anim_end"] else 0)
+                bflags = (
+                    (1 if act["pierce"] else 0) | (2 if act["homing_y"] > 0 else 0)
+                    | (4 if act["die_on_anim_end"] else 0) | (8 if act.get("burst_on_hit") else 0)
+                    | (16 if act.get("burst_on_ground") else 0)
+                )
                 if bflags:
                     a.move_w_imm_a1(bflags, 0x4A)
+                if arm_frames:
+                    a.move_b_imm_a1(use_anim & 0xFF, 0x4A)
                 if act["gravity"] != 0.0:
                     a.move_l_imm_a1(_f1616(act["gravity"]), 0x4C)
                 if act["homing_y"] > 0.0:
@@ -2220,14 +2595,17 @@ def emit_custom_script_handler(
                     a.movem_save(0xFFE0)
                     slot = int(act["slot"])
                     decorative = kd in ("skill_sprite", "super_impact") and slot_idx == 6
-                    if kd == "super_impact" or (decorative and slot == 3):
+                    if kd in ("bomb_wave", "super_impact") or (decorative and slot == 3):
                         # Slot 3's ordinary 0x70 base has only 16 tiles before
                         # the next fighter page or the stage art (P4).
                         tile_base = 0x0040
                     else:
-                        tile_base = 0x0040 + (slot - 1) * 24 if decorative else 0x0070
+                        # The small impact uses at most 16 tiles, so each slot
+                        # can alternate its own animation without overdraw.
+                        tile_base = 0x0040 + (slot - 1) * 24
                     a.move_l_imm_d((tile_base << 16) | (slot * 0x0100), 0)
-                    a.move_l_lbl_to_d("sub_obj_once_fx", 1)
+                    sound_delay = act.get("sound_delay",0)
+                    a.move_l_lbl_to_d("sub_obj_delayed_blast" if sound_delay else "sub_obj_once_fx", 1)
                     a.emit_hex("34 2D 00 40 36 2D 00 44")
                     dx, dy = int(act["dx"]), int(act["dy"])
                     if dy < 0:
@@ -2244,12 +2622,22 @@ def emit_custom_script_handler(
                     a.label(f"{auid}_bgo")
                     a.emit_hex("78 00 7A 00")
                     burst_anim = FX_ANIM_IMPACT_BURST
-                    if decorative:
+                    if kd == "bomb_wave":
+                        burst_anim = FX_ANIM_BODY_BOMBS_VISUAL
+                    elif decorative:
                         burst_anim = FX_ANIM_SUPER_IMPACT_VISUAL if kd == "super_impact" else FX_ANIM_SUPER_VISUAL
                     a.move_w_imm_d(burst_anim, 6)
-                    a.emit_hex("7E 00")
+                    if sound_delay:
+                        a.move_w_imm_d(sound_delay,7)
+                    else:
+                        a.emit_hex("7E 00")
                     a.bsr("spawn_mod_obj")
                     a.movem_rest(0x07FF)
+                    if act.get("sound") == "explosion" and not sound_delay:
+                        a.movem_save(0x8000)
+                        a.emit(0x7000 | BODY_BOMB_BLAST_SFX)
+                        a.jsr_abs(FN_QUEUE_BATTLE_SFX)
+                        a.movem_rest(0x0001)
 
             elif op == "camera_shake":
                 a.emit(0x0C78, act["frames"], 0xF568)
@@ -2494,6 +2882,12 @@ def emit_custom_script_handler(
                     a.emit_hex("10 2D 00 65 E3 08 1B 40 00 65")  # $65 <<= 1
                 if act["black_flame"]:
                     a.movem_save(0xFFFE); a.jsr_abs(FN_FX_BLACK_FLAME); a.movem_rest(0x7FFF)
+            elif op == "equip_body_bombs":
+                charges = int(act.get("charges",1)) if "body_bombs_draw" in a.labels else 0
+                damage = act["bonus_damage"]
+                if charges == 2 and act.get("launch_on_hit"):
+                    damage |= 1 << BODY_BOMB_LAUNCH_BIT
+                a.move_w_imm_a5((charges << 8) | damage, BODY_BOMBS_BONUS)
 
             elif op == "lane_shift":
                 dlt = int(act["delta"])
@@ -2501,6 +2895,11 @@ def emit_custom_script_handler(
                     a.emit(0x042D, (-dlt) & 0xFF, 0x0026)  # subi.b #n, $26(a5)
                 elif dlt > 0:
                     a.emit(0x062D, dlt & 0xFF, 0x0026)     # addi.b #n, $26(a5)
+
+            elif op == "switch_lane":
+                if not is_air:
+                    a.clr_b_a5(0x4C)
+                    a.jmp_abs(0x0186C4)  # Native lane transition, including ground height and draw depth.
 
             elif op == "play_voice":
                 _emit_play_voice_local(a, act["voice_slot"], voice_codes)

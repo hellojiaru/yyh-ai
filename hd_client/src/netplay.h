@@ -381,6 +381,18 @@ static void net_init_defaults(NetConfig *c) {
 
 static bool net_load_cfg_file(const char *path_utf8) {
     net_init_defaults(&g_net.cfg);
+    /* Reset shared live input profile fields so netplay always starts from a clean slate */
+    g_ai.has_custom_kb = false;
+    memset(g_ai.has_kb_profile, 0, sizeof(g_ai.has_kb_profile));
+    memset(g_ai.kb_scancode, 0, sizeof(g_ai.kb_scancode));
+    memset(g_ai.kb_vk, 0, sizeof(g_ai.kb_vk));
+    g_ai.has_custom_pad = false;
+    memset(g_ai.pad_tokens, 0, sizeof(g_ai.pad_tokens));
+    memset(g_ai.has_pad_override, 0, sizeof(g_ai.has_pad_override));
+    memset(g_ai.pad_override_tokens, 0, sizeof(g_ai.pad_override_tokens));
+    g_ai.live_keys_path_utf8[0] = '\0';
+    g_ai.has_live_keys_mtime = false;
+    g_ai.live_keys_poll_div = 0;
     wchar_t wpath[MAX_PATH];
     if (MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, wpath, MAX_PATH) <= 0)
         MultiByteToWideChar(CP_ACP, 0, path_utf8, -1, wpath, MAX_PATH);
@@ -448,24 +460,46 @@ static bool net_load_cfg_file(const char *path_utf8) {
         else if (strcmp(k, "p1_name") == 0)        strncpy(c->player_names[1], v, sizeof(c->player_names[1]) - 1);
         else if (strcmp(k, "p2_name") == 0)        strncpy(c->player_names[2], v, sizeof(c->player_names[2]) - 1);
         else if (strcmp(k, "p3_name") == 0)        strncpy(c->player_names[3], v, sizeof(c->player_names[3]) - 1);
-        else if (strncmp(k, "kb_", 3) == 0) {
+        else if (strcmp(k, "live_keys_file") == 0) {
+            strncpy(g_ai.live_keys_path_utf8, v, sizeof(g_ai.live_keys_path_utf8) - 1);
+            g_ai.live_keys_path_utf8[sizeof(g_ai.live_keys_path_utf8) - 1] = '\0';
+        }
+        else if (strncmp(k, "kb1_", 4) == 0 || strncmp(k, "kb_", 3) == 0) {
             /* Forward user's custom keyboard profile into g_ai so poll_kb_profile works identically! */
-            int act = parse_act_name(k + 3);
+            int act = parse_act_name(k + (k[2] == '_' ? 3 : 4));
             if (act >= 0) {
                 int sc = bizhawk_key_to_scancode(v);
                 int vk = bizhawk_key_to_vk(v);
-                if (sc > 0) { g_ai.kb_scancode[0][act] = sc; g_ai.has_kb_profile[0] = true; g_ai.has_custom_kb = true; }
-                if (vk > 0) { g_ai.kb_vk[0][act] = vk; g_ai.has_kb_profile[0] = true; g_ai.has_custom_kb = true; }
+                g_ai.kb_scancode[0][act] = sc;
+                g_ai.kb_vk[0][act] = vk;
+                g_ai.has_kb_profile[0] = true;
+                g_ai.has_custom_kb = true;
+            }
+        } else if (strncmp(k, "pad", 3) == 0 && k[3] >= '0' && k[3] <= '3' && k[4] == '_') {
+            int pi = k[3] - '0';
+            int act = parse_act_name(k + 5);
+            if (act >= 0) {
+                strncpy(g_ai.pad_override_tokens[pi][act], v, sizeof(g_ai.pad_override_tokens[0][0]) - 1);
+                g_ai.pad_override_tokens[pi][act][sizeof(g_ai.pad_override_tokens[0][0]) - 1] = '\0';
+                g_ai.has_pad_override[pi] = true;
             }
         } else if (strncmp(k, "pad_", 4) == 0) {
             int act = parse_act_name(k + 4);
             if (act >= 0) {
                 strncpy(g_ai.pad_tokens[act], v, sizeof(g_ai.pad_tokens[0]) - 1);
+                g_ai.pad_tokens[act][sizeof(g_ai.pad_tokens[0]) - 1] = '\0';
                 g_ai.has_custom_pad = true;
             }
         }
     }
     fclose(f);
+    if (g_ai.live_keys_path_utf8[0]) {
+        FILETIME ft;
+        if (get_file_mtime_utf8_or_acp(g_ai.live_keys_path_utf8, &ft)) {
+            g_ai.live_keys_mtime = ft;
+            g_ai.has_live_keys_mtime = true;
+        }
+    }
 
     /* Enforce ranked guardrails: zero character mods & zero stage mods in Official Ranked!
      * In PvP Ranked (relay/p2p): hard-block AI bridge & ROM CPU completely.

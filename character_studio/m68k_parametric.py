@@ -1582,6 +1582,7 @@ def assemble_parametric_m68k_engine(
     a.ble("diag_kill")
     a.emit_hex("30 2D 00 9C 04 40 00 08 3B 40 00 44")
     a.clr_w_a5(0x46)
+    a.label("sub_obj_impact")
     a.clr_l_a5(0x10)
     a.clr_l_a5(0x14)
     a.move_b_imm_a5(FX_ANIM_IMPACT_BURST, 0x5F)
@@ -1714,8 +1715,9 @@ def assemble_parametric_m68k_engine(
 
     # 8b. Skill-Forge v1.8 Programmable 68000 Helpers (emitted only when at least one skill uses custom_script!)
     if any(cfg[k].get("enabled", True) and cfg[k].get("behavior") == "custom_script" for k in SKILL_ORDER):
-        from .skill_forge import emit_skill_forge_helpers
+        from .skill_forge import emit_body_bomb_hooks, emit_skill_forge_helpers
         emit_skill_forge_helpers(a, skills=cfg)
+        emit_body_bomb_hooks(a, cfg, cid, ar)
 
     # 9. Unified Ground Special Dispatcher: mod_st21 (hook @ 0x01AEFA — runs ALL 6 ground skills via $4C = slot_idx!)
     a.label("mod_st21")
@@ -1909,6 +1911,38 @@ def assemble_multi_mod_dispatcher(
     a.label("mod_st23")
     a.cmpi_b_a5(1, 0x60)
     a.jmp_abs(0x01B14C)
+
+    bomb_users = [ent for ent in entries if "body_bombs_hit" in ent["labels"]]
+    if bomb_users:
+        a.label("body_bombs_hit")
+        for i, ent in enumerate(bomb_users):
+            a.emit(0x0C6B, int(ent["char_id"]), 0x0020)
+            a.bne(f"bomb_user_{i+1}")
+            a.jmp_abs(ent["labels"]["body_bombs_hit"])
+            a.label(f"bomb_user_{i+1}")
+        a.emit_hex("91 6C 00 78 10 2B 00 66")
+        a.rts()
+        orbit_users = [ent for ent in bomb_users if "body_bombs_draw" in ent["labels"]]
+        a.label("body_bombs_round_reset")
+        a.jmp_abs((orbit_users or bomb_users)[0]["labels"]["body_bombs_round_reset"])
+        if orbit_users:
+            a.label("body_bombs_draw")
+            for i, ent in enumerate(orbit_users):
+                a.cmpi_w_a5(int(ent["char_id"]),0x20)
+                a.bne(f"orbit_user_{i+1}")
+                a.jmp_abs(ent["labels"]["body_bombs_draw"])
+                a.label(f"orbit_user_{i+1}")
+            a.jmp_abs(FN_DRAW_SPRITE)
+        launch_users = [ent for ent in bomb_users if "body_bombs_launch" in ent["labels"]]
+        if launch_users:
+            a.label("body_bombs_launch")
+            for i, ent in enumerate(launch_users):
+                a.emit(0x0C6B, int(ent["char_id"]), 0x20)
+                a.bne(f"bomb_launch_user_{i+1}")
+                a.jmp_abs(ent["labels"]["body_bombs_launch"])
+                a.label(f"bomb_launch_user_{i+1}")
+            a.emit_hex("D4 FC 00 10 B4 F8 A0 08")
+            a.rts()
 
     code, labels = a.link()
     assert len(code) <= 0x1000, f"Multi-Mod dispatcher exceeded 4KB limit: {len(code)}B"

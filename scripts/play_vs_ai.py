@@ -81,8 +81,8 @@ from multiplayer_config import (
 )
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 
-LAUNCHER_VERSION = "3.0.7"
-LAUNCHER_BUILD_DATE = "2026-12-08"
+LAUNCHER_VERSION = "3.1.0"
+LAUNCHER_BUILD_DATE = "2026-12-09"
 ENABLE_ONLINE_UPDATER = True
 
 
@@ -3044,6 +3044,7 @@ def build_play_config(
     cfg["DisplayFps"] = False
     cfg["DisplayFrameCounter"] = False
     cfg["DisplayInput"] = False
+    cfg["OpposingDirPolicy"] = 1  # Forbid (Neutral SOCD: prevents 1994 MD Port-1 drop & AI/2P hijack!)
     if isinstance(cfg.get("Rewind"), dict):
         cfg["Rewind"]["Enabled"] = False
 

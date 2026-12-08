@@ -211,12 +211,14 @@ def default_stage_config(
     theme = STAGE_THEME_MAP.get(theme_id or "")
     base_stage_id = int(theme["base_stage_id"]) if theme else 6
     vis = dict(theme["visual"]) if theme else {
-        "scroll_a_mul": 1.0, "scroll_b_mul": 0.55, "auto_scroll_b_x": 0.0,
+        "scroll_a_mul": 1.0, "scroll_b_mul": 0.55, "scroll_overlay_mul": -1.0, "overlay_lock_y": True, "auto_scroll_b_x": 0.0,
         "ambient_tint": [1.0, 1.0, 1.0], "brightness": 1.0, "contrast": 1.0, "saturation": 1.0,
         "fog_color": [0.08, 0.10, 0.18], "fog_strength": 0.0, "vignette": 0.12,
         "weather_type": "none", "weather_intensity": 0.65, "weather_speed": 1.0, "weather_color": [0.85, 0.92, 1.0],
         "show_zone_overlays": False, "show_stage_banner": False,
     }
+    vis.setdefault("scroll_overlay_mul", -1.0)
+    vis.setdefault("overlay_lock_y", True)
     rules = dict(theme["rules"]) if theme else {
         "lane_mode": "dual", "gravity_scale": 1.0, "wind_force": 0.0,
         "spirit_regen": 0.0, "hp_regen": 0.0, "hp_regen_lethal": False,

@@ -366,6 +366,7 @@ def write_netplay_cfg(
     stage_mod_dir: Path | None = None,
     custom_kb: dict[str, str] | None = None,
     custom_pad: dict[str, list[str]] | None = None,
+    live_keys_file: Path | None = None,
     sound_on: bool = True,
     zoom: int = 4,
     chromeless: bool = False,
@@ -474,6 +475,8 @@ def write_netplay_cfg(
         if stage_mod_dir and stage_mod_dir.is_dir():
             lines.append(f"stage_mod_dir={stage_mod_dir.resolve()}")
 
+    if live_keys_file is not None:
+        lines.append(f"live_keys_file={live_keys_file.resolve()}")
     if custom_kb:
         for act, key in custom_kb.items():
             if key:
@@ -481,7 +484,7 @@ def write_netplay_cfg(
     if custom_pad:
         for act, toks in custom_pad.items():
             if toks:
-                lines.append(f"pad_{act}=" + ",".join(str(t) for t in toks))
+                lines.append(f"pad_{act}=" + "|".join(str(t) for t in toks))
 
     cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return cfg_path

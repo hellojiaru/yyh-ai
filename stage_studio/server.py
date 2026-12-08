@@ -114,8 +114,8 @@ class StageStudioHandler(BaseHTTPRequestHandler):
         clen = int(self.headers.get("Content-Length") or "0")
         if clen <= 0:
             return {}
-        if clen > 96 * 1024 * 1024:
-            raise ValueError("请求体超过 96 MB 上限")
+        if clen > 140 * 1024 * 1024:
+            raise ValueError("请求体超过 140 MB 上限")
         raw = self.rfile.read(clen)
         return json.loads(raw.decode("utf-8")) if raw else {}
 

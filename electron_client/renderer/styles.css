@@ -1135,6 +1135,32 @@ kbd {
 .mod-tags { margin-top: 6px; display: flex; gap: 5px; flex-wrap: wrap; }
 .m-tag { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px; background: rgba(168,85,247,0.2); border: 1px solid rgba(168,85,247,0.4); color: #e9d5ff; }
 .mod-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
+.btn-installed-pill {
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #86efac;
+  background: rgba(34, 197, 94, 0.16);
+  border: 1px solid rgba(34, 197, 94, 0.5);
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.15s;
+}
+.btn-installed-pill:hover { background: rgba(34, 197, 94, 0.28); color: #dcfce7; }
+.btn-reinstall-mini {
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: 0.15s;
+}
+.btn-reinstall-mini:hover { border-color: var(--reigan-cyan); color: #fff; }
 .prio-btns { display: flex; gap: 4px; }
 .prio-btn { width: 24px; height: 22px; border-radius: 4px; font-size: 11px; background: rgba(255,255,255,0.08); border: 1px solid var(--border); color: var(--text-sub); }
 .prio-btn:hover { border-color: var(--hp-gold); color: var(--hp-gold); }

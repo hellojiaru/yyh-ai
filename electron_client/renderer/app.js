@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.0.7",
+    version: "3.1.0",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -234,8 +234,9 @@
 
   // ---- 3. Debounced Persistence to user_settings.json -----------------------
   let saveTimer = null;
+  let pendingSavePromise = Promise.resolve();
   function persistSettings(immediate = false) {
-    if (!state.settings) return;
+    if (!state.settings) return Promise.resolve();
     const doSave = async () => {
       try {
         const res = await apiPost("/api/v1/settings", state.settings);
@@ -258,8 +259,24 @@
       }
     };
     clearTimeout(saveTimer);
-    if (immediate) doSave();
-    else saveTimer = setTimeout(doSave, 180);
+    saveTimer = null;
+    if (immediate) {
+      pendingSavePromise = pendingSavePromise.then(doSave, doSave);
+      return pendingSavePromise;
+    }
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      pendingSavePromise = pendingSavePromise.then(doSave, doSave);
+    }, 180);
+    return pendingSavePromise;
+  }
+
+  async function flushPendingSettings() {
+    if (saveTimer) {
+      await persistSettings(true);
+    } else {
+      await pendingSavePromise;
+    }
   }
 
   // ---- 4. Helpers -----------------------------------------------------------
@@ -286,11 +303,59 @@
     return dk;
   }
 
+  function getGamepadSig(pads) {
+    let s = "";
+    for (let i = 0; i < 4; i++) {
+      const p = pads?.[String(i)];
+      s += `${i}:${p?.connected ? 1 : 0}:${p?.name || ""}|`;
+    }
+    return s;
+  }
+
+  function syncBattleDeviceSelects() {
+    const center = $("#arenaCenter");
+    if (!center) return;
+    center.querySelectorAll('select[data-field="device"] option').forEach(opt => {
+      const nextLabel = formatDeviceOption(opt.value);
+      if (opt.textContent !== nextLabel) opt.textContent = nextLabel;
+    });
+  }
+
   function formatPadTokensShort(tokens) {
     if (!Array.isArray(tokens) || !tokens.length) return state.lang === "en" ? "Unbound" : "未绑定";
     const map = state.lang === "en" ? state.catalog.pad_token_labels_en : state.catalog.pad_token_labels_zh;
     const x = tokens.find(t => t.startsWith("X1 ")) || tokens[0];
     return map[x] || x.replace(/^X1 |^J1 /, "");
+  }
+
+  function formatPadTokensTooltip(tokens) {
+    if (!Array.isArray(tokens) || !tokens.length) return state.lang === "en" ? "Unbound" : "未绑定";
+    const map = state.lang === "en" ? state.catalog.pad_token_labels_en : state.catalog.pad_token_labels_zh;
+    const seen = new Set();
+    const parts = [];
+    for (const tok of tokens) {
+      const lbl = map[tok] || tok.replace(/^X1 |^J1 /, "");
+      if (!seen.has(lbl)) { seen.add(lbl); parts.push(lbl); }
+    }
+    return parts.join(" + ");
+  }
+
+  function expandPadBindingTokens(act, norm) {
+    /* When binding a direction to D-Pad / POV, keep Left Stick dual-linked just like the default preset! */
+    const dpadCombos = {
+      "X1 DpadUp":    ["X1 DpadUp",    "X1 LStickUp",    "J1 POV1U"],
+      "J1 POV1U":     ["X1 DpadUp",    "X1 LStickUp",    "J1 POV1U"],
+      "X1 DpadDown":  ["X1 DpadDown",  "X1 LStickDown",  "J1 POV1D"],
+      "J1 POV1D":     ["X1 DpadDown",  "X1 LStickDown",  "J1 POV1D"],
+      "X1 DpadLeft":  ["X1 DpadLeft",  "X1 LStickLeft",  "J1 POV1L"],
+      "J1 POV1L":     ["X1 DpadLeft",  "X1 LStickLeft",  "J1 POV1L"],
+      "X1 DpadRight": ["X1 DpadRight", "X1 LStickRight", "J1 POV1R"],
+      "J1 POV1R":     ["X1 DpadRight", "X1 LStickRight", "J1 POV1R"],
+    };
+    if ((act === "Up" || act === "Down" || act === "Left" || act === "Right") && dpadCombos[norm]) {
+      return [...dpadCombos[norm]];
+    }
+    return [norm];
   }
 
   // Browser KeyboardEvent.code -> BizHawk Key Token
@@ -1458,10 +1523,13 @@
         valEl.textContent = t === "pad" ? "按手柄..." : "请按键...";
       } else if (t === "kb1") {
         valEl.textContent = formatKbDisplay(state.settings.custom_kb[act]);
+        btn.title = state.settings.custom_kb[act] || "";
       } else if (t === "kb2") {
         valEl.textContent = formatKbDisplay(state.settings.custom_kb2[act]);
+        btn.title = state.settings.custom_kb2[act] || "";
       } else {
         valEl.textContent = formatPadTokensShort(state.settings.custom_pad[act]);
+        btn.title = formatPadTokensTooltip(state.settings.custom_pad[act]);
       }
     });
   }
@@ -1489,15 +1557,19 @@
         }
         const fresh = pressedNow.find(tok => !baseline.has(tok));
         if (fresh) {
-          // Normalize X2/X3/X4 -> X1 for shared gamepad template
+          // Normalize X2/X3/X4 -> X1 for shared gamepad template; preserve D-Pad + L-Stick combo on directions!
           const norm = fresh.replace(/^X[1-4] /, "X1 ").replace(/^J[1-4] /, "J1 ");
-          state.settings.custom_pad[act] = [norm];
+          const boundToks = expandPadBindingTokens(act, norm);
+          state.settings.custom_pad[act] = boundToks;
+          state.settings.custom_pad_overrides = {};
           state.listeningAct = null;
           stopPadCapture();
           playSfx("confirm");
           persistSettings(true);
-          $("#rebindHint").textContent = `已捕获手柄按键: ${formatPadTokensShort([norm])}`;
-          toast(`🎮 已将 [${act}] 绑定为 ${formatPadTokensShort([norm])}`);
+          const lbl = formatPadTokensTooltip(boundToks);
+          const liveNote = state.battle?.running ? "（已实时同步至游戏窗口）" : "";
+          $("#rebindHint").textContent = `已捕获手柄按键: ${lbl}${liveNote}`;
+          toast(`🎮 已将 [${act}] 绑定为 ${lbl}${liveNote}`);
           renderControlsView();
         }
       } catch (_) {}
@@ -1775,6 +1847,7 @@
     if (tabKey === "mods" && state.activeModTab === "subs" && !state.subFetchedOnce && (state.mods.subscriptions || []).length > 0) {
       fetchCommunitySubs({ silent: true });
     }
+    if (tabKey === "battle") syncBattleDeviceSelects();
     if (tabKey === "online") ensureOnlineAutoConnect();
     if (tabKey === "replays") loadReplays();
     if (tabKey === "controls") renderControlsView();
@@ -2710,10 +2783,12 @@
         if (!res.ok) return;
         const prevReady = state.aiReady;
         const prevRunning = state.battle.running;
+        const prevPadSig = getGamepadSig(state.gamepads);
         state.aiReady = Boolean(res.ai_ready);
         state.aiError = res.ai_error || "";
         state.battle = res.battle || state.battle;
         state.gamepads = res.gamepads || {};
+        const curPadSig = getGamepadSig(state.gamepads);
         state.studios = res.studios || state.studios;
         state.download = res.download || { active: false };
 
@@ -2731,6 +2806,9 @@
         }
         const onlinePads = Object.values(state.gamepads).filter(p => p.connected).length;
         $("#padLiveDot").classList.toggle("offline", onlinePads === 0);
+        if (curPadSig !== prevPadSig) {
+          syncBattleDeviceSelects();
+        }
         if (state.activeTab === "controls" && !state.listeningAct) {
           renderControlsView();
         }
@@ -3044,6 +3122,7 @@
     // Real Battle Start / Vanilla Menu / Stop
     $("#btnStartBattle").addEventListener("click", async () => {
       playSfx("fight");
+      await flushPendingSettings();
       const res = await apiPost("/api/v1/battle/start", {});
       if (res.ok) {
         state.battle = res.battle;
@@ -3057,6 +3136,7 @@
     if (btnStartVanilla) {
       btnStartVanilla.addEventListener("click", async () => {
         playSfx("fight");
+        await flushPendingSettings();
         const res = await apiPost("/api/v1/battle/start", { compat_manual: true });
         if (res.ok) {
           state.battle = res.battle;
@@ -3213,6 +3293,7 @@
     });
     $("#btnPresetPadDef").addEventListener("click", () => {
       state.settings.custom_pad = JSON.parse(JSON.stringify(state.catalog.pad_presets.default));
+      state.settings.custom_pad_overrides = {};
       playSfx("confirm"); persistSettings(true); renderControlsView(); toast("已恢复 Xbox/PS 默认手柄映射");
     });
 

@@ -124,6 +124,9 @@ def normalize_stage_config(cfg: dict[str, Any], stage_id: str) -> dict[str, Any]
     vis = dict(base["visual"])
     vis["scroll_a_mul"] = round(max(0.0, min(2.5, float(vis_in.get("scroll_a_mul", vis["scroll_a_mul"])))), 3)
     vis["scroll_b_mul"] = round(max(0.0, min(2.5, float(vis_in.get("scroll_b_mul", vis["scroll_b_mul"])))), 3)
+    raw_sov = float(vis_in.get("scroll_overlay_mul", vis.get("scroll_overlay_mul", -1.0)))
+    vis["scroll_overlay_mul"] = -1.0 if raw_sov < 0.0 else round(max(0.0, min(2.5, raw_sov)), 3)
+    vis["overlay_lock_y"] = bool(vis_in.get("overlay_lock_y", vis.get("overlay_lock_y", True)))
     vis["auto_scroll_b_x"] = round(max(-80.0, min(80.0, float(vis_in.get("auto_scroll_b_x", vis["auto_scroll_b_x"])))), 2)
     vis["ambient_tint"] = _parse_rgb_any(vis_in.get("ambient_tint"), vis["ambient_tint"])
     vis["brightness"] = round(max(0.25, min(2.0, float(vis_in.get("brightness", vis["brightness"])))), 3)
@@ -472,8 +475,15 @@ def import_stage_layer(
         img.save(pd / "plane_a.png", format="PNG")
     elif layer == "overlay":
         img = img.convert("RGBA")
-        if auto_resize and img.size != (1280, 768):
-            img = img.resize((1280, 768), Image.Resampling.LANCZOS)
+        if auto_resize:
+            # Support BOTH 2048x1024 seamless world-scrolling foreground AND 1280x768 viewport foreground!
+            if img.size not in ((STAGE_W, STAGE_H), (1280, 768)):
+                target_sz = (STAGE_W, STAGE_H) if (img.width >= 1600 or (img.width / max(1, img.height)) >= 1.85) else (1280, 768)
+                img = img.resize(target_sz, Image.Resampling.LANCZOS)
+        if strip_sky and strip_sky != "none":
+            img = strip_sky_background(img, mode=strip_sky)
+        if make_seamless:
+            img = make_seamless_horizontal(img)
         img.save(pd / "overlay.png", format="PNG")
     elif layer == "thumbnail":
         img = img.convert("RGB").resize((320, 180), Image.Resampling.LANCZOS)
@@ -509,8 +519,8 @@ def process_stage_layer(
 ) -> dict[str, Any]:
     clean_id = sanitize_id(pid)
     pd = project_dir(clean_id)
-    if layer not in ("plane_b", "plane_a"):
-        raise ValueError("仅支持处理 plane_b 或 plane_a")
+    if layer not in ("plane_b", "plane_a", "overlay"):
+        raise ValueError("仅支持处理 plane_b、plane_a 或 overlay")
     fp = pd / f"{layer}.png"
     if not fp.is_file():
         raise FileNotFoundError(f"图层 {layer}.png 不存在")
@@ -521,8 +531,8 @@ def process_stage_layer(
     if op == "seamless":
         img = make_seamless_horizontal(img, blend_px=blend_px)
     elif op == "strip_sky":
-        if layer != "plane_a":
-            raise ValueError("抠除天空透明通道仅适用于前景层 plane_a")
+        if layer not in ("plane_a", "overlay"):
+            raise ValueError("抠除天空透明通道仅适用于前景层 plane_a 或 overlay")
         img = strip_sky_background(img, mode=sky_mode, tolerance=tolerance)
     elif op == "grade":
         img = grade_stage_image(img, brightness=brightness, contrast=contrast, saturation=saturation, tint=tint)
@@ -583,41 +593,172 @@ def get_safe_zone_blueprint_png() -> bytes:
     return buf.getvalue()
 
 
+def _encode_pcm16_stereo_wav(stereo_f32: np.ndarray, src_rate: int, dst_rate: int = 44100) -> bytes:
+    """Resample (N, 2) float32 [-1..1] audio to 44.1kHz stereo 16-bit PCM WAV using pure numpy + stdlib wave."""
+    if stereo_f32.ndim == 1:
+        stereo_f32 = np.stack([stereo_f32, stereo_f32], axis=1)
+    elif stereo_f32.shape[1] == 1:
+        stereo_f32 = np.repeat(stereo_f32, 2, axis=1)
+    elif stereo_f32.shape[1] > 2:
+        stereo_f32 = stereo_f32[:, :2]
+    n_src = int(stereo_f32.shape[0])
+    if n_src < 16:
+        raise ValueError("音频长度过短")
+    if src_rate != dst_rate and src_rate > 0:
+        n_dst = max(16, int(round(n_src * float(dst_rate) / float(src_rate))))
+        xp = np.linspace(0.0, float(n_src - 1), n_src, dtype=np.float64)
+        xq = np.linspace(0.0, float(n_src - 1), n_dst, dtype=np.float64)
+        l_ch = np.interp(xq, xp, stereo_f32[:, 0].astype(np.float64))
+        r_ch = np.interp(xq, xp, stereo_f32[:, 1].astype(np.float64))
+        stereo_f32 = np.stack([l_ch, r_ch], axis=1)
+    pcm16 = np.clip(np.round(stereo_f32 * 32767.0), -32768, 32767).astype("<i2")
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(dst_rate)
+        wf.writeframes(pcm16.tobytes())
+    return out.getvalue()
+
+
+def _normalize_wav_pure_python(raw_bytes: bytes) -> bytes | None:
+    """Decode standard RIFF/WAVE (PCM 8/16/24/32-bit, IEEE Float 32-bit, WAVE_FORMAT_EXTENSIBLE, any rate/channels)
+    into clean 44.1kHz 16-bit stereo PCM WAV with ZERO external binaries."""
+    if len(raw_bytes) < 44 or raw_bytes[:4] != b"RIFF" or raw_bytes[8:12] != b"WAVE":
+        return None
+    audio_fmt = 0
+    nch = 0
+    srate = 0
+    bps = 0
+    data_chunk: bytes | None = None
+    pos = 12
+    n = len(raw_bytes)
+    while pos + 8 <= n:
+        cid = raw_bytes[pos : pos + 4]
+        csz = int.from_bytes(raw_bytes[pos + 4 : pos + 8], "little")
+        end = min(n, pos + 8 + csz)
+        payload = raw_bytes[pos + 8 : end]
+        if cid == b"fmt " and len(payload) >= 16:
+            audio_fmt = int.from_bytes(payload[0:2], "little")
+            nch = int.from_bytes(payload[2:4], "little")
+            srate = int.from_bytes(payload[4:8], "little")
+            bps = int.from_bytes(payload[14:16], "little")
+            if audio_fmt == 0xFFFE and len(payload) >= 40:
+                audio_fmt = int.from_bytes(payload[24:26], "little")
+        elif cid == b"data":
+            data_chunk = payload
+        pos += 8 + csz + (csz & 1)
+
+    if data_chunk is None or nch < 1 or srate < 8000 or srate > 192000:
+        return None
+    # Fast-path: already exact 44.1kHz 16-bit stereo PCM WAV
+    if audio_fmt == 1 and bps == 16 and nch == 2 and srate == 44100:
+        # Rebuild minimal clean 44-byte header (strips trailing junk/LIST chunks that some players dislike)
+        out = io.BytesIO()
+        with wave.open(out, "wb") as wf:
+            wf.setnchannels(2)
+            wf.setsampwidth(2)
+            wf.setframerate(44100)
+            wf.writeframes(data_chunk[: (len(data_chunk) // 4) * 4])
+        return out.getvalue()
+
+    frame_bytes = nch * (bps // 8)
+    if frame_bytes <= 0 or len(data_chunk) < frame_bytes * 16:
+        return None
+    usable = (len(data_chunk) // frame_bytes) * frame_bytes
+    raw_d = data_chunk[:usable]
+
+    if audio_fmt == 1 and bps == 8:
+        arr = (np.frombuffer(raw_d, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif audio_fmt == 1 and bps == 16:
+        arr = np.frombuffer(raw_d, dtype="<i2").astype(np.float32) / 32768.0
+    elif audio_fmt == 1 and bps == 24:
+        b = np.frombuffer(raw_d, dtype=np.uint8).reshape(-1, 3)
+        v = b[:, 0].astype(np.int32) | (b[:, 1].astype(np.int32) << 8) | (b[:, 2].astype(np.int32) << 16)
+        v = np.where(v >= 0x800000, v - 0x1000000, v)
+        arr = v.astype(np.float32) / 8388608.0
+    elif audio_fmt == 1 and bps == 32:
+        arr = np.frombuffer(raw_d, dtype="<i4").astype(np.float32) / 2147483648.0
+    elif audio_fmt == 3 and bps == 32:
+        arr = np.frombuffer(raw_d, dtype="<f4").astype(np.float32)
+    else:
+        return None
+
+    return _encode_pcm16_stereo_wav(arr.reshape(-1, nch), srate, 44100)
+
+
+def _find_ffmpeg_exe() -> str | None:
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    for cand in (
+        REPO_DIR / "runtime" / "ffmpeg.exe",
+        REPO_DIR / "tools" / "ffmpeg.exe",
+        REPO_DIR / "bin" / "ffmpeg.exe",
+    ):
+        if cand.is_file():
+            return str(cand)
+    try:
+        import imageio_ffmpeg  # type: ignore
+
+        ff = imageio_ffmpeg.get_ffmpeg_exe()
+        if ff and Path(ff).is_file():
+            return str(ff)
+    except Exception:
+        pass
+    return None
+
+
 def import_bgm_wav(pid: str, wav_bytes: bytes, filename: str = "bgm.wav", bgm_mode: str = "mix") -> dict[str, Any]:
     clean_id = sanitize_id(pid)
     pd = project_dir(clean_id)
     cfg = load_stage_config(clean_id)
-    if len(wav_bytes) < 44 or len(wav_bytes) > 64 * 1024 * 1024:
-        raise ValueError("音频文件大小须在 44 B ~ 64 MB 之间")
+    if len(wav_bytes) < 44 or len(wav_bytes) > 96 * 1024 * 1024:
+        raise ValueError("音频文件大小须在 44 B ~ 96 MB 之间")
 
-    final_wav = wav_bytes
-    need_ffmpeg = False
-    try:
-        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-            if wf.getsampwidth() != 2 or wf.getnchannels() not in (1, 2):
-                need_ffmpeg = True
-    except Exception:
-        need_ffmpeg = True
+    # 1. Pure-Python zero-dependency WAV normalization (8/16/24/32-bit PCM & 32-bit Float, any sample rate/channels)
+    final_wav = _normalize_wav_pure_python(wav_bytes)
 
-    if need_ffmpeg:
-        # Auto-transcode MP3/OGG/FLAC/M4A/24-bit WAV into clean 44.1kHz 16-bit stereo PCM WAV via ffmpeg
+    # 2. Compressed formats (MP3/OGG/FLAC/M4A) uploaded via direct API/CLI: try soundfile or ffmpeg/imageio-ffmpeg
+    if final_wav is None:
+        try:
+            import soundfile as sf  # type: ignore
+
+            data_sf, sr_sf = sf.read(io.BytesIO(wav_bytes), dtype="float32", always_2d=True)
+            final_wav = _encode_pcm16_stereo_wav(data_sf, int(sr_sf), 44100)
+        except Exception:
+            final_wav = None
+
+    if final_wav is None:
+        ffmpeg_exe = _find_ffmpeg_exe()
+        if not ffmpeg_exe:
+            raise ValueError(
+                "当前环境未检测到 ffmpeg，服务端无法直接转码该压缩音频（MP3/OGG/FLAC）。"
+                "请在地图工坊网页端重新上传（已内置浏览器零依赖自动解码），或先转为 WAV 后再通过 API 上传。"
+            )
         with tempfile.TemporaryDirectory(prefix="yyh_bgm_conv_") as td:
             src_ext = Path(filename).suffix or ".audio"
             src_p = Path(td) / f"in{src_ext}"
             dst_p = Path(td) / "out.wav"
             src_p.write_bytes(wav_bytes)
-            r = subprocess.run(
-                [
-                    "ffmpeg", "-y", "-loglevel", "error",
-                    "-i", str(src_p),
-                    "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
-                    str(dst_p),
-                ],
-                capture_output=True, text=True, timeout=60,
-            )
+            try:
+                r = subprocess.run(
+                    [
+                        ffmpeg_exe, "-y", "-loglevel", "error",
+                        "-i", str(src_p),
+                        "-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le",
+                        str(dst_p),
+                    ],
+                    capture_output=True, text=True, timeout=60,
+                )
+            except OSError as exc:
+                raise ValueError(f"调用 ffmpeg 失败（{exc}），请通过地图工坊网页端上传或转为 WAV 格式") from exc
             if r.returncode != 0 or not dst_p.is_file():
                 raise ValueError(f"无法解码音频文件（请上传 WAV/MP3/OGG/FLAC，ffmpeg 错误: {r.stderr.strip()[:200]}）")
             final_wav = dst_p.read_bytes()
+
+    if len(final_wav) > 96 * 1024 * 1024:
+        raise ValueError("解码后的 44.1kHz 立体声 WAV 超过 96 MB 上限（约 9.5 分钟），请裁剪曲目长度后再上传")
 
     (pd / "bgm.wav").write_bytes(final_wav)
     cfg["audio"]["bgm_filename"] = Path(filename).name[:64]

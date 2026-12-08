@@ -215,12 +215,14 @@
               <!-- Optional Overlay card -->
               <div class="layer-card">
                 <div class="layer-head">
-                  <strong>Overlay · 可选前景氛围叠层 (1280×768 RGBA)</strong>
+                  <strong>Overlay · 前景遮挡层 (2048×1024 视差前景 / 1280×768 叠层 · 遮挡角色/阴影/火花)</strong>
                   <span id="infoOverlay" class="muted-xs mono">未配置</span>
                 </div>
                 <div class="layer-actions">
-                  <label class="btn btn-xs btn-ghost file-btn">上传叠层 PNG<input type="file" id="fileOverlay" accept="image/*" hidden /></label>
-                  <button id="btnDelOverlay" class="btn btn-xs btn-danger">清除叠层</button>
+                  <label class="btn btn-xs btn-ghost file-btn">上传前景遮挡 PNG<input type="file" id="fileOverlay" accept="image/*" hidden /></label>
+                  <button class="btn btn-xs btn-secondary" data-proc="overlay:seamless">🔄 水平无缝融合</button>
+                  <button class="btn btn-xs btn-ghost" data-proc="overlay:resize_2048">📐 标准化 2048</button>
+                  <button id="btnDelOverlay" class="btn btn-xs btn-danger">清除遮挡层</button>
                 </div>
               </div>
             </div>
@@ -241,9 +243,17 @@
                 <span id="valScrollB" class="mono">0.55</span>
               </div>
               <div class="slider-row">
+                <label>遮挡前景卷轴倍率 (Overlay · -0.05=自动)</label>
+                <input type="range" id="rngScrollOverlay" min="-0.05" max="2.0" step="0.05" />
+                <span id="valScrollOverlay" class="mono">自动</span>
+              </div>
+              <div class="slider-row">
                 <label>远景云层/岩浆自动流速 (px/s)</label>
                 <input type="range" id="rngAutoScrollB" min="-40" max="40" step="0.5" />
                 <span id="valAutoScrollB" class="mono">0.0</span>
+              </div>
+              <div class="row-gap mt-6">
+                <label class="chk-inline"><input type="checkbox" id="chkOverlayLockY" checked /> 遮挡前景锁定地面高度 (Y 轴跟随舞台地面，防止随跳跃角色漂浮)</label>
               </div>
             </div>
 

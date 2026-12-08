@@ -110,7 +110,8 @@ typedef struct {
     int      out_of_battle_frames;    /* consecutive non-battle frames to detect leaving Match 1 */
     bool     vanilla_ai_takeover;     /* [F11] toggle: Neural AI takes over CPU slots in vanilla menus */
     bool     vanilla_match_bound;     /* true once vanilla_native_ctrl captured for current battle */
-    bool     vanilla_is_training;     /* true when 0xA063==2 && 0xA065==0 (never hijack dummy!) */
+    bool     vanilla_is_training;     /* true when scene 0xF580==0x0040 (never hijack dummy or auto-record!) */
+    bool     vanilla_is_demo;         /* true when scene 0xF580==0x001A (attract mode demo — never hijack/lock Start!) */
     int      vanilla_num_fighters;    /* active fighter count in current vanilla match */
     uint8_t  vanilla_native_ctrl[4];  /* ROM's original SB[s]+0x76 (0..3=Human, 0xFF=CPU) */
     int      live_slot_pad_port[4];   /* active MD pad port 0..3, or -1 = ROM CPU */
@@ -291,15 +292,17 @@ static int parse_act_name(const char *s) {
     return -1;
 }
 
-/* Check if any pipe-separated BizHawk pad token in spec (e.g. "X1 X|J1 B1", "X2 A", or "A") is active on SDL controller */
+/* Check if any pipe- or comma-separated BizHawk pad token in spec (e.g. "X1 X|J1 B1", "X2 A", or "A") is active on SDL controller */
 static bool eval_pad_tokens(SDL2API *sdl, SDL_GameController *gc, const char *spec) {
     if (!gc || !spec || !spec[0]) return false;
     char buf[128];
     strncpy(buf, spec, sizeof(buf) - 1);
     buf[sizeof(buf) - 1] = '\0';
-    char *tok = strtok(buf, "|");
+    char *tok = strtok(buf, "|,");
     while (tok) {
-        while (*tok == ' ') tok++;
+        while (*tok == ' ' || *tok == '\t') tok++;
+        size_t tlen = strlen(tok);
+        while (tlen > 0 && (tok[tlen - 1] == ' ' || tok[tlen - 1] == '\t')) tok[--tlen] = '\0';
         const char *b = tok;
         /* Strip optional "X1 ".."X4 " or "J1 ".."J4 " device prefix so one layout works on ANY gamepad! */
         if ((b[0] == 'X' || b[0] == 'x' || b[0] == 'J' || b[0] == 'j') && b[1] >= '1' && b[1] <= '4' && b[2] == ' ') {
@@ -324,13 +327,13 @@ static bool eval_pad_tokens(SDL2API *sdl, SDL_GameController *gc, const char *sp
         else if (_stricmp(b, "Y") == 0 || _stricmp(b, "B4") == 0) { if (sdl->GameControllerGetButton(gc, 3)) return true; }
         else if (_stricmp(b, "Back") == 0 || _stricmp(b, "B9") == 0) { if (sdl->GameControllerGetButton(gc, 4)) return true; }
         else if (_stricmp(b, "Start") == 0 || _stricmp(b, "B10") == 0) { if (sdl->GameControllerGetButton(gc, 6)) return true; }
-        else if (_stricmp(b, "LeftThumb") == 0) { if (sdl->GameControllerGetButton(gc, 7)) return true; }
-        else if (_stricmp(b, "RightThumb") == 0) { if (sdl->GameControllerGetButton(gc, 8)) return true; }
+        else if (_stricmp(b, "LeftThumb") == 0 || _stricmp(b, "B11") == 0) { if (sdl->GameControllerGetButton(gc, 7)) return true; }
+        else if (_stricmp(b, "RightThumb") == 0 || _stricmp(b, "B12") == 0) { if (sdl->GameControllerGetButton(gc, 8)) return true; }
         else if (_stricmp(b, "LeftShoulder") == 0 || _stricmp(b, "B5") == 0) { if (sdl->GameControllerGetButton(gc, 9)) return true; }
         else if (_stricmp(b, "RightShoulder") == 0 || _stricmp(b, "B6") == 0) { if (sdl->GameControllerGetButton(gc, 10)) return true; }
         else if (_stricmp(b, "LeftTrigger") == 0 || _stricmp(b, "B7") == 0) { if (sdl->GameControllerGetAxis(gc, 4) > 8000) return true; }
         else if (_stricmp(b, "RightTrigger") == 0 || _stricmp(b, "B8") == 0) { if (sdl->GameControllerGetAxis(gc, 5) > 8000) return true; }
-        tok = strtok(NULL, "|");
+        tok = strtok(NULL, "|,");
     }
     return false;
 }
@@ -509,12 +512,21 @@ static void ai_sync_live_from_builder(void) {
         g_ai.live_port_target_slot[p] = -1;
     }
     for (int s = 0; s < 4; ++s) {
-        g_ai.live_slot_pad_port[s] = g_ai.slot_pad_port[s];
-        if (g_ai.slot_pad_port[s] >= 0 && g_ai.slot_pad_port[s] < 4) {
-            g_ai.live_port_target_slot[g_ai.slot_pad_port[s]] = s;
+        int pp = g_ai.slot_pad_port[s];
+        /* If an AI-only seat (DEV_NONE) is toggled OFF via [F11], hand it to 1994 ROM CPU (-1 -> 0xFF)
+         * instead of leaving it orphaned on a pad port with zero inputs! */
+        if (g_ai.flexible_roster && g_ai.slot_brain[s] == BRAIN_AI && g_ai.slot_dev[s] == DEV_NONE &&
+            pp >= 0 && pp < 4 && !g_ai.ai_port[pp]) {
+            g_ai.live_slot_pad_port[s] = -1;
+            g_ai.live_slot_badge[s][0] = '\0';
+        } else {
+            g_ai.live_slot_pad_port[s] = pp;
+            if (pp >= 0 && pp < 4) {
+                g_ai.live_port_target_slot[pp] = s;
+            }
+            strncpy(g_ai.live_slot_badge[s], g_ai.slot_badge[s], sizeof(g_ai.live_slot_badge[0]) - 1);
+            g_ai.live_slot_badge[s][sizeof(g_ai.live_slot_badge[0]) - 1] = '\0';
         }
-        strncpy(g_ai.live_slot_badge[s], g_ai.slot_badge[s], sizeof(g_ai.live_slot_badge[0]) - 1);
-        g_ai.live_slot_badge[s][sizeof(g_ai.live_slot_badge[0]) - 1] = '\0';
     }
 }
 

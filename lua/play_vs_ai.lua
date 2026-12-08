@@ -1196,11 +1196,14 @@ while true do
   end
   prev_h = cur_h
 
-  -- 2. Read M68K RAM fighter state
+  -- 2. Read M68K RAM fighter state & master scene ID (0x0040=Training, 0x001A=Attract Demo)
   local fighters, objects, n_fighters, alive_teams = read_battle_state()
+  local scene_id = memory.read_u16_be(0xFFF580)
+  local is_training_or_demo = (scene_id == 0x0040) or (scene_id == 0x001A)
 
   -- Safety net: ensure AI/Human/ROM-CPU control bytes (+0x76) stay locked to configured roster
-  if n_fighters >= 2 then
+  -- (NEVER hijack Training Mode dummy or Title Screen Attract Demo!)
+  if n_fighters >= 2 and (not is_training_or_demo) then
     if cfg.flexible_roster == true and type(cfg.slot_ctrls) == "table" then
       for idx = 1, 4 do
         local b = SLOT_BASES[idx]
@@ -1233,7 +1236,7 @@ while true do
     round_patch_frames = 0
   end
 
-  local in_battle = (n_fighters >= 2) and (alive_teams >= 2)
+  local in_battle = (n_fighters >= 2) and (alive_teams >= 2) and (not is_training_or_demo)
 
   if in_battle then
     -- If a new round/match started while previous post-KO tail was still active, finalize previous replay first!
@@ -1276,6 +1279,8 @@ while true do
       -- Lock AI-controlled ports to neutral during "READY... FIGHT!" intro so stray keys never leak!
       if ai_ports[1] then joypad.set(EMPTY_PAD, 1) end
       if ai_ports[2] then joypad.set(EMPTY_PAD, 2) end
+      if ai_ports[3] then pcall(joypad.set, EMPTY_PAD, 3) end
+      if ai_ports[4] then pcall(joypad.set, EMPTY_PAD, 4) end
       if cur_x0 > 0 then
         intro_frames = intro_frames + 1
       end

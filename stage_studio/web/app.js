@@ -66,6 +66,106 @@
     });
   }
 
+  function uint8ToBase64(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function isCleanPcm16Stereo44100Wav(buf) {
+    if (buf.byteLength < 44) return false;
+    const dv = new DataView(buf);
+    if (dv.getUint32(0, false) !== 0x52494646 || dv.getUint32(8, false) !== 0x57415645) return false;
+    let pos = 12;
+    let fmtOk = false;
+    let hasData = false;
+    while (pos + 8 <= buf.byteLength) {
+      const id = dv.getUint32(pos, false);
+      const sz = dv.getUint32(pos + 4, true);
+      if (id === 0x666d7420 && sz >= 16 && pos + 8 + 16 <= buf.byteLength) {
+        const afmt = dv.getUint16(pos + 8, true);
+        const ch = dv.getUint16(pos + 10, true);
+        const sr = dv.getUint32(pos + 12, true);
+        const bps = dv.getUint16(pos + 22, true);
+        fmtOk = (afmt === 1 && ch === 2 && sr === 44100 && bps === 16);
+      } else if (id === 0x64617461 && sz >= 64) {
+        hasData = true;
+      }
+      pos += 8 + sz + (sz & 1);
+    }
+    return fmtOk && hasData;
+  }
+
+  function encodeAudioBufferToWavBytes(audioBuf) {
+    const numCh = 2;
+    const sr = audioBuf.sampleRate;
+    const len = audioBuf.length;
+    const left = audioBuf.getChannelData(0);
+    const right = audioBuf.numberOfChannels > 1 ? audioBuf.getChannelData(1) : left;
+    const dataBytes = len * numCh * 2;
+    const out = new ArrayBuffer(44 + dataBytes);
+    const dv = new DataView(out);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, "RIFF");
+    dv.setUint32(4, 36 + dataBytes, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    dv.setUint32(16, 16, true);
+    dv.setUint16(20, 1, true);
+    dv.setUint16(22, numCh, true);
+    dv.setUint32(24, sr, true);
+    dv.setUint32(28, sr * numCh * 2, true);
+    dv.setUint16(32, numCh * 2, true);
+    dv.setUint16(34, 16, true);
+    writeStr(36, "data");
+    dv.setUint32(40, dataBytes, true);
+    let o = 44;
+    for (let i = 0; i < len; i++) {
+      const sL = Math.max(-1, Math.min(1, left[i]));
+      const sR = Math.max(-1, Math.min(1, right[i]));
+      dv.setInt16(o, sL < 0 ? sL * 0x8000 : sL * 0x7FFF, true); o += 2;
+      dv.setInt16(o, sR < 0 ? sR * 0x8000 : sR * 0x7FFF, true); o += 2;
+    }
+    return new Uint8Array(out);
+  }
+
+  async function decodeAudioFileToWavBase64(file) {
+    const rawBuf = await file.arrayBuffer();
+    if (isCleanPcm16Stereo44100Wav(rawBuf)) {
+      return uint8ToBase64(new Uint8Array(rawBuf));
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    if (!AudioCtx || !OfflineCtx) {
+      return uint8ToBase64(new Uint8Array(rawBuf));
+    }
+    const ac = new AudioCtx();
+    try {
+      const decoded = await ac.decodeAudioData(rawBuf.slice(0));
+      const targetRate = 44100;
+      const targetLen = Math.max(16, Math.ceil(decoded.duration * targetRate));
+      if (targetLen * 4 + 44 > 96 * 1024 * 1024) {
+        throw new Error("曲目时长超过 9.5 分钟上限（解码后 WAV 超过 96 MB），请裁剪后再上传");
+      }
+      const off = new OfflineCtx(2, targetLen, targetRate);
+      const src = off.createBufferSource();
+      src.buffer = decoded;
+      src.connect(off.destination);
+      src.start(0);
+      const rendered = await off.startRendering();
+      const wavBytes = encodeAudioBufferToWavBytes(rendered);
+      return uint8ToBase64(wavBytes);
+    } catch (decErr) {
+      if (decErr && String(decErr.message || "").includes("超过 9.5 分钟")) throw decErr;
+      return uint8ToBase64(new Uint8Array(rawBuf));
+    } finally {
+      try { await ac.close(); } catch (_) {}
+    }
+  }
+
   function loadImg(url) {
     return new Promise((resolve) => {
       const im = new Image();
@@ -273,6 +373,12 @@
     // Visual controls
     $("rngScrollA").value = vis.scroll_a_mul; $("valScrollA").textContent = vis.scroll_a_mul.toFixed(2);
     $("rngScrollB").value = vis.scroll_b_mul; $("valScrollB").textContent = vis.scroll_b_mul.toFixed(2);
+    const sov = (typeof vis.scroll_overlay_mul === "number" && vis.scroll_overlay_mul >= 0) ? vis.scroll_overlay_mul : -0.05;
+    if ($("rngScrollOverlay")) {
+      $("rngScrollOverlay").value = sov;
+      $("valScrollOverlay").textContent = sov < 0 ? "自动" : sov.toFixed(2);
+    }
+    if ($("chkOverlayLockY")) $("chkOverlayLockY").checked = vis.overlay_lock_y !== false;
     $("rngAutoScrollB").value = vis.auto_scroll_b_x; $("valAutoScrollB").textContent = vis.auto_scroll_b_x.toFixed(1);
     $("selWeatherType").value = vis.weather_type;
     $("colWeather").value = rgbArrToHex(vis.weather_color);
@@ -439,6 +545,18 @@
 
   bindVal("rngScrollA", (v) => { state.cfg.visual.scroll_a_mul = parseFloat(v); }, "valScrollA", (v) => parseFloat(v).toFixed(2));
   bindVal("rngScrollB", (v) => { state.cfg.visual.scroll_b_mul = parseFloat(v); }, "valScrollB", (v) => parseFloat(v).toFixed(2));
+  if ($("rngScrollOverlay")) {
+    bindVal("rngScrollOverlay", (v) => {
+      const num = parseFloat(v);
+      state.cfg.visual.scroll_overlay_mul = num < 0 ? -1.0 : num;
+    }, "valScrollOverlay", (v) => {
+      const num = parseFloat(v);
+      return num < 0 ? "自动" : num.toFixed(2);
+    });
+  }
+  if ($("chkOverlayLockY")) {
+    bindVal("chkOverlayLockY", (v) => { state.cfg.visual.overlay_lock_y = !!v; });
+  }
   bindVal("rngAutoScrollB", (v) => { state.cfg.visual.auto_scroll_b_x = parseFloat(v); }, "valAutoScrollB", (v) => parseFloat(v).toFixed(1));
   bindVal("selWeatherType", (v) => {
     state.cfg.visual.weather_type = v;
@@ -586,8 +704,8 @@
     const f = ev.target.files?.[0];
     if (!f || !state.pid) return;
     try {
-      toast("正在上传并标准化战斗配乐...");
-      const b64 = await fileToBase64(f);
+      toast("正在解码并标准化战斗配乐为 44.1kHz 立体声 WAV...");
+      const b64 = await decodeAudioFileToWavBase64(f);
       const res = await api("POST", `/api/v1/projects/${encodeURIComponent(state.pid)}/bgm`, {
         wav_b64: b64, filename: f.name, bgm_mode: "mix",
       });
@@ -868,7 +986,16 @@
       renderWeatherPreview(vis);
 
       if (state.imgOv) {
-        ctx.drawImage(state.imgOv, 0, 0, 1280, 768);
+        if (state.imgOv.naturalWidth > 1536) {
+          const ovMul = (typeof vis.scroll_overlay_mul === "number" && vis.scroll_overlay_mul >= 0) ? vis.scroll_overlay_mul : vis.scroll_a_mul;
+          const sxOv = state.camX * ovMul + seamShift;
+          ctx.save();
+          ctx.filter = `brightness(${vis.brightness}) contrast(${vis.contrast}) saturate(${vis.saturation})`;
+          drawTiledPlane(state.imgOv, sxOv, 224);
+          ctx.restore();
+        } else {
+          ctx.drawImage(state.imgOv, 0, 0, 1280, 768);
+        }
       }
 
       // Vignette
