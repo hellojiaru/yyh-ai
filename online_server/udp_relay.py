@@ -7,6 +7,7 @@ Tracks per-seat packet liveness for Ranked disconnect / rage-quit adjudication.
 from __future__ import annotations
 
 import asyncio
+import socket
 import struct
 import time
 from dataclasses import dataclass, field
@@ -24,6 +25,8 @@ NET_MSG_PONG = 5
 NET_MSG_BYE = 6
 NET_MSG_RELAY_REG = 7
 NET_MSG_RELAY_ACK = 8
+NET_MSG_P2P_PROBE = 9
+NET_MSG_P2P_PROBE_ACK = 10
 
 
 @dataclass
@@ -130,6 +133,31 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
             "total_bytes_forwarded": self.total_bytes_forwarded,
         }
 
+    def _build_relay_ack(self, sess: RelaySession, seq: int) -> bytes:
+        """Build 64-byte backward-compatible RELAY_ACK carrying public IP:port of all seats for P2P hole punch."""
+        ack = bytearray(64)
+        ack[0:4] = YYH_NET_MAGIC
+        ack[4] = YYH_NET_PROTO_VER
+        ack[5] = NET_MSG_RELAY_ACK
+        ack[6] = 0xFE
+        ack[7] = 0x02  # relay_forwarded bit
+        ack[8:24] = sess.token_bytes
+        ack[24] = sess.player_count
+        ack[25] = sess.peer_mask()
+        struct.pack_into("<HI", ack, 26, min(65535, len(sess.spectators)), seq)
+        for s in range(4):
+            ep = sess.seats.get(s)
+            if ep is None:
+                continue
+            try:
+                ip4 = socket.inet_aton(ep.addr[0])
+            except OSError:
+                continue
+            off = 32 + s * 8
+            ack[off:off + 4] = ip4
+            struct.pack_into("<HH", ack, off + 4, int(ep.addr[1]) & 0xFFFF, 1)
+        return bytes(ack)
+
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         if len(data) < YYH_NET_HDR_SIZE or self.transport is None:
             return
@@ -159,6 +187,7 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
 
         # Register / refresh sender endpoint
         is_new_spec = False
+        ep_changed = False
         if sender_seat == 0xFF:
             is_new_spec = addr not in sess.spectators
             sess.spectators[addr] = now
@@ -167,6 +196,7 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
             if ep is None:
                 ep = RelayEndpoint(seat=sender_seat, addr=addr, first_seen=now, last_seen=now)
                 sess.seats[sender_seat] = ep
+                ep_changed = True
                 print(
                     f"[YYH-RELAY] SEAT_ONLINE match={sess.match_id} seat={sender_seat} "
                     f"addr={addr[0]}:{addr[1]} msg={msg_type} peer_mask=0x{sess.peer_mask():02x}",
@@ -174,6 +204,7 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
                 )
             else:
                 if ep.addr != addr:
+                    ep_changed = True
                     print(
                         f"[YYH-RELAY] SEAT_REBIND match={sess.match_id} seat={sender_seat} "
                         f"old={ep.addr[0]}:{ep.addr[1]} new={addr[0]}:{addr[1]}",
@@ -186,20 +217,22 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
             if msg_type == NET_MSG_BYE:
                 ep.saw_bye = True
 
+        # Proactively push updated peer endpoints to other seats when any seat joins/rebinds
+        # (lets both sides start Direct P2P UDP hole punching within 1 RTT instead of waiting for heartbeat!)
+        if (ep_changed or is_new_spec) and len(sess.seats) >= 2:
+            push_ack = self._build_relay_ack(sess, 0)
+            for other_s, other_ep in list(sess.seats.items()):
+                if is_new_spec or other_s != sender_seat:
+                    self.transport.sendto(push_ack, other_ep.addr)
+
+        # Direct P2P probe packets should never be relayed
+        if msg_type in (NET_MSG_P2P_PROBE, NET_MSG_P2P_PROBE_ACK):
+            return
+
         # Handle Relay Registration ACK
         if msg_type == NET_MSG_RELAY_REG:
             seq = struct.unpack_from("<I", data, 28)[0] if len(data) >= 32 else 0
-            ack = bytearray(32)
-            ack[0:4] = YYH_NET_MAGIC
-            ack[4] = YYH_NET_PROTO_VER
-            ack[5] = NET_MSG_RELAY_ACK
-            ack[6] = 0xFE
-            ack[7] = 0x02  # relay_forwarded bit
-            ack[8:24] = token_b
-            ack[24] = sess.player_count
-            ack[25] = sess.peer_mask()
-            struct.pack_into("<HI", ack, 26, 0, seq)
-            self.transport.sendto(bytes(ack), addr)
+            self.transport.sendto(self._build_relay_ack(sess, seq), addr)
             # Replay cached player HELLOs immediately to newly registered player/spectator seats!
             if sender_seat == 0xFF:
                 for h_pkt in sess.cached_hellos.values():

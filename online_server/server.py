@@ -15,6 +15,7 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import random
 import secrets
 import sqlite3
@@ -180,6 +181,41 @@ class RankedQueueEntry:
     last_heartbeat_at: float = field(default_factory=time.time)
 
 
+def _parse_semver_tuple(raw: str | None) -> tuple[int, int, int]:
+    s = str(raw or "").strip().lstrip("vV")
+    if not s:
+        return (0, 0, 0)
+    parts: list[int] = []
+    for tok in s.split(".")[:3]:
+        num = ""
+        for ch in tok:
+            if ch.isdigit():
+                num += ch
+            else:
+                break
+        parts.append(int(num) if num else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return (parts[0], parts[1], parts[2])
+
+
+DEFAULT_MIN_CLIENT_VERSION = "3.1.0"
+
+
+def _audit_and_compress_input_log(
+    in_hex: str,
+    player_count: int,
+    *,
+    audit_seats: list[int] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Pure CPU helper offloaded via asyncio.to_thread so UDP Relay never stalls during settlement."""
+    if not in_hex:
+        return {"ok": True, "suspicious": False, "risk_score": 0, "flags": [], "per_seat": {}}, ""
+    audit_res = audit_input_log(in_hex, player_count, audit_seats=audit_seats)
+    input_gz_b64 = base64.b64encode(gzip.compress(bytes.fromhex(in_hex))).decode("ascii")
+    return audit_res, input_gz_b64
+
+
 class OnlineLobbyServer:
     def __init__(
         self,
@@ -189,6 +225,7 @@ class OnlineLobbyServer:
         udp_host: str = "127.0.0.1",
         udp_port: int = 19991,
         public_relay_host: str | None = None,
+        min_client_version: str | None = None,
     ) -> None:
         self.db_path = db_path
         self.http_host = http_host
@@ -198,6 +235,9 @@ class OnlineLobbyServer:
         self.public_relay_host = public_relay_host or (
             "127.0.0.1" if udp_host in ("0.0.0.0", "127.0.0.1", "::") else udp_host
         )
+        eff_min = min_client_version if min_client_version is not None else os.environ.get("YYH_MIN_CLIENT_VERSION", DEFAULT_MIN_CLIENT_VERSION)
+        self.min_client_version = str(eff_min or "").strip()
+        self._min_client_ver_tuple = _parse_semver_tuple(self.min_client_version)
 
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.replays_dir = self.db_path.parent / "replays"
@@ -232,6 +272,10 @@ class OnlineLobbyServer:
     # ---- SQLite Schema & Player Helpers -------------------------------------
     def _init_db(self) -> None:
         cur = self.conn.cursor()
+        # WAL + NORMAL eliminates multi-ms fsync stalls on the shared asyncio event loop
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.execute("PRAGMA busy_timeout=5000")
         cur.executescript("""
             CREATE TABLE IF NOT EXISTS players (
                 player_id TEXT PRIMARY KEY,
@@ -625,6 +669,7 @@ class OnlineLobbyServer:
             "ok": True,
             "service": "yyh-net-lobby",
             "protocol_version": 1,
+            "min_client_version": self.min_client_version,
             "zero_rom": True,
             "zero_mod_hosting": True,
             "non_commercial": True,
@@ -726,6 +771,28 @@ class OnlineLobbyServer:
             "active_match": am_payload,
         })
 
+    def _check_min_client_version(self, request: web.Request, body: dict[str, Any] | None = None) -> web.Response | None:
+        """Enforce minimum client version (>= v3.1.0 SOCD fix) on PvP netplay endpoints to prevent cross-version input bleed."""
+        if not self.min_client_version or self._min_client_ver_tuple <= (0, 0, 0):
+            return None
+        raw_v = str(
+            request.headers.get("X-Client-Version")
+            or ((body or {}).get("client_version") if isinstance(body, dict) else "")
+            or ""
+        ).strip()
+        if _parse_semver_tuple(raw_v) < self._min_client_ver_tuple:
+            return web.json_response({
+                "ok": False,
+                "code": "client_version_outdated",
+                "min_client_version": self.min_client_version,
+                "client_version": raw_v or "legacy(<3.1.0)",
+                "error": (
+                    f"您的客户端版本过旧（当前：{raw_v or 'v3.0.x 旧版'}，联机最低要求：v{self.min_client_version}）。"
+                    f"旧版存在联机方向键冲突导致双方串键的底层 Bug，请先在启动器左侧「设置 → 检查更新」升级至最新版后再联机！"
+                ),
+            }, status=426)
+        return None
+
     # ---- Lobby & Custom Rooms -----------------------------------------------
     async def handle_rooms_list(self, request: web.Request) -> web.Response:
         mode = request.query.get("mode", "").strip()
@@ -751,6 +818,9 @@ class OnlineLobbyServer:
             await self._leave_room_internal(pid)
 
         body = await request.json()
+        ver_err = self._check_min_client_version(request, body)
+        if ver_err is not None:
+            return ver_err
         mode = str(body.get("mode") or "1v1").lower()
         if mode not in ("1v1", "2v2", "ffa"):
             mode = "1v1"
@@ -827,6 +897,10 @@ class OnlineLobbyServer:
             return web.json_response({"ok": False, "error": "请先退出天梯队列再加入房间"}, status=400)
 
         body = await request.json()
+        if not bool(body.get("as_spectator", False)):
+            ver_err = self._check_min_client_version(request, body)
+            if ver_err is not None:
+                return ver_err
         room_id = str(body.get("room_id") or "").strip()
         invite_code = str(body.get("invite_code") or "").strip().upper()
         if not room_id and invite_code:
@@ -1048,6 +1122,9 @@ class OnlineLobbyServer:
             return web.json_response({"ok": True, "matched": True, "match": am_cur})
 
         body = await request.json()
+        ver_err = self._check_min_client_version(request, body)
+        if ver_err is not None:
+            return ver_err
         rom_crc = str(body.get("rom_crc32") or "").strip().upper()
         rom_sha = str(body.get("rom_sha256") or "").strip().upper()
         mod_manifest = _normalize_mod_manifest(body.get("mod_manifest"))
@@ -1177,6 +1254,9 @@ class OnlineLobbyServer:
                 self.player_active_match.pop(pid, None)
 
         body = await request.json()
+        ver_err = self._check_min_client_version(request, body)
+        if ver_err is not None:
+            return ver_err
         rom_crc = str(body.get("rom_crc32") or "").strip().upper()
         rom_sha = str(body.get("rom_sha256") or "").strip().upper()
         mod_manifest = _normalize_mod_manifest(body.get("mod_manifest"))
@@ -1591,6 +1671,11 @@ class OnlineLobbyServer:
         return settlement
 
     async def _settle_pve_match(self, rec: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
+        lock = rec.setdefault("_settle_lock", asyncio.Lock())
+        async with lock:
+            return await self._settle_pve_match_locked(rec, report)
+
+    async def _settle_pve_match_locked(self, rec: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
         if rec["settled"]:
             return rec["settlement"]
 
@@ -1616,9 +1701,10 @@ class OnlineLobbyServer:
         audit_res: dict[str, Any] = {"ok": True, "suspicious": False, "risk_score": 0, "flags": [], "per_seat": {}}
         input_gz_b64 = ""
         if in_hex:
-            # Audit seat 0 (HUMAN) ONLY — never flag seat 1 (our own server-assigned V3.0 AI!)
-            audit_res = audit_input_log(in_hex, 2, audit_seats=[0])
-            input_gz_b64 = base64.b64encode(gzip.compress(bytes.fromhex(in_hex))).decode("ascii")
+            # Audit seat 0 (HUMAN) ONLY — offloaded off the asyncio event loop so UDP Relay never stutters!
+            audit_res, input_gz_b64 = await asyncio.to_thread(
+                _audit_and_compress_input_log, in_hex, 2, audit_seats=[0]
+            )
 
         status = "void"
         winner_team = 0
@@ -1685,10 +1771,11 @@ class OnlineLobbyServer:
             p1["player_id"]: int(p1_after["elo"]) if p1_after else elo_before[p1["player_id"]],
         }
 
-        # Archive human-vs-AI replay on server disk for future AI training!
+        # Archive human-vs-AI replay on server disk off the event loop!
         replay_rel = ""
         if in_hex and (status == "completed" or (status == "pve_forfeit" and confirmed_frames >= 300)):
-            replay_rel = self._save_training_replay(
+            replay_rel = await asyncio.to_thread(
+                self._save_training_replay,
                 rec=rec,
                 status=status,
                 reason=reason,
@@ -1745,6 +1832,11 @@ class OnlineLobbyServer:
         return settlement
 
     async def _settle_match(self, rec: dict[str, Any], *, force_disconnect_adjudication: bool = False) -> dict[str, Any]:
+        lock = rec.setdefault("_settle_lock", asyncio.Lock())
+        async with lock:
+            return await self._settle_match_locked(rec, force_disconnect_adjudication=force_disconnect_adjudication)
+
+    async def _settle_match_locked(self, rec: dict[str, Any], *, force_disconnect_adjudication: bool = False) -> dict[str, Any]:
         if rec["settled"]:
             return rec["settlement"]
 
@@ -1808,8 +1900,9 @@ class OnlineLobbyServer:
 
             in_hex = str(r0.get("input_log_hex") or r1.get("input_log_hex") or "")
             if in_hex:
-                audit_res = audit_input_log(in_hex, rec["player_count"])
-                input_gz_b64 = base64.b64encode(gzip.compress(bytes.fromhex(in_hex))).decode("ascii")
+                audit_res, input_gz_b64 = await asyncio.to_thread(
+                    _audit_and_compress_input_log, in_hex, rec["player_count"]
+                )
 
         # Case 2: Single-client Handshake Timeout / Casual Room Abort / Disconnect Claim
         elif force_disconnect_adjudication and (r0 or r1):
@@ -1840,8 +1933,9 @@ class OnlineLobbyServer:
                     reason = "relay_liveness_adjudicated_forfeit"
                     in_hex = str(rep.get("input_log_hex") or "")
                     if in_hex:
-                        audit_res = audit_input_log(in_hex, rec["player_count"])
-                        input_gz_b64 = base64.b64encode(gzip.compress(bytes.fromhex(in_hex))).decode("ascii")
+                        audit_res, input_gz_b64 = await asyncio.to_thread(
+                            _audit_and_compress_input_log, in_hex, rec["player_count"]
+                        )
                 else:
                     status = "void"
                     reason = "insufficient_relay_liveness_evidence"
@@ -1895,12 +1989,13 @@ class OnlineLobbyServer:
             p1["player_id"]: int(p1_after["elo"]) if p1_after else elo_before[p1["player_id"]],
         }
 
-        # Archive PvP & Vanilla Room match replay on disk for future AI training!
+        # Archive PvP & Vanilla Room match replay on disk off the event loop!
         src_rep = r0 or r1 or {}
         in_hex_final = str((r0 or {}).get("input_log_hex") or (r1 or {}).get("input_log_hex") or "")
         replay_rel = ""
         if in_hex_final and status in ("completed", "disconnect_forfeit"):
-            replay_rel = self._save_training_replay(
+            replay_rel = await asyncio.to_thread(
+                self._save_training_replay,
                 rec=rec,
                 status=status,
                 reason=reason,
@@ -2242,6 +2337,7 @@ async def _amain() -> None:
     ap.add_argument("--udp-port", type=int, default=19991)
     ap.add_argument("--public-relay-host", default=None)
     ap.add_argument("--db", default=str(Path(__file__).resolve().parent / "data" / "lobby.db"))
+    ap.add_argument("--min-client-version", default=None, help="Minimum required client semver for PvP (default 3.1.0; empty to disable)")
     args = ap.parse_args()
 
     srv = OnlineLobbyServer(
@@ -2251,6 +2347,7 @@ async def _amain() -> None:
         udp_host=args.udp_host,
         udp_port=args.udp_port,
         public_relay_host=args.public_relay_host,
+        min_client_version=args.min_client_version,
     )
     await srv.start()
     try:

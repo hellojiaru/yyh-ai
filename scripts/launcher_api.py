@@ -143,6 +143,18 @@ class UnifiedLauncherController:
             "pct": 0.0,
             "got": 0,
             "total": 0,
+            "speed_bps": 0,
+            "eta_sec": -1,
+            "host": "",
+            "mirror_idx": 1,
+            "mirror_total": 1,
+            "attempt": 1,
+            "max_attempts": 3,
+            "resumed": False,
+            "status_msg": "",
+            "file_url": "",
+            "page_url": "",
+            "retry_item": None,
             "done": False,
             "error": "",
             "installed": None,
@@ -158,7 +170,10 @@ class UnifiedLauncherController:
 
         # Online Lobby / Custom Rooms / Ranked Netplay state (Zero-ROM)
         self.online_server_url: str = str(self.settings.get("online_server_url") or "https://lobby.yyh-ai.com")
-        self.online_client: npc.NetplayClient = npc.NetplayClient(server_url=self.online_server_url)
+        self.online_client: npc.NetplayClient = npc.NetplayClient(
+            server_url=self.online_server_url,
+            client_version=pva.LAUNCHER_VERSION,
+        )
         self.local_online_proc: subprocess.Popen[bytes] | None = None
         self.netplay_proc: subprocess.Popen[bytes] | None = None
         self._net_live_keys_path: Path | None = None
@@ -191,6 +206,7 @@ class UnifiedLauncherController:
             "status": "idle",
             "last_result": None,
             "last_settlement": None,
+            "saved_local_replays": [],
             "error": "",
         }
         self._rom_sha256_cache: tuple[str, str] = ("", "")
@@ -297,6 +313,12 @@ class UnifiedLauncherController:
 
         ms = pva._get_mod_subs_mod()
         subs = ms.normalize_saved_subscriptions(raw.get("mod_subscriptions"))
+        try:
+            mod_dl_proxy = ms.normalize_proxy_url(raw.get("mod_download_proxy"))
+        except Exception:
+            mod_dl_proxy = ""
+        raw_sub_recs = raw.get("sub_installed_records")
+        sub_installed_records = dict(raw_sub_recs) if isinstance(raw_sub_recs, dict) else {}
         upd_mod = pva._get_updater_mod()
         upd_cfg = (
             upd_mod.normalize_update_settings(raw.get("update"))
@@ -334,6 +356,8 @@ class UnifiedLauncherController:
             "active_char_mod": str(raw.get("active_char_mod") or ""),
             "stage": str(raw.get("stage") or "random"),
             "mod_subscriptions": subs,
+            "mod_download_proxy": mod_dl_proxy,
+            "sub_installed_records": sub_installed_records,
             "update": upd_cfg,
             "compat_manual": bool(raw.get("compat_manual", False)),
             "debug_hitboxes": bool(raw.get("debug_hitboxes", False)),
@@ -450,11 +474,13 @@ class UnifiedLauncherController:
                 "custom_kb", "custom_kb2", "custom_pad", "custom_pad_overrides",
                 "zoom", "sound_on", "hd_renderer", "enabled_hd_packs",
                 "hd_pack_order", "disabled_char_mods", "disabled_stage_mods",
-                "stage", "mod_subscriptions", "update", "compat_manual",
+                "stage", "mod_subscriptions", "mod_download_proxy", "update", "compat_manual",
                 "debug_hitboxes", "record_replay", "netplay_input_delay",
             }
             for k, v in patch.items():
                 if k in allowed_keys:
+                    if k == "mod_download_proxy":
+                        v = pva._get_mod_subs_mod().normalize_proxy_url(v)
                     if k in visual_keys and self.settings.get(k) != v:
                         visual_changed = True
                     if k in control_keys and self.settings.get(k) != v:
@@ -547,6 +573,7 @@ class UnifiedLauncherController:
             "char_mods": char_mods,
             "stage_mods": stage_mods,
             "subscriptions": list(self.settings.get("mod_subscriptions") or []),
+            "mod_download_proxy": str(self.settings.get("mod_download_proxy") or ""),
             "sub_installed": sub_installed,
             "hd_client_available": pva._has_hd_client(),
             "hd_visuals_active": self._hd_visuals_active(),
@@ -938,6 +965,12 @@ class UnifiedLauncherController:
             p1_hd = self._find_enabled_vanilla_hd_portrait(pva.CHAR_TO_ROM_IDX.get(int(p1_cid), 4)) is not None
             p2_hd = self._find_enabled_vanilla_hd_portrait(pva.CHAR_TO_ROM_IDX.get(int(p2_cid), 11)) is not None
             v = self.asset_rev
+            raw_res_str = str(it.get("result", ""))
+            l_seat = it.get("local_seat")
+            if isinstance(l_seat, int) and l_seat == 1 and it.get("mode") == "1v1":
+                is_win = any(k in raw_res_str.upper() for k in ("2P胜", "P2 WIN", "我方胜", "VICTORY"))
+            else:
+                is_win = any(k in raw_res_str.upper() for k in ("我方胜", "1P胜", "P1 WIN", "WIN", "VICTORY"))
             out.append({
                 "path": it["path"],
                 "filename": Path(it["path"]).name,
@@ -950,7 +983,7 @@ class UnifiedLauncherController:
                 "stage_name": stage_s,
                 "ai_badge": it.get("ai_badge", ""),
                 "result": res_s,
-                "is_win": any(k in str(it.get("result", "")).upper() for k in ("我方胜", "1P胜", "WIN", "VICTORY")),
+                "is_win": is_win,
                 "duration_s": float(it.get("duration_s", 0.0)),
                 "p1_portrait": f"/assets/portrait/{p1_cid}?v={v}",
                 "p2_portrait": f"/assets/portrait/{p2_cid}?v={v}",
@@ -1037,21 +1070,69 @@ class UnifiedLauncherController:
             return {"ok": True, "studio": studio_key}
 
     # ---- Subscriptions Download ---------------------------------------------
-    def start_sub_download(self, item: dict[str, Any], file_url: str) -> dict[str, Any]:
+    def start_sub_download(
+        self,
+        item: dict[str, Any],
+        file_url: str,
+        mirror_urls: list[str] | None = None,
+    ) -> dict[str, Any]:
+        raw_mirrors: list[str] = []
+        if isinstance(mirror_urls, list):
+            raw_mirrors.extend(str(u).strip() for u in mirror_urls if str(u or "").strip())
+        if isinstance(item.get("mirrors"), list):
+            raw_mirrors.extend(str(u).strip() for u in item["mirrors"] if str(u or "").strip())
+        dedup_mirrors: list[str] = []
+        seen_m: set[str] = {str(file_url or "").strip()}
+        for u in raw_mirrors:
+            if u and u not in seen_m:
+                seen_m.add(u)
+                dedup_mirrors.append(u)
+
+        init_host = ""
+        try:
+            init_host = (urllib.parse.urlparse(str(file_url or "")).hostname or "").strip()
+        except Exception:
+            init_host = ""
+
+        retry_item = {
+            "uid": str(item.get("uid") or ""),
+            "page_url": str(item.get("page_url") or ""),
+            "version": str(item.get("version") or ""),
+            "name": str(item.get("name") or "Mod"),
+            "filename": str(item.get("filename") or ""),
+            "kind": str(item.get("kind") or ""),
+            "md5": str(item.get("md5") or ""),
+            "sha256": str(item.get("sha256") or ""),
+            "mirrors": list(dedup_mirrors),
+        }
+
         with self.lock:
             if self.dl_state.get("active"):
                 return {"ok": False, "error": "当前已有正在进行的下载任务"}
             self._dl_job_seq += 1
             job_id = self._dl_job_seq
+            proxy_url = str(self.settings.get("mod_download_proxy") or "").strip()
             self.dl_state = {
                 "job_id": job_id,
                 "active": True,
                 "cancel": False,
-                "stage": "downloading",
+                "stage": "connecting",
                 "title": str(item.get("name") or "Mod"),
                 "pct": 0.0,
                 "got": 0,
                 "total": 0,
+                "speed_bps": 0,
+                "eta_sec": -1,
+                "host": init_host,
+                "mirror_idx": 1,
+                "mirror_total": 1 + len(dedup_mirrors),
+                "attempt": 1,
+                "max_attempts": 3,
+                "resumed": False,
+                "status_msg": f"正在连接 {init_host}" if init_host else "正在连接下载源...",
+                "file_url": str(file_url or ""),
+                "page_url": str(item.get("page_url") or ""),
+                "retry_item": retry_item,
                 "done": False,
                 "error": "",
                 "installed": None,
@@ -1071,16 +1152,46 @@ class UnifiedLauncherController:
                         self.dl_state["total"] = int(tot)
                         self.dl_state["pct"] = round((got / tot) * 100.0, 1) if tot > 0 else 0.0
 
+                def _status(st: dict[str, Any]) -> None:
+                    with self.lock:
+                        if st.get("stage"):
+                            self.dl_state["stage"] = str(st["stage"])
+                        if "host" in st:
+                            self.dl_state["host"] = str(st["host"] or "")
+                        if "mirror_idx" in st:
+                            self.dl_state["mirror_idx"] = int(st["mirror_idx"] or 1)
+                        if "mirror_total" in st:
+                            self.dl_state["mirror_total"] = int(st["mirror_total"] or 1)
+                        if "attempt" in st:
+                            self.dl_state["attempt"] = int(st["attempt"] or 1)
+                        if "max_attempts" in st:
+                            self.dl_state["max_attempts"] = int(st["max_attempts"] or 3)
+                        if "resumed" in st:
+                            self.dl_state["resumed"] = bool(st["resumed"])
+                        if "speed_bps" in st:
+                            self.dl_state["speed_bps"] = int(st["speed_bps"] or 0)
+                        if "eta_sec" in st:
+                            self.dl_state["eta_sec"] = int(st["eta_sec"] if st["eta_sec"] is not None else -1)
+                        if "message" in st:
+                            self.dl_state["status_msg"] = str(st["message"] or "")
+
                 tmp_path, kind, raw_bytes = ms.download_and_inspect_mod_archive(
                     file_url,
+                    mirror_urls=dedup_mirrors,
                     expected_md5=expected_md5,
                     expected_sha256=expected_sha256,
                     progress_cb=_prog,
+                    status_cb=_status,
                     cancel_check=lambda: bool(self.dl_state.get("cancel")),
+                    proxy_url=proxy_url,
+                    resume_cache_dir=pva.ROOT / "cache" / "mod_dl_parts",
                 )
                 with self.lock:
                     self.dl_state["stage"] = "installing"
                     self.dl_state["pct"] = 100.0
+                    self.dl_state["speed_bps"] = 0
+                    self.dl_state["eta_sec"] = 0
+                    self.dl_state["status_msg"] = "正在校验安全边界并安装..."
                 if kind == "stage_mod" and raw_bytes is not None:
                     info = pva.install_stage_mod_bytes_launcher(raw_bytes)
                     with self.lock:
@@ -1572,9 +1683,18 @@ class UnifiedLauncherController:
         if srv is not None:
             try:
                 srv["stop"].set()
+            except Exception:
+                pass
+            try:
                 srv["sock"].close()
             except Exception:
                 pass
+            close_conns = srv.get("close_conns")
+            if callable(close_conns):
+                try:
+                    close_conns()
+                except Exception:
+                    pass
 
     def _start_ranked_ai_server(self, ai_cfg: dict[str, Any]) -> int:
         """Start an ephemeral 127.0.0.1 TCP AI server pinned to exact server-assigned tier parameters."""
@@ -1598,10 +1718,40 @@ class UnifiedLauncherController:
         srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv_sock.bind(("127.0.0.1", 0))
-        srv_sock.listen(2)
+        srv_sock.listen(4)
         srv_sock.settimeout(0.5)
         port = int(srv_sock.getsockname()[1])
         stop_ev = threading.Event()
+        conn_lock = threading.Lock()
+        active_conns: set[socket.socket] = set()
+        agent_lock = threading.Lock()
+        agent_p2 = pva.LiveAIAgent(
+            model,
+            target_slot=3,
+            temperature=temp,
+            human_pause=0.0,
+            style_id=-1,
+            clean_rules=clean_rules,
+            single_lane=False,
+            decision_freq=freq,
+            seed=int(time.time() * 1000) & 0x7FFFFFFF,
+        )
+        agent_p2.pick_style()
+
+        def _close_all_conns(keep: socket.socket | None = None) -> None:
+            with conn_lock:
+                stale = [c for c in active_conns if c is not keep]
+                for c in stale:
+                    active_conns.discard(c)
+            for c in stale:
+                try:
+                    c.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    c.close()
+                except Exception:
+                    pass
 
         def _send(conn: socket.socket, obj: dict[str, Any]) -> None:
             raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -1624,6 +1774,59 @@ class UnifiedLauncherController:
                 return None
             return json.loads(data.decode("utf-8"))
 
+        def _serve_conn(conn: socket.socket) -> None:
+            reader = None
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                try:
+                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+                except OSError:
+                    pass
+                conn.settimeout(None)
+                reader = conn.makefile("rb")
+                while not stop_ev.is_set():
+                    msg = _recv(reader)
+                    if msg is None:
+                        break
+                    mt = msg.get("type")
+                    if mt == "hello":
+                        _send(conn, {"ok": True})
+                    elif mt == "reset":
+                        with agent_lock:
+                            agent_p2.reset()
+                        _send(conn, {"ok": True})
+                    elif mt == "done":
+                        _send(conn, {"ok": True})
+                        break
+                    elif mt == "step":
+                        p2_pads = [0, 0, 0, 0]
+                        if msg.get("ai_p2"):
+                            try:
+                                fighters, objects = pva.decode_snapshot(msg)
+                                with agent_lock:
+                                    p2_pads, _ = agent_p2.decide(fighters, objects)
+                            except Exception as step_exc:
+                                pva._console(f"[天梯AI] 单帧推理异常（保持连接不中断）: {step_exc}")
+                                p2_pads = [0, 0, 0, 0]
+                        _send(conn, {"p1": [0, 0, 0, 0], "p2": p2_pads, "hud": badge})
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
+                pass
+            except Exception as exc:
+                if not stop_ev.is_set():
+                    pva._console(f"[天梯AI] 本地桥接连接异常退出（等待客户端自动重连）: {exc}")
+            finally:
+                if reader is not None:
+                    try:
+                        reader.close()
+                    except Exception:
+                        pass
+                with conn_lock:
+                    active_conns.discard(conn)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
         def _loop() -> None:
             while not stop_ev.is_set():
                 try:
@@ -1632,51 +1835,26 @@ class UnifiedLauncherController:
                     continue
                 except OSError:
                     break
-                try:
-                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    reader = conn.makefile("rb")
-                    agent_p2 = pva.LiveAIAgent(
-                        model,
-                        target_slot=3,
-                        temperature=temp,
-                        human_pause=0.0,
-                        style_id=-1,
-                        clean_rules=clean_rules,
-                        single_lane=False,
-                        decision_freq=freq,
-                        seed=int(time.time() * 1000) & 0x7FFFFFFF,
-                    )
-                    agent_p2.pick_style()
-                    while not stop_ev.is_set():
-                        msg = _recv(reader)
-                        if msg is None:
-                            break
-                        mt = msg.get("type")
-                        if mt == "hello":
-                            _send(conn, {"ok": True})
-                        elif mt == "reset":
-                            agent_p2.reset()
-                            _send(conn, {"ok": True})
-                        elif mt == "done":
-                            _send(conn, {"ok": True})
-                            break
-                        elif mt == "step":
-                            fighters, objects = pva.decode_snapshot(msg)
-                            p2_pads = [0, 0, 0, 0]
-                            if msg.get("ai_p2"):
-                                p2_pads, _ = agent_p2.decide(fighters, objects)
-                            _send(conn, {"p1": [0, 0, 0, 0], "p2": p2_pads, "hud": badge})
-                except Exception:
-                    pass
-                finally:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
+                # Replace any stale/half-open connection (e.g. after Windows Modern Standby) immediately
+                with conn_lock:
+                    active_conns.add(conn)
+                _close_all_conns(keep=conn)
+                threading.Thread(
+                    target=_serve_conn,
+                    args=(conn,),
+                    daemon=True,
+                    name=f"yyh-rk-ai-conn-{port}",
+                ).start()
 
         th = threading.Thread(target=_loop, daemon=True, name=f"yyh-rk-ai-{port}")
         th.start()
-        self._ranked_ai_srv = {"sock": srv_sock, "stop": stop_ev, "thread": th, "port": port}
+        self._ranked_ai_srv = {
+            "sock": srv_sock,
+            "stop": stop_ev,
+            "thread": th,
+            "port": port,
+            "close_conns": _close_all_conns,
+        }
         return port
 
     def stop_netplay(self) -> None:
@@ -1769,8 +1947,12 @@ class UnifiedLauncherController:
             "status": "playing",
             "last_result": None,
             "last_settlement": None,
+            "saved_local_replays": [],
             "error": "",
         }
+        rom_crc_snap = str((self.rom_info or {}).get("crc32") or "")
+        rom_name_snap = str((self.rom_info or {}).get("name") or rom_abs.name)
+        match_snap = dict(match)
 
         def _monitor() -> None:
             try:
@@ -1796,6 +1978,18 @@ class UnifiedLauncherController:
                     # Process terminated abruptly without writing JSON -> report abort for Anti-SL settlement
                     res_obj = {"match_id": mid, "status": "aborted", "confirmed_frames": 0}
                 self.netplay_state["last_result"] = res_obj
+                if res_obj and res_obj.get("input_log_hex") and bool(self.settings.get("record_replay", True)):
+                    try:
+                        saved_rps = pva.save_netplay_local_replays(
+                            match=match_snap,
+                            result_obj=res_obj,
+                            rom_crc32=rom_crc_snap,
+                            rom_name=rom_name_snap,
+                            rom_cpu_diff=rom_cpu_diff,
+                        )
+                        self.netplay_state["saved_local_replays"] = [str(p) for p in saved_rps]
+                    except Exception as _rpe:
+                        pva._console(f"[联机回放] 本地回放保存失败: {_rpe}")
                 if res_obj and seat >= 0 and not match.get("lan_direct") and self.online_client.session_token:
                     claim_dc = res_obj.get("status") in ("disconnect", "handshake_timeout", "aborted")
                     rep = self.online_client.report_match(mid, res_obj, claim_disconnect=claim_dc)
@@ -2260,6 +2454,7 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                         "studios": ctrl.get_studios_status(),
                         "download": ctrl.dl_state,
                         "replay_running": bool(ctrl.replay_proc is not None and ctrl.replay_proc.poll() is None),
+                        "netplay_running": bool(ctrl.netplay_state.get("running")),
                         "asset_rev": ctrl.asset_rev,
                         "vanilla_stages_ready": bool(ctrl.rom_info and vra.are_vanilla_stages_ready(ctrl.rom_info["crc32"])),
                         "update_badge": ctrl.get_update_badge_summary(),
@@ -2421,34 +2616,81 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
 
                 if path == "/api/v1/mods/subs/fetch":
                     ms = pva._get_mod_subs_mod()
-                    subs = list(ctrl.settings.get("mod_subscriptions") or [])
-                    results = []
-                    name_updated = False
-                    for s in subs:
+                    force_refresh = bool(body.get("force", False))
+                    with ctrl.lock:
+                        subs = [dict(x) for x in (ctrl.settings.get("mod_subscriptions") or [])]
+                        proxy_url = str(ctrl.settings.get("mod_download_proxy") or "").strip()
+
+                    def _fetch_one(s: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None, str]:
                         u = str(s.get("url") or "").strip()
                         if not u:
-                            continue
+                            return s, None, ""
                         try:
-                            feed = ms.fetch_subscription_feed(u)
-                            ctrl.subs_cache[u] = feed
-                            resolved_name = str(feed.get("source_name") or "").strip()
-                            cur_name = str(s.get("name") or "").strip()
-                            if resolved_name and (not cur_name or cur_name == u or cur_name.startswith("http")):
-                                s["name"] = resolved_name
-                                name_updated = True
-                            results.append({
-                                "url": u,
-                                "name": s.get("name") or resolved_name or u,
-                                "ok": True,
-                                "items": feed.get("items", []),
-                            })
+                            feed = ms.fetch_subscription_feed(
+                                u,
+                                proxy_url=proxy_url,
+                                force_refresh=force_refresh,
+                            )
+                            return s, feed, ""
                         except Exception as exc:
-                            results.append({"url": u, "name": s.get("name") or u, "ok": False, "error": str(exc), "items": []})
+                            return s, None, str(exc)
+
+                    valid_subs = [s for s in subs if str(s.get("url") or "").strip()]
+                    results = []
+                    name_updated = False
+                    if valid_subs:
+                        workers = max(1, min(4, len(valid_subs)))
+                        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                            fetched = list(pool.map(_fetch_one, valid_subs))
+                        for s, feed, err in fetched:
+                            u = str(s.get("url") or "").strip()
+                            if feed is not None:
+                                ctrl.subs_cache[u] = feed
+                                resolved_name = str(feed.get("source_name") or "").strip()
+                                cur_name = str(s.get("name") or "").strip()
+                                if resolved_name and (not cur_name or cur_name == u or cur_name.startswith("http")):
+                                    s["name"] = resolved_name
+                                    name_updated = True
+                                results.append({
+                                    "url": u,
+                                    "name": s.get("name") or resolved_name or u,
+                                    "source_type": str(feed.get("source_type") or ""),
+                                    "host": str(feed.get("host") or ""),
+                                    "ok": True,
+                                    "items": feed.get("items", []),
+                                })
+                            else:
+                                results.append({
+                                    "url": u,
+                                    "name": s.get("name") or u,
+                                    "ok": False,
+                                    "error": err or "网络错误",
+                                    "items": [],
+                                })
                     if name_updated:
                         with ctrl.lock:
-                            ctrl.settings["mod_subscriptions"] = subs
+                            ctrl.settings["mod_subscriptions"] = valid_subs
                             pva.save_user_settings(ctrl.settings)
-                    self._send_json({"ok": True, "feeds": results, "subscriptions": list(ctrl.settings.get("mod_subscriptions") or [])})
+                    self._send_json({
+                        "ok": True,
+                        "feeds": results,
+                        "subscriptions": list(ctrl.settings.get("mod_subscriptions") or []),
+                        "mod_download_proxy": proxy_url,
+                    })
+                    return
+
+                if path == "/api/v1/mods/subs/proxy":
+                    ms = pva._get_mod_subs_mod()
+                    try:
+                        clean_proxy = ms.normalize_proxy_url(body.get("proxy_url"))
+                    except ValueError as ve:
+                        self._send_json({"ok": False, "error": str(ve)}, 400)
+                        return
+                    with ctrl.lock:
+                        ctrl.settings["mod_download_proxy"] = clean_proxy
+                        pva.save_user_settings(ctrl.settings)
+                    ms.clear_feed_cache()
+                    self._send_json({"ok": True, "mod_download_proxy": clean_proxy})
                     return
 
                 if path == "/api/v1/mods/subs/add":
@@ -2476,7 +2718,13 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                     return
 
                 if path == "/api/v1/mods/subs/download":
-                    res = ctrl.start_sub_download(body.get("item") or {}, str(body.get("file_url") or ""))
+                    raw_m = body.get("mirror_urls")
+                    mirrors = raw_m if isinstance(raw_m, list) else None
+                    res = ctrl.start_sub_download(
+                        body.get("item") or {},
+                        str(body.get("file_url") or ""),
+                        mirror_urls=mirrors,
+                    )
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 

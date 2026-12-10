@@ -403,11 +403,23 @@ def default_skills_config() -> dict[str, Any]:
     }
 
 
-def format_skill_input(skill_key: str, cmd_motion: str, cmd_button: str, *, require_low_hp: bool = False) -> str:
+def format_skill_input(
+    skill_key: str,
+    cmd_motion: str,
+    cmd_button: str,
+    *,
+    require_low_hp: bool = False,
+    require_absorbed_dragon: bool = False,
+) -> str:
     """Format a human-readable command notation from (skill_key, cmd_motion, cmd_button)."""
     meta = CMD_MOTION_BY_ID.get(cmd_motion) or CMD_MOTION_BY_ID["236"]
     prefix = "空中 " if skill_key == "air_barrage" else ""
-    suffix = " (残血)" if require_low_hp else ""
+    if require_absorbed_dragon:
+        suffix = " (黑龙吸收·第二形态无视灵能)"
+    elif require_low_hp:
+        suffix = " (残血)"
+    else:
+        suffix = ""
     if meta["kind"] == "ab":
         core = "A+B 同时按"
     elif meta["kind"] == "mash":
@@ -473,6 +485,10 @@ def normalize_skills_commands(skills: dict[str, Any] | None) -> dict[str, Any]:
 
         sk["sp_cost"] = max(0, min(200, int(sk.get("sp_cost", dsk["sp_cost"]))))
         sk["require_low_hp"] = bool(sk.get("require_low_hp", dsk["require_low_hp"]))
+        if sk.get("require_absorbed_dragon"):
+            sk["require_absorbed_dragon"] = True
+        elif "require_absorbed_dragon" in sk:
+            sk["require_absorbed_dragon"] = False
         sk["damage"] = max(0, min(80, int(sk.get("damage", dsk["damage"]))))
         he = str(sk.get("hit_effect") or dsk["hit_effect"])
         sk["hit_effect"] = he if he in HIT_EFFECT_PRESETS else dsk["hit_effect"]
@@ -495,7 +511,13 @@ def normalize_skills_commands(skills: dict[str, Any] | None) -> dict[str, Any]:
         elif k == "fusion_heal":
             sk["burst_damage"] = sk["damage"]
 
-        sk["input"] = format_skill_input(k, mot, btn, require_low_hp=sk["require_low_hp"])
+        sk["input"] = format_skill_input(
+            k,
+            mot,
+            btn,
+            require_low_hp=sk["require_low_hp"],
+            require_absorbed_dragon=bool(sk.get("require_absorbed_dragon", False)),
+        )
     return out
 
 
@@ -2004,9 +2026,18 @@ def assemble_custom_command_engine(
     slot_specs: list[tuple[str, str]] = []
     skill_slot: dict[str, int] = {}
 
-    # Register non-desperation skills first (ascending length), desperation/super LAST so longest/super wins $6B!
-    desp_keys = [SKILL_ORDER[i] for i in ground_slots if cfg[SKILL_ORDER[i]].get("enabled", True) and cfg[SKILL_ORDER[i]].get("require_low_hp", False)]
-    norm_keys = [SKILL_ORDER[i] for i in ground_slots if cfg[SKILL_ORDER[i]].get("enabled", True) and not cfg[SKILL_ORDER[i]].get("require_low_hp", False)]
+    # Register non-desperation skills first (ascending length), desperation/super/phase2 LAST so longest/super wins $6B!
+    desp_keys = [
+        SKILL_ORDER[i] for i in ground_slots
+        if cfg[SKILL_ORDER[i]].get("enabled", True)
+        and (cfg[SKILL_ORDER[i]].get("require_low_hp", False) or cfg[SKILL_ORDER[i]].get("require_absorbed_dragon", False))
+    ]
+    norm_keys = [
+        SKILL_ORDER[i] for i in ground_slots
+        if cfg[SKILL_ORDER[i]].get("enabled", True)
+        and not cfg[SKILL_ORDER[i]].get("require_low_hp", False)
+        and not cfg[SKILL_ORDER[i]].get("require_absorbed_dragon", False)
+    ]
     norm_keys.sort(key=lambda k: _motion_priority_len(_motion_spec_for_skill(cfg[k])))
 
     for k in norm_keys + desp_keys:
@@ -2243,7 +2274,13 @@ def assemble_custom_command_engine(
     # Evaluate desperation/low-HP skills FIRST so Super wins when HP<=111 & SP>=sp_cost, else falls through!
     a.label("mod_cmd_ground")
     eval_order = [6, 4, 1, 5, 3, 0]
-    eval_order.sort(key=lambda si: (0 if cfg[SKILL_ORDER[si]].get("require_low_hp", False) else 1))
+    eval_order.sort(
+        key=lambda si: (
+            0
+            if (cfg[SKILL_ORDER[si]].get("require_absorbed_dragon", False) or cfg[SKILL_ORDER[si]].get("require_low_hp", False))
+            else 1
+        )
+    )
     has_gnd_custom = any(cfg[SKILL_ORDER[si]].get("enabled", True) for si in eval_order)
     if is_hybrid:
         if has_gnd_custom:
@@ -2273,6 +2310,12 @@ def assemble_custom_command_engine(
             if sp_cost > 0:
                 a.cmpi_w_a5(sp_cost, 0xB8)
                 a.blt(next_lbl)
+        if sk.get("require_absorbed_dragon", False):
+            # Trigger ONLY while Hiei's absorbed Black Dragon Phase-2 aura (SUB_12 @ 0x00013FC8) is active in a5 + $100!
+            a.emit_hex("4A 6D 01 04")                  # tst.w $104(a5)
+            a.beq(next_lbl)
+            a.emit_hex("0C AD 00 01 3F C8 01 00")      # cmpi.l #$00013FC8, $100(a5)
+            a.bne(next_lbl)
         if beh in ("projectile_beam", "blink_assault"):
             a.emit_hex("22 4D D3 FC 00 00 01 00 4A 69 00 04")
             a.bne(next_lbl)

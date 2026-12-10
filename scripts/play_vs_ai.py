@@ -81,7 +81,7 @@ from multiplayer_config import (
 )
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 
-LAUNCHER_VERSION = "3.1.0"
+LAUNCHER_VERSION = "3.1.1"
 LAUNCHER_BUILD_DATE = "2026-12-09"
 ENABLE_ONLINE_UPDATER = True
 
@@ -2728,6 +2728,7 @@ def _format_matchup_from_slots(
 def format_replay_localized(item: dict[str, Any], lang: str) -> tuple[str, str, str, str]:
     """Return localized (mode_str, matchup_str, stage_str, result_str) for any .yyhrep.gz entry."""
     mode = str(item.get("mode", "1v1"))
+    online_type = str(item.get("online_match_type") or "").strip().lower()
     if mode == "ai_vs_ai":
         mode_s = tr(lang, "rep_mode_ai")
     elif mode in ("4p", "ffa"):
@@ -2736,12 +2737,32 @@ def format_replay_localized(item: dict[str, Any], lang: str) -> tuple[str, str, 
         mode_s = "3P FFA" if lang == "en" else "3人混战"
     else:
         mode_s = mode
+    if online_type == "pvp":
+        mode_s = f"Ranked {mode_s}" if lang == "en" else f"天梯 {mode_s}"
+    elif online_type == "pve":
+        mode_s = f"Ranked AI {mode_s}" if lang == "en" else f"天梯AI {mode_s}"
+    elif online_type == "room":
+        mode_s = f"Online {mode_s}" if lang == "en" else f"联机 {mode_s}"
+    elif online_type == "lan":
+        mode_s = f"LAN {mode_s}" if lang == "en" else f"局域网 {mode_s}"
 
     # Dynamic matchup formatting from saved slots & teams so replays render cleanly in any UI language!
     slots = item.get("slots")
+    pnames = item.get("player_names")
     if isinstance(slots, list) and len(slots) >= 4 and any(slots):
         nm = lambda idx: (_rom_idx_en_name(idx) if lang == "en" else _rom_idx_cn_name(idx))
-        matchup_s = _format_matchup_from_slots(mode, slots, item.get("teams"), nm)
+        if (
+            mode == "1v1"
+            and isinstance(pnames, list)
+            and len(pnames) >= 2
+            and pnames[0]
+            and pnames[1]
+            and slots[0]
+            and slots[3]
+        ):
+            matchup_s = f"{nm(slots[0])} ({pnames[0]}) vs {nm(slots[3])} ({pnames[1]})"
+        else:
+            matchup_s = _format_matchup_from_slots(mode, slots, item.get("teams"), nm)
     else:
         matchup_s = str(item.get("matchup_cn", ""))
 
@@ -3738,6 +3759,294 @@ def _prune_old_replays(max_keep: int = MAX_AUTO_REPLAYS) -> None:
             pass
 
 
+def save_netplay_local_replays(
+    *,
+    match: dict[str, Any],
+    result_obj: dict[str, Any],
+    rom_crc32: str,
+    rom_name: str,
+    rom_cpu_diff: int = -1,
+    min_frames: int = 180,
+    round_winners_override: list[int] | None = None,
+    round_end_hp_override: list[list[int]] | None = None,
+    created_ts: float | None = None,
+) -> list[Path]:
+    """Archive each played round of an online / ranked / LAN netplay match into local replays/*.yyhrep.gz.
+
+    Each round in yyh_hd.dll netplay starts from a bit-exact `ai_direct_build_match(false)` builder state,
+    so slicing `input_log_hex` by `round_start_frames` yields 100% deterministic, immediately playable
+    `.yyhrep.gz` replays in the launcher's Replay Library alongside server-side cloud archival.
+    """
+    import struct as _struct
+
+    in_hex = str(result_obj.get("input_log_hex") or "").strip()
+    if not in_hex or len(in_hex) < 16:
+        return []
+    try:
+        raw_in = bytes.fromhex(in_hex)
+    except ValueError:
+        return []
+
+    mode = str(match.get("mode") or result_obj.get("mode") or "1v1").lower()
+    pcnt = int(match.get("player_count") or result_obj.get("player_count") or (2 if mode == "1v1" else 4))
+    in_frames_hint = int(result_obj.get("input_frames") or 0)
+    if pcnt == 2 and (in_frames_hint <= 0 or len(raw_in) == in_frames_hint * 4):
+        src_ports = 2
+    elif len(raw_in) == in_frames_hint * 8:
+        src_ports = 4
+    else:
+        src_ports = 4 if pcnt > 2 else 2
+
+    src_stride = src_ports * 2
+    total_all = len(raw_in) // src_stride
+    if total_all < max(1, int(min_frames)):
+        return []
+
+    raw_rs = result_obj.get("round_start_frames") or [0]
+    rs_clean: list[int] = []
+    for x in raw_rs:
+        try:
+            v = int(x)
+        except Exception:
+            continue
+        if 0 <= v < total_all and v not in rs_clean:
+            rs_clean.append(v)
+    rs_clean.sort()
+    if not rs_clean or rs_clean[0] != 0:
+        rs_clean.insert(0, 0)
+
+    slices: list[tuple[int, int, int]] = []
+    for ri, s_f in enumerate(rs_clean):
+        e_f = rs_clean[ri + 1] if (ri + 1) < len(rs_clean) else total_all
+        if e_f - s_f >= max(1, int(min_frames)):
+            slices.append((ri, s_f, e_f))
+    if not slices:
+        return []
+
+    slots = [int(x) for x in ((list(match.get("slots") or [0, 0, 0, 0]) + [0, 0, 0, 0])[:4])]
+    teams = [int(x) for x in ((list(match.get("teams") or ([1, 0, 0, 4] if mode == "1v1" else [1, 1, 2, 2])) + [0, 0, 0, 0])[:4])]
+    stage = int(match.get("stage", 6))
+    mid = str(match.get("match_id") or result_obj.get("match_id") or "")
+    local_seat = int(match.get("local_seat", result_obj.get("local_seat", 0)))
+    transport = str(match.get("transport") or result_obj.get("transport") or "relay").lower()
+    is_lan = bool(match.get("lan_direct"))
+    is_local_ai = (transport == "local_ai")
+    is_ranked = bool(match.get("ranked") or result_obj.get("ranked"))
+    mtype = "lan" if is_lan else ("pve" if is_local_ai else ("pvp" if is_ranked else "room"))
+    res_status = str(result_obj.get("status") or "completed")
+
+    players_list = match.get("players") or []
+    pnames_by_seat: dict[int, str] = {}
+    for pl in players_list:
+        try:
+            s_i = int(pl.get("seat", -1))
+            if 0 <= s_i < 4 and pl.get("nickname"):
+                pnames_by_seat[s_i] = str(pl["nickname"]).strip()
+        except Exception:
+            pass
+    player_names = [pnames_by_seat.get(i, "") for i in range(pcnt)]
+
+    ai_tier_tag = ""
+    if is_local_ai:
+        if rom_cpu_diff >= 0:
+            ai_tier_tag = f"CPU{rom_cpu_diff}"
+        else:
+            ai_nick = str((match.get("ai_opponent") or {}).get("nickname") or pnames_by_seat.get(1, "")).strip()
+            m_tag = re.search(r"(V\d+\.\d+[A-Z]?)", ai_nick, re.IGNORECASE)
+            ai_tier_tag = m_tag.group(1).upper() if m_tag else "V3.0"
+
+    if mode == "1v1":
+        p2_brain = ("rom_cpu" if rom_cpu_diff >= 0 else "ai") if is_local_ai else "human"
+        slot_brains = ["human", "none", "none", p2_brain]
+        slot_badges = ["", "", "", ai_tier_tag if (is_local_ai and rom_cpu_diff < 0) else ""]
+        ai_ports = [False, bool(is_local_ai and rom_cpu_diff < 0), False, False]
+    else:
+        slot_brains = ["human", "human", "human", "human"]
+        slot_badges = ["", "", "", ""]
+        ai_ports = [False, False, False, False]
+
+    badge_base = {
+        "pvp": "天梯PvP",
+        "pve": f"天梯AI·{ai_tier_tag}" if ai_tier_tag else "天梯AI",
+        "room": "联机房",
+        "lan": "局域网",
+    }[mtype]
+    file_tag = {
+        "pvp": "RankedPvP",
+        "pve": f"RankedAI_{ai_tier_tag.replace('.', '')}" if ai_tier_tag else "RankedAI",
+        "room": "OnlineRoom",
+        "lan": "LAN",
+    }[mtype]
+
+    rw_raw = round_winners_override if round_winners_override is not None else (result_obj.get("round_winners") or [])
+    rw_list = [int(x) for x in rw_raw]
+    rhp_raw = round_end_hp_override if round_end_hp_override is not None else (result_obj.get("round_end_hp") or [])
+    rounds_won = result_obj.get("rounds_won") or {}
+    match_winner_team = int(result_obj.get("winner_team") or 0)
+    final_hp = result_obj.get("final_hp") or []
+
+    # Check if clean sweep (only one team won any round) so legacy JSONs without round_winners still infer accurately
+    pos_teams = [int(k) for k, v in rounds_won.items() if int(v or 0) > 0]
+    sweep_team = pos_teams[0] if (res_status == "completed" and len(pos_teams) == 1) else -1
+
+    i0, i1, i2, i3 = slots
+    matchup_cn = _format_matchup_from_slots(mode, slots, teams, _rom_idx_cn_name)
+    if mode == "1v1":
+        opp = i3 if i3 > 0 else next((x for x in (i1, i2) if x > 0), 0)
+        slug = f"{_rom_idx_en_slug(i0)}_vs_{_rom_idx_en_slug(opp)}"
+    elif mode == "2v2":
+        ally = next((slots[k] for k in range(1, 4) if slots[k] > 0 and teams[k] == teams[0]), i3)
+        slug = f"{_rom_idx_en_slug(i0)}_{_rom_idx_en_slug(ally)}_2v2"
+    else:
+        slug = f"{_rom_idx_en_slug(i0)}_{mode}"
+
+    REPLAYS_DIR.mkdir(parents=True, exist_ok=True)
+    base_ts = float(created_ts) if created_ts is not None else time.time()
+    n_rounds = len(slices)
+    saved_paths: list[Path] = []
+
+    for out_idx, (ri, s_f, e_f) in enumerate(slices):
+        r_no = ri + 1
+        r_frames = e_f - s_f
+        if src_ports == 2:
+            out_buf = bytearray(r_frames * 8)
+            for k in range(r_frames):
+                m0, m1 = _struct.unpack_from("<HH", raw_in, (s_f + k) * 4)
+                _struct.pack_into("<HHHH", out_buf, k * 8, m0, m1, 0, 0)
+            frames_bytes = bytes(out_buf)
+        else:
+            frames_bytes = raw_in[s_f * 8 : e_f * 8]
+        frames_b64 = base64.b64encode(frames_bytes).decode("ascii")
+
+        # Determine round winner
+        wt = -1
+        if ri < len(rw_list) and rw_list[ri] in (0, 1, 2, 3, 4):
+            wt = rw_list[ri]
+        elif out_idx == n_rounds - 1 and res_status == "completed" and match_winner_team in (1, 2, 3, 4):
+            wt = match_winner_team
+        elif n_rounds == 1 and match_winner_team in (1, 2, 3, 4):
+            wt = match_winner_team
+        elif sweep_team in (1, 2, 3, 4):
+            wt = sweep_team
+
+        if mode == "1v1":
+            if wt == teams[0] and wt > 0:
+                result_str = "1P胜"
+            elif wt == teams[3] and wt > 0:
+                result_str = "2P胜"
+            elif wt == 0:
+                result_str = "平局"
+            elif res_status in ("aborted", "disconnect", "desync", "handshake_timeout") and out_idx == n_rounds - 1:
+                result_str = "未完"
+            else:
+                result_str = f"第{r_no}局"
+        elif mode == "2v2":
+            if wt == teams[0] and wt > 0:
+                result_str = "我方胜"
+            elif wt > 0:
+                result_str = "敌方胜"
+            elif wt == 0:
+                result_str = "平局"
+            else:
+                result_str = "未完" if out_idx == n_rounds - 1 else f"第{r_no}局"
+        else:
+            if wt > 0:
+                w_slot = next((si for si in range(4) if teams[si] == wt), 0)
+                result_str = f"{w_slot + 1}P胜"
+            elif wt == 0:
+                result_str = "平局"
+            else:
+                result_str = "未完" if out_idx == n_rounds - 1 else f"第{r_no}局"
+
+        end_hps: dict[str, int] = {}
+        hp_row = rhp_raw[ri] if ri < len(rhp_raw) else (final_hp if out_idx == n_rounds - 1 else [])
+        if isinstance(hp_row, list) and len(hp_row) >= 4:
+            for si in range(4):
+                if slots[si] > 0:
+                    end_hps[str(si)] = int(hp_row[si])
+
+        r_ts = base_ts + out_idx
+        ai_badge = f"{badge_base} R{r_no}/{n_rounds}" if n_rounds > 1 else badge_base
+        payload: dict[str, Any] = {
+            "format": "yyh-replay-v1",
+            "anchor": "direct_build",
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(r_ts)),
+            "mode": mode,
+            "preset": f"online_{mtype}",
+            "ai_badge": ai_badge,
+            "model_name": f"netplay_{mtype}",
+            "model_sha8": mid[-8:] if mid else "",
+            "rom_crc32": rom_crc32,
+            "rom_name": rom_name,
+            "slots": slots,
+            "teams": teams,
+            "stage": stage,
+            "stage_name": STAGE_ID_TO_NAME.get(stage, f"场地#{stage}"),
+            "matchup_cn": matchup_cn,
+            "ai_p1_init": False,
+            "ai_p2_init": bool(is_local_ai and rom_cpu_diff < 0),
+            "flexible_roster": True,
+            "rec_ports": 4,
+            "rom_diff": int(rom_cpu_diff) if (is_local_ai and rom_cpu_diff in (0, 2, 4, 6)) else 6,
+            "slot_brains": slot_brains,
+            "slot_badges": slot_badges,
+            "ai_ports": ai_ports,
+            "p1_style": "",
+            "p2_style": "",
+            "total_frames": r_frames,
+            "duration_s": round(r_frames / 60.0, 2),
+            "reason": "round_end" if (out_idx < n_rounds - 1 or res_status == "completed") else res_status,
+            "result": result_str,
+            "end_hps": end_hps,
+            "end_digest": [],
+            "frames_b64": frames_b64,
+            "decisions": [],
+            "online_match_id": mid,
+            "online_match_type": mtype,
+            "local_seat": local_seat,
+            "player_names": player_names,
+            "round_index": r_no,
+            "round_total": n_rounds,
+            "rounds_won": rounds_won,
+            "desync_detected": bool(result_obj.get("desync_detected", False)),
+            "avg_rtt_ms": float(result_obj.get("avg_rtt_ms") or 0.0),
+        }
+
+        ts_tag = time.strftime("%Y%m%d_%H%M%S", time.localtime(r_ts))
+        res_tag = {
+            "1P胜": "P1WIN",
+            "2P胜": "P2WIN",
+            "3P胜": "P3WIN",
+            "4P胜": "P4WIN",
+            "我方胜": "WIN",
+            "敌方胜": "LOSE",
+            "平局": "DRAW",
+            "未完": "PARTIAL",
+        }.get(result_str, f"R{r_no}")
+        mid_short = re.sub(r"[^A-Za-z0-9_-]", "", mid)[-6:]
+        mid_part = f"_{mid_short}" if mid_short else ""
+        fname = f"{ts_tag}_{mode}_{slug}_{file_tag}{mid_part}_R{r_no}_{res_tag}.yyhrep.gz"
+        out_path = REPLAYS_DIR / fname
+        suffix_i = 1
+        while out_path.exists():
+            out_path = REPLAYS_DIR / f"{ts_tag}_{suffix_i}_{mode}_{slug}_{file_tag}{mid_part}_R{r_no}_{res_tag}.yyhrep.gz"
+            suffix_i += 1
+
+        tmp_path = out_path.with_suffix(".tmp")
+        with gzip.open(tmp_path, "wb", compresslevel=6) as gz:
+            gz.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        tmp_path.replace(out_path)
+        try:
+            os.utime(out_path, (r_ts, r_ts))
+        except Exception:
+            pass
+        saved_paths.append(out_path)
+        _console(f"[联机回放] 已自动保存本地回放：{out_path.name}（{out_path.stat().st_size / 1024:.1f} KB，{r_frames / 60.0:.1f}s，{result_str}）")
+
+    _prune_old_replays()
+    return saved_paths
+
+
 def load_replay_data(path: Path) -> dict[str, Any]:
     with gzip.open(path, "rb") as gz:
         data = json.loads(gz.read().decode("utf-8"))
@@ -3785,6 +4094,12 @@ def list_replays() -> list[dict[str, Any]]:
                     "slot_brains": d.get("slot_brains"),
                     "slot_badges": d.get("slot_badges"),
                     "char_mod": d.get("char_mod", ""),
+                    "online_match_id": d.get("online_match_id", ""),
+                    "online_match_type": d.get("online_match_type", ""),
+                    "local_seat": d.get("local_seat"),
+                    "player_names": d.get("player_names"),
+                    "round_index": d.get("round_index"),
+                    "round_total": d.get("round_total"),
                 })
             except Exception:
                 continue

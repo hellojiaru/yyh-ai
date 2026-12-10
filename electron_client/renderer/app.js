@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.1.0",
+    version: "3.1.1",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -49,6 +49,8 @@
     subFetchedOnce: false,
     subLastFetchText: "",
     activeSubFilter: "all",
+    subProxyOpen: false,
+    dlDismissedJobId: 0,
     replays: [],
     catalog: null,
     helpSections: [],
@@ -982,6 +984,78 @@
     return `${b} B`;
   }
 
+  function fmtSpeed(bps) {
+    const v = Number(bps || 0);
+    if (!Number.isFinite(v) || v <= 0) return "";
+    if (v >= 1048576) return `${(v / 1048576).toFixed(1)} MB/s`;
+    if (v >= 1024) return `${Math.round(v / 1024)} KB/s`;
+    return `${Math.round(v)} B/s`;
+  }
+
+  function fmtEta(sec) {
+    const s = Number(sec);
+    if (!Number.isFinite(s) || s <= 0) return "";
+    if (s >= 3600) {
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      return `${h}h${m}m`;
+    }
+    if (s >= 60) {
+      const m = Math.floor(s / 60);
+      const r = Math.floor(s % 60);
+      return `${m}m${r}s`;
+    }
+    return `${Math.max(1, Math.round(s))}s`;
+  }
+
+  function getSavedSubProxy() {
+    return String((state.settings && state.settings.mod_download_proxy) || (state.mods && state.mods.mod_download_proxy) || "").trim();
+  }
+
+  function updateSubProxyUi() {
+    const proxy = getSavedSubProxy();
+    const btn = $("#btnToggleSubProxy");
+    const row = $("#subsProxyRow");
+    const inp = $("#inputSubProxy");
+    const en = state.lang === "en";
+    if (btn) {
+      btn.classList.toggle("active", Boolean(proxy));
+      if (proxy) {
+        const shortProxy = proxy.replace(/^https?:\/\//i, "");
+        btn.textContent = en ? `🌐 Proxy: ${shortProxy}` : `🌐 代理: ${shortProxy}`;
+      } else {
+        btn.textContent = en ? "🌐 Proxy: Default" : "🌐 代理: 默认";
+      }
+    }
+    if (row) row.classList.toggle("hidden", !state.subProxyOpen);
+    if (inp && document.activeElement !== inp) inp.value = proxy;
+  }
+
+  async function startModDownloadJob(itemPayload, fileUrl, mirrorUrls = []) {
+    const res = await apiPost("/api/v1/mods/subs/download", {
+      item: itemPayload,
+      file_url: fileUrl,
+      mirror_urls: mirrorUrls,
+    });
+    if (res.ok) {
+      state.dlDismissedJobId = 0;
+      const errBar = $("#dlErrorBar");
+      if (errBar) errBar.classList.add("hidden");
+      const bar = $("#dlProgressBar");
+      if (bar) {
+        bar.classList.remove("hidden");
+        $("#dlText").textContent = `🔗 正在连接下载 ${itemPayload.name || "Mod"}...`;
+        const metaEl = $("#dlMeta");
+        if (metaEl) metaEl.textContent = mirrorUrls.length ? `多镜像 (${1 + mirrorUrls.length} 源)` : "";
+        $("#dlFill").style.width = "0%";
+      }
+      toast(`⬇ 开始下载安装: ${itemPayload.name || "Mod"}`);
+    } else {
+      toast(`⚠ ${res.error}`, 4500);
+    }
+    return res;
+  }
+
   async function fetchCommunitySubs({ silent = false, force = false } = {}) {
     const subs = state.mods.subscriptions || [];
     if (!subs.length) {
@@ -995,14 +1069,18 @@
 
     state.subFetching = true;
     renderModsView();
-    if (!silent) toast("🌐 正在拉取社区订阅列表...");
+    if (!silent) toast("🌐 正在并发拉取社区订阅列表...");
     try {
-      const res = await apiPost("/api/v1/mods/subs/fetch", {});
+      const res = await apiPost("/api/v1/mods/subs/fetch", { force: Boolean(force) });
       if (res.ok) {
         state.subFeeds = res.feeds || [];
         if (Array.isArray(res.subscriptions)) {
           state.mods.subscriptions = res.subscriptions;
           if (state.settings) state.settings.mod_subscriptions = res.subscriptions;
+        }
+        if (typeof res.mod_download_proxy === "string") {
+          state.mods.mod_download_proxy = res.mod_download_proxy;
+          if (state.settings) state.settings.mod_download_proxy = res.mod_download_proxy;
         }
         state.subFetchedOnce = true;
         const now = new Date();
@@ -1045,6 +1123,7 @@
     const container = $("#modsList");
 
     if (isSubs) {
+      updateSubProxyUi();
       const btnFetch = $("#btnFetchSubs");
       if (btnFetch) {
         btnFetch.disabled = state.subFetching || !subs.length;
@@ -1061,7 +1140,7 @@
       if (lbl) lbl.textContent = state.lang === "en" ? `Sources (${subs.length})` : `已订阅源 (${subs.length})`;
       const srcBox = $("#subsSourcesList");
       if (!subs.length) {
-        srcBox.innerHTML = `<span class="subs-empty-hint">尚未添加订阅源 — 粘贴上方 GameBanana 游戏页 / Mod 页链接即可自动拉取社区作品</span>`;
+        srcBox.innerHTML = `<span class="subs-empty-hint">尚未添加订阅源 — 支持粘贴社区 feed.json（多镜像）、国内直链 (如 CNB Release) 或 GameBanana 链接</span>`;
       } else {
         let chipsHtml = "";
         if (subs.length > 1) {
@@ -1239,6 +1318,9 @@
         container.innerHTML = modCards.map(({ it, feed }, idx) => {
           const f0 = (Array.isArray(it.files) && it.files[0]) || null;
           const dlUrl = (f0 && (f0.download_url || f0.url)) || it.download_url || "";
+          const dlMirrors = (f0 && Array.isArray(f0.mirrors) && f0.mirrors.length)
+            ? f0.mirrors
+            : (Array.isArray(it.mirrors) ? it.mirrors : []);
           const dlFile = (f0 && (f0.filename || f0.name)) || it.filename || "";
           const sizeTxt = fmtBytes((f0 && f0.size_bytes) || it.size_bytes || 0);
           const fallbackIcon = assetUrl("/assets/app_icon.png");
@@ -1247,11 +1329,12 @@
             : `<img src="${fallbackIcon}" alt="" style="object-fit:contain;padding:6px;" />`;
           const match = findInstalledMatch(it, dlUrl, dlFile);
           const tags = [];
-          if (it.category) tags.push(it.category);
-          if (it.version && it.version !== "1.0") tags.push(`v${it.version}`);
-          if (sizeTxt) tags.push(sizeTxt);
-          if (it.author) tags.push(`by ${it.author}`);
-          if (!sizeTxt && dlFile) tags.push(dlFile);
+          if (it.category) tags.push({ text: it.category, cls: "" });
+          if (dlMirrors.length > 0) tags.push({ text: `⚡ ${1 + dlMirrors.length} 镜像源`, cls: "mirror" });
+          if (it.version && it.version !== "1.0") tags.push({ text: `v${it.version}`, cls: "" });
+          if (sizeTxt) tags.push({ text: sizeTxt, cls: "" });
+          if (it.author) tags.push({ text: `by ${it.author}`, cls: "" });
+          if (!sizeTxt && dlFile) tags.push({ text: dlFile, cls: "" });
           const en = state.lang === "en";
           let actionHtml = "";
           if (dlUrl) {
@@ -1272,10 +1355,11 @@
                 <div class="mod-name">
                   <span>${escHtml(it.name || "Untitled Mod")}</span>
                   ${it.page_url ? `<button type="button" class="mod-link-btn" data-open-mod="${encodeURIComponent(it.page_url)}" title="打开社区原帖">↗ 详情</button>` : ""}
+                  ${dlUrl ? `<button type="button" class="mod-link-btn dl" data-browser-dl="${encodeURIComponent(dlUrl)}" title="使用系统浏览器下载（适合配合下载器，下载后点击右上角本地导入）">🌐 浏览器下</button>` : ""}
                 </div>
                 <div class="mod-desc">${escHtml(it.summary || (dlFile ? `${dlFile} · ${feed.name}` : feed.name))}</div>
                 <div class="mod-tags">
-                  ${tags.map(t => `<span class="m-tag">${escHtml(t)}</span>`).join("")}
+                  ${tags.map(t => `<span class="m-tag ${t.cls}">${escHtml(t.text)}</span>`).join("")}
                 </div>
               </div>
               <div class="mod-actions">
@@ -1300,6 +1384,14 @@
             else window.open(u, "_blank");
           });
         });
+        container.querySelectorAll("[data-browser-dl]").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const u = decodeURIComponent(btn.dataset.browserDl);
+            if (desktop?.openExternal) desktop.openExternal(u);
+            else window.open(u, "_blank");
+            toast("🌐 已调用系统浏览器下载，完成后点击右上角「+ 导入本地 Mod / 资源包」即可安装", 5000);
+          });
+        });
         container.querySelectorAll("[data-dl-idx]").forEach(btn => {
           btn.addEventListener("click", async () => {
             const entry = modCards[Number(btn.dataset.dlIdx)];
@@ -1307,40 +1399,30 @@
             const { it } = entry;
             const f0 = (Array.isArray(it.files) && it.files[0]) || null;
             const dlUrl = (f0 && (f0.download_url || f0.url)) || it.download_url || "";
+            const dlMirrors = (f0 && Array.isArray(f0.mirrors) && f0.mirrors.length)
+              ? f0.mirrors
+              : (Array.isArray(it.mirrors) ? it.mirrors : []);
             if (!dlUrl) {
               toast("⚠ 该条目缺少有效下载地址");
               return;
             }
-            const res = await apiPost("/api/v1/mods/subs/download", {
-              item: {
-                uid: it.uid || "",
-                page_url: it.page_url || "",
-                version: it.version || "",
-                name: it.name || "Mod",
-                filename: (f0 && (f0.filename || f0.name)) || it.filename || "",
-                kind: it.kind || "",
-                md5: (f0 && f0.md5) || it.md5 || "",
-                sha256: (f0 && f0.sha256) || it.sha256 || "",
-              },
-              file_url: dlUrl,
-            });
-            if (res.ok) {
-              const bar = $("#dlProgressBar");
-              if (bar) {
-                bar.classList.remove("hidden");
-                $("#dlText").textContent = `⬇ 正在连接下载 ${it.name || "Mod"}...`;
-                $("#dlFill").style.width = "0%";
-              }
-              toast(`⬇ 开始下载安装: ${it.name || "Mod"}`);
-            } else {
-              toast(`⚠ ${res.error}`, 4500);
-            }
+            await startModDownloadJob({
+              uid: it.uid || "",
+              page_url: it.page_url || "",
+              version: it.version || "",
+              name: it.name || "Mod",
+              filename: (f0 && (f0.filename || f0.name)) || it.filename || "",
+              kind: it.kind || "",
+              md5: (f0 && f0.md5) || it.md5 || "",
+              sha256: (f0 && f0.sha256) || it.sha256 || "",
+              mirrors: dlMirrors,
+            }, dlUrl, dlMirrors);
           });
         });
       } else if (state.subFetching) {
-        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">⏳ 正在从已订阅源拉取社区 Mod 列表...</div><div class="mod-desc">仅请求轻量索引 JSON，拉取完成后支持一键断点下载并自动识别安装。</div></div></div>`;
+        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">⏳ 正在并发拉取社区 Mod 列表...</div><div class="mod-desc">仅请求轻量索引 JSON，拉取完成后支持 Range 断点续传、多镜像自动回退与一键安装。</div></div></div>`;
       } else if (!subs.length) {
-        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">暂无已订阅的社区源</div><div class="mod-desc">在上方输入 GameBanana 游戏页 / Mod 页或自定义 JSON 订阅地址，添加后即自动拉取可安装的社区角色、地图与高清包。</div></div></div>`;
+        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">暂无已订阅的社区源</div><div class="mod-desc">在上方输入国内高速 feed.json（如 CNB.cool Release 源）、Mod 文件直链或 GameBanana 链接，添加后即可自动拉取并支持断点续传安装。</div></div></div>`;
       } else {
         container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">当前筛选来源下暂无可安装的 Mod 条目</div><div class="mod-desc">可点击上方「↻ 刷新列表」重新同步，或检查订阅源链接是否有效。</div></div></div>`;
       }
@@ -2338,9 +2420,11 @@
       const dTxt = (typeof myDelta === "number")
         ? ` · ELO <b style="color:${myDelta >= 0 ? "#4ade80" : "#fb7185"}">${myDelta >= 0 ? "+" : ""}${myDelta}</b>`
         : "";
-      const rpTxt = stl.replay_saved ? ` <span class="lb-badge-replay">📼 已归档</span>` : "";
+      const rpTxt = stl.replay_saved ? ` <span class="lb-badge-replay">📼 云端已归档</span>` : "";
+      const locCnt = (d.netplay?.saved_local_replays || []).length;
+      const locTxt = locCnt > 0 ? ` <span class="lb-badge-replay">💾 本地已存 ${locCnt} 局</span>` : "";
       $("#onlineSettlementBody").innerHTML = `
-        <div>对局 <b>${stl.match_id}</b> · <b>${stl.status}</b>${dTxt}${rpTxt}</div>
+        <div>对局 <b>${stl.match_id}</b> · <b>${stl.status}</b>${dTxt}${rpTxt}${locTxt}</div>
         <div>模式: <b>${stl.match_type === "pve" ? "🤖 天梯 AI" : "👤 联机共识"}</b> · 审计: <b>${ac.suspicious ? "⚠异常" : "✔正常"}</b></div>
       `;
     }
@@ -2775,6 +2859,7 @@
 
   // ---- 13. Background Live Status Polling -----------------------------------
   let lastDlReportedJobId = 0;
+  let prevNetplayRunning = false;
   function startStatusPoller() {
     setInterval(async () => {
       if (!API_BASE) return;
@@ -2783,6 +2868,7 @@
         if (!res.ok) return;
         const prevReady = state.aiReady;
         const prevRunning = state.battle.running;
+        const curNetRunning = Boolean(res.netplay_running);
         const prevPadSig = getGamepadSig(state.gamepads);
         state.aiReady = Boolean(res.ai_ready);
         state.aiError = res.ai_error || "";
@@ -2801,9 +2887,10 @@
         if (prevReady !== state.aiReady || prevRunning !== state.battle.running || state.battle.running) {
           renderDock();
         }
-        if (prevRunning && !state.battle.running && state.activeTab === "replays") {
+        if (((prevRunning && !state.battle.running) || (prevNetplayRunning && !curNetRunning)) && state.activeTab === "replays") {
           loadReplays();
         }
+        prevNetplayRunning = curNetRunning;
         const onlinePads = Object.values(state.gamepads).filter(p => p.connected).length;
         $("#padLiveDot").classList.toggle("offline", onlinePads === 0);
         if (curPadSig !== prevPadSig) {
@@ -2818,30 +2905,66 @@
           renderUpdateBadge(res.update_badge);
         }
 
-        // Subscription download bar sync
+        // Subscription download bar & recovery banner sync
         const dl = state.download;
         const bar = $("#dlProgressBar");
+        const errBar = $("#dlErrorBar");
+        const metaEl = $("#dlMeta");
         if (dl.active) {
           bar.classList.remove("hidden");
-          if (dl.stage === "installing") {
-            $("#dlText").textContent = `📦 正在校验并安装 ${dl.title}...`;
+          if (errBar) errBar.classList.add("hidden");
+          const metaParts = [];
+          if (dl.total > 0) metaParts.push(`${fmtBytes(dl.got)} / ${fmtBytes(dl.total)}`);
+          else if (dl.got > 0) metaParts.push(fmtBytes(dl.got));
+          const spd = fmtSpeed(dl.speed_bps);
+          if (spd) metaParts.push(spd);
+          const eta = fmtEta(dl.eta_sec);
+          if (eta) metaParts.push(`剩余 ${eta}`);
+          if (Number(dl.mirror_total || 1) > 1) {
+            metaParts.push(`源 ${dl.mirror_idx || 1}/${dl.mirror_total}${dl.host ? ` · ${dl.host}` : ""}`);
+          } else if (dl.host) {
+            metaParts.push(dl.host);
+          }
+
+          if (dl.stage === "installing" || dl.stage === "verifying") {
+            $("#dlText").textContent = `📦 ${dl.stage === "verifying" ? "正在校验完整性与安全性" : "正在安装"} ${dl.title}...`;
             $("#dlFill").style.width = "100%";
+          } else if (dl.stage === "retrying" || dl.stage === "failover") {
+            $("#dlText").textContent = `↻ ${dl.title} · ${dl.status_msg || "正在自动重试..."}`;
+            $("#dlFill").style.width = `${Math.max(0, Math.min(100, Number(dl.pct) || 0))}%`;
+          } else if (dl.stage === "connecting") {
+            $("#dlText").textContent = `🔗 正在连接 ${dl.title}...${dl.resumed ? " [断点续传]" : ""}`;
+            $("#dlFill").style.width = `${Math.max(0, Math.min(100, Number(dl.pct) || 0))}%`;
           } else {
-            const sizeInfo = dl.total > 0 ? ` (${fmtBytes(dl.got)} / ${fmtBytes(dl.total)})` : (dl.got > 0 ? ` (${fmtBytes(dl.got)})` : "");
-            $("#dlText").textContent = `⬇ 正在下载 ${dl.title}... ${dl.pct || 0}%${sizeInfo}`;
+            const resumeTag = dl.resumed ? "[断点续传] " : "";
+            $("#dlText").textContent = `⬇ ${resumeTag}正在下载 ${dl.title}... ${dl.pct || 0}%`;
             $("#dlFill").style.width = `${Math.max(0, Math.min(100, Number(dl.pct) || 0))}%`;
           }
+          if (metaEl) metaEl.textContent = metaParts.join(" · ");
         } else {
           bar.classList.add("hidden");
           const jid = Number(dl.job_id || 0);
           if (jid > 0 && jid !== lastDlReportedJobId) {
             if (dl.done) {
               lastDlReportedJobId = jid;
+              if (errBar) errBar.classList.add("hidden");
               toast(`✅ 安装成功：${dl.title}，已刷新可用列表！`, 4500);
               refreshModsFromDisk(true);
             } else if (dl.error) {
               lastDlReportedJobId = jid;
               toast(`⚠ 下载失败：${dl.error}`, 5500);
+            }
+          }
+          if (errBar) {
+            const showErr = Boolean(dl.error && jid > 0 && jid !== state.dlDismissedJobId && !dl.done);
+            errBar.classList.toggle("hidden", !showErr);
+            if (showErr) {
+              const errTxt = $("#dlErrText");
+              if (errTxt) errTxt.textContent = `⚠ 「${dl.title || "Mod"}」下载失败：${dl.error}`;
+              const btnRetry = $("#btnRetryDl");
+              if (btnRetry) btnRetry.classList.toggle("hidden", !(dl.retry_item && dl.file_url));
+              const btnBr = $("#btnBrowserDl");
+              if (btnBr) btnBr.classList.toggle("hidden", !(dl.file_url || dl.page_url));
             }
           }
         }
@@ -3227,6 +3350,50 @@
     });
     $("#btnFetchSubs").addEventListener("click", () => fetchCommunitySubs({ silent: false, force: true }));
     $("#btnCancelDl").addEventListener("click", () => apiPost("/api/v1/mods/subs/cancel", {}));
+
+    const saveSubProxy = async (rawVal) => {
+      const res = await apiPost("/api/v1/mods/subs/proxy", { proxy_url: rawVal });
+      if (res.ok) {
+        const clean = res.mod_download_proxy || "";
+        if (state.settings) state.settings.mod_download_proxy = clean;
+        if (state.mods) state.mods.mod_download_proxy = clean;
+        updateSubProxyUi();
+        toast(clean ? `✅ 已保存下载代理：${clean}` : "✅ 已清空代理（恢复系统默认/直连）");
+      } else {
+        toast(`⚠ ${res.error || "代理地址无效"}`, 5000);
+      }
+    };
+    $("#btnToggleSubProxy")?.addEventListener("click", () => {
+      state.subProxyOpen = !state.subProxyOpen;
+      playSfx("tick");
+      updateSubProxyUi();
+      if (state.subProxyOpen) $("#inputSubProxy")?.focus();
+    });
+    $("#btnSaveSubProxy")?.addEventListener("click", () => saveSubProxy($("#inputSubProxy")?.value || ""));
+    $("#btnClearSubProxy")?.addEventListener("click", () => {
+      if ($("#inputSubProxy")) $("#inputSubProxy").value = "";
+      saveSubProxy("");
+    });
+    $("#inputSubProxy")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") saveSubProxy($("#inputSubProxy")?.value || "");
+    });
+    $("#btnRetryDl")?.addEventListener("click", async () => {
+      const dl = state.download || {};
+      if (!dl.retry_item || !dl.file_url) return;
+      await startModDownloadJob(dl.retry_item, dl.file_url, dl.retry_item.mirrors || []);
+    });
+    $("#btnBrowserDl")?.addEventListener("click", () => {
+      const dl = state.download || {};
+      const u = dl.file_url || dl.page_url;
+      if (!u) return;
+      if (desktop?.openExternal) desktop.openExternal(u);
+      else window.open(u, "_blank");
+      toast("🌐 已在浏览器打开下载链接，完成后点右上角「+ 导入本地 Mod / 资源包」即可安装", 5000);
+    });
+    $("#btnDismissDlErr")?.addEventListener("click", () => {
+      state.dlDismissedJobId = Number((state.download && state.download.job_id) || 0);
+      $("#dlErrorBar")?.classList.add("hidden");
+    });
 
     // Controllers & Live Rebinding
     $$(".m-tab").forEach(tab => {

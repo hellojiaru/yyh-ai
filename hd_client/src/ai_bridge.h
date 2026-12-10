@@ -738,15 +738,27 @@ static bool ai_load_cfg_file(const char *path) {
     return g_ai.enabled;
 }
 
+static void ai_socket_drop_conn(void) {
+    if (g_ai.sock != INVALID_SOCKET && g_ai.sock != 0) {
+        closesocket(g_ai.sock);
+    }
+    g_ai.sock = INVALID_SOCKET;
+}
+
 static bool ai_socket_connect(void) {
-    WSADATA wsa;
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
-    g_ai.wsa_init = true;
+    if (!g_ai.wsa_init) {
+        WSADATA wsa;
+        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+        g_ai.wsa_init = true;
+    }
+    ai_socket_drop_conn();
 
     SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return false;
     int nodelay = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+    BOOL keepalive = TRUE;
+    setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char *)&keepalive, sizeof(keepalive));
     DWORD timeout_ms = 15000;
     setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout_ms, sizeof(timeout_ms));
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout_ms, sizeof(timeout_ms));
@@ -767,10 +779,7 @@ static bool ai_socket_connect(void) {
 }
 
 static void ai_socket_close(void) {
-    if (g_ai.sock != INVALID_SOCKET) {
-        closesocket(g_ai.sock);
-        g_ai.sock = INVALID_SOCKET;
-    }
+    ai_socket_drop_conn();
     if (g_ai.wsa_init) {
         WSACleanup();
         g_ai.wsa_init = false;

@@ -17,7 +17,7 @@
           <span class="tb-title" data-i18n="appTitle">幽游白书 · 魔强统一战</span>
           <span class="tb-jp">MAKYOU TOITSUSEN · UNIFIED STUDIO</span>
         </div>
-        <button class="pill-ver" id="pillVersion" title="点击检查在线更新 / Check for Updates">v3.1.0</button>
+        <button class="pill-ver" id="pillVersion" title="点击检查在线更新 / Check for Updates">v3.1.1</button>
         <button class="pill-upd hidden" id="pillUpdateBadge" title="发现已通过 Ed25519 验签的新版本">⬆ 新版本</button>
       </div>
 
@@ -467,14 +467,22 @@
               <button class="subtab active" data-modtab="hd">🎨 HD 高清包 <span class="cnt" id="cntHd">0</span></button>
               <button class="subtab" data-modtab="char">⚡ 角色 Mod <span class="cnt" id="cntChar">0</span></button>
               <button class="subtab" data-modtab="stage">🏯 地图 Mod <span class="cnt" id="cntStage">0</span></button>
-              <button class="subtab" data-modtab="subs">🌐 社区订阅 (GameBanana) <span class="cnt" id="cntSubs">0</span></button>
+              <button class="subtab" data-modtab="subs" id="tabModsSubs">🌐 社区订阅 (多源 / 直链 / GB) <span class="cnt" id="cntSubs">0</span></button>
             </div>
 
             <div id="subsPanel" class="subs-panel hidden">
               <div id="subsToolbar" class="subs-toolbar">
-                <input id="inputSubUrl" class="sub-input" type="text" placeholder="输入 GameBanana 游戏页 / Mod 页或订阅 JSON URL..." />
+                <input id="inputSubUrl" class="sub-input" type="text" placeholder="输入社区 feed.json / 国内直链 (CNB 等) 或 GameBanana 链接..." />
                 <button class="btn-secondary" id="btnAddSub">+ 添加订阅源</button>
                 <button class="btn-ghost" id="btnFetchSubs">↻ 刷新列表</button>
+                <button type="button" class="btn-ghost subs-proxy-toggle" id="btnToggleSubProxy" title="配置可选的本地 HTTP 代理（用于海外源加速）">🌐 代理: 默认</button>
+              </div>
+              <div id="subsProxyRow" class="subs-proxy-row hidden">
+                <span class="subs-sources-lbl" id="subsProxyLbl">HTTP 代理</span>
+                <input id="inputSubProxy" class="sub-input sub-proxy-input" type="text" placeholder="留空跟随系统代理，如 http://127.0.0.1:7890" />
+                <button type="button" class="btn-secondary" id="btnSaveSubProxy">保存</button>
+                <button type="button" class="btn-ghost" id="btnClearSubProxy">清空(直连)</button>
+                <span class="subs-proxy-hint" id="subsProxyHint">内置 Range 断点续传与多镜像回退；大文件慢时也可点「🌐 浏览器下」后右上角本地导入</span>
               </div>
               <div class="subs-sources-row" id="subsSourcesRow">
                 <span class="subs-sources-lbl" id="subsSourcesLbl">已订阅源 (0)</span>
@@ -490,9 +498,23 @@
             <div id="subsErrorBox" class="subs-error-box hidden"></div>
 
             <div id="dlProgressBar" class="dl-bar hidden">
-              <span id="dlText">正在下载...</span>
-              <div class="dl-track"><div id="dlFill" class="dl-fill" style="width:0%"></div></div>
+              <div class="dl-bar-main">
+                <div class="dl-bar-top">
+                  <span id="dlText">正在下载...</span>
+                  <span id="dlMeta" class="dl-meta"></span>
+                </div>
+                <div class="dl-track"><div id="dlFill" class="dl-fill" style="width:0%"></div></div>
+              </div>
               <button class="btn-ghost" id="btnCancelDl">取消</button>
+            </div>
+
+            <div id="dlErrorBar" class="dl-err-bar hidden">
+              <div class="dl-err-msg" id="dlErrText"></div>
+              <div class="dl-err-actions">
+                <button type="button" class="btn-secondary" id="btnRetryDl">↻ 断点重试</button>
+                <button type="button" class="btn-ghost" id="btnBrowserDl">🌐 浏览器下载</button>
+                <button type="button" class="sub-chip-icon" id="btnDismissDlErr" title="关闭提示">✕</button>
+              </div>
             </div>
 
             <div class="mods-grid" id="modsList"></div>
@@ -792,7 +814,7 @@
         <div class="upd-summary-row">
           <div class="upd-ver-box">
             <span class="upd-lbl" id="updLblCurrent">当前版本</span>
-            <strong class="upd-ver-val" id="updCurVer">v3.1.0</strong>
+            <strong class="upd-ver-val" id="updCurVer">v3.1.1</strong>
           </div>
           <div class="upd-arrow">→</div>
           <div class="upd-ver-box">

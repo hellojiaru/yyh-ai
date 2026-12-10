@@ -5147,6 +5147,10 @@ static inline bool yyh_is_training_scene(const uint8_t *ram) {
 static inline bool yyh_is_attract_demo(const uint8_t *ram) {
     return yyh_scene_id(ram) == 0x001Au;
 }
+/* Canonical 1994 M68K hardware PAUSE flag at 0xFFF550 bit 7 (0x80; identical on JP 71CEAC6F & BR FE3FB8EE ROMs at 0x3A86..0x3AFC). */
+static inline bool yyh_is_game_paused(const uint8_t *ram) {
+    return ram && ((ram_u8(ram, 0xF550) & 0x80u) != 0);
+}
 
 /* Top vanilla-menu AI takeover OSD banner + transient in-battle notification pill */
 static void render_vanilla_menu_osd(const YYH_VdpState *vdp, bool in_battle) {
@@ -5945,6 +5949,8 @@ static void render_netplay_hud_overlay(void) {
             snprintf(ping_txt, sizeof(ping_txt), "AI 0MS");
         else if (g_net.desync_detected)
             snprintf(ping_txt, sizeof(ping_txt), "DESYNC!");
+        else if (net_all_peers_p2p_direct() || is_lan)
+            snprintf(ping_txt, sizeof(ping_txt), "P2P %.0fMS", rtt);
         else
             snprintf(ping_txt, sizeof(ping_txt), "%.0fMS %dF", rtt, g_net.cfg.input_delay);
         net_hud_draw_centered_ascii_grad(ping_txt, 22, lx + 82.0f, ly + 21.0f, 0.74f, 0.76f,
@@ -8027,6 +8033,17 @@ static bool ai_tick_before_run(void) {
                 snprintf(payload, sizeof(payload), "{\"type\":\"rec_chunk\",\"rec\":%s}", rec_s);
                 if (!ai_send_recv(payload, resp, sizeof(resp))) return false;
             }
+        } else if (yyh_is_game_paused(vdp.work_ram)) {
+            /* In-game PAUSE (0xFFF550 bit 7): freeze neural AI state cleanly without hammering TCP on frozen WRAM! */
+            g_ai.q_idx = 5;
+            memset(g_ai.q_pad, 0, sizeof(g_ai.q_pad));
+            for (int p = 0; p < 4; ++p)
+                if (g_ai.live_ai_port[p]) g_pad_mask[p] = 0;
+            if (g_ai.rec_active && g_ai.rec_len >= 64) {
+                ai_flush_rec_json(rec_s, sizeof(rec_s));
+                snprintf(payload, sizeof(payload), "{\"type\":\"rec_chunk\",\"rec\":%s}", rec_s);
+                if (!ai_send_recv(payload, resp, sizeof(resp))) return false;
+            }
         } else {
             g_ai.battle_frames++;
             if (ai_any_port_ai()) {
@@ -8684,10 +8701,11 @@ static void net_step_one_frame(int32_t frame, bool is_rollback_frame, bool headl
         fi->sim_input[p] = masks[p];
     }
 
-    /* Deterministic slot control & team lock during first 24 frames of each round */
+    /* Deterministic slot control & team lock (first 24 frames in PvP rollback; continuous in Local-AI Ranked-PvE) */
     YYH_VdpState vdp;
     g_core.get_vdp_state(&vdp);
-    if (vdp.work_ram && g_net.round_frame < 24) {
+    bool enforce_ctrl = (g_net.round_frame < 24) || (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI);
+    if (vdp.work_ram && enforce_ctrl) {
         static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
         for (int s = 0; s < 4; ++s) {
             if (ram_u16(vdp.work_ram, SB[s] + 0x04) != 0x0100) continue;
@@ -8695,11 +8713,12 @@ static void net_step_one_frame(int32_t frame, bool is_rollback_frame, bool headl
             uint8_t want_ctrl = (pp >= 0 && pp < 4) ? (uint8_t)pp : 0xFFu;
             if (ram_u8(vdp.work_ram, SB[s] + 0x76) != want_ctrl)
                 ram_write_u8(vdp.work_ram, SB[s] + 0x76, want_ctrl);
-            if (g_net.cfg.player_count == 4 && g_ai.slot_team[s] > 0)
+            if (g_net.round_frame < 24 && g_net.cfg.player_count == 4 && g_ai.slot_team[s] > 0)
                 ram_write_u8(vdp.work_ram, SB[s] + 0x6F, (uint8_t)g_ai.slot_team[s]);
         }
         if (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI && g_net.cfg.rom_cpu_diff >= 0) {
-            ram_write_u8(vdp.work_ram, 0xFF13, (uint8_t)g_net.cfg.rom_cpu_diff);
+            if (ram_u8(vdp.work_ram, 0xFF13) != (uint8_t)g_net.cfg.rom_cpu_diff)
+                ram_write_u8(vdp.work_ram, 0xFF13, (uint8_t)g_net.cfg.rom_cpu_diff);
         }
     }
 
@@ -8747,12 +8766,64 @@ static void net_step_one_frame(int32_t frame, bool is_rollback_frame, bool headl
     g_net.sim_ms_cnt++;
 }
 
+static bool net_ai_reconnect(bool force_now) {
+    if (!g_net.ai_bridge_wanted || g_net.cfg.ai_port <= 0) return false;
+    uint64_t now = net_now_us();
+    if (!force_now && g_net.ai_last_reconnect_us != 0 && (now - g_net.ai_last_reconnect_us) < 500000ULL) {
+        return false;
+    }
+    g_net.ai_last_reconnect_us = now;
+    ai_socket_drop_conn();
+    g_ai.port = g_net.cfg.ai_port;
+    if (!ai_socket_connect()) {
+        g_net.ai_connected = false;
+        return false;
+    }
+    char hello[128], hresp[256];
+    snprintf(hello, sizeof(hello), "{\"type\":\"hello\",\"mode\":\"%s\"}", g_net.cfg.mode);
+    if (!ai_send_recv(hello, hresp, sizeof(hresp))) {
+        ai_socket_drop_conn();
+        g_net.ai_connected = false;
+        return false;
+    }
+    g_net.ai_connected = true;
+    g_net.ai_q_idx = 4;
+    memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+    g_net.ai_reconnect_count++;
+    fprintf(stderr, "[YYH-NET] AI Bridge reconnected on 127.0.0.1:%d (recovery #%d)\n",
+            g_net.cfg.ai_port, g_net.ai_reconnect_count);
+    return true;
+}
+
+static bool net_ai_send_recv_retry(const char *payload, char *resp, int resp_cap) {
+    if (!g_net.ai_connected) {
+        if (!net_ai_reconnect(false)) return false;
+    }
+    if (ai_send_recv(payload, resp, resp_cap)) return true;
+    int werr = WSAGetLastError();
+    fprintf(stderr, "[YYH-NET] AI Bridge I/O failed (wsa=%d) — reconnecting 127.0.0.1:%d...\n",
+            werr, g_net.cfg.ai_port);
+    g_net.ai_connected = false;
+    if (!net_ai_reconnect(true)) return false;
+    if (ai_send_recv(payload, resp, resp_cap)) return true;
+    fprintf(stderr, "[YYH-NET] AI Bridge retry failed after reconnect (wsa=%d); will keep retrying.\n",
+            WSAGetLastError());
+    ai_socket_drop_conn();
+    g_net.ai_connected = false;
+    return false;
+}
+
 static uint16_t net_poll_local_input(int32_t target_frame) {
     if (g_net.cfg.local_seat < 0) return 0u;
-    if (!g_net.cfg.ranked && g_net.ai_connected) {
+    if (!g_net.cfg.ranked && g_net.ai_bridge_wanted) {
+        YYH_VdpState vdp;
+        g_core.get_vdp_state(&vdp);
+        if (yyh_is_game_paused(vdp.work_ram)) {
+            g_net.ai_q_idx = 4;
+            memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+            return 0u;
+        }
         if (g_net.ai_q_idx >= 4) {
-            YYH_VdpState vdp;
-            g_core.get_vdp_state(&vdp);
             char f_json[2048], o_json[2048], payload[5120], resp[1024];
             int nf = 0, alive_teams = 0;
             ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &alive_teams);
@@ -8768,24 +8839,23 @@ static uint16_t net_poll_local_input(int32_t target_frame) {
                          (s == 0) ? "true" : "false", (s == 1) ? "true" : "false",
                          (s == 2) ? "true" : "false", (s == 3) ? "true" : "false",
                          f_json, o_json);
-                if (ai_send_recv(payload, resp, sizeof(resp))) {
+                if (net_ai_send_recv_retry(payload, resp, sizeof(resp))) {
                     static const char *PKEYS[4] = { "p1", "p2", "p3", "p4" };
                     if (!ai_parse_int4(resp, PKEYS[s & 3], g_net.ai_q)) {
                         memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
                     }
                     g_net.ai_q_idx = 0;
                 } else {
-                    g_net.ai_connected = false;
                     return 0u;
                 }
             } else {
                 return 0u;
             }
         }
-        return g_net.ai_q[g_net.ai_q_idx++];
+        return sanitize_md_socd(g_net.ai_q[g_net.ai_q_idx++]);
     }
     if (strcmp(g_net.cfg.auto_script, "none") != 0 && g_net.cfg.auto_script[0] != '\0') {
-        return net_auto_script_input(target_frame, g_net.cfg.local_seat);
+        return sanitize_md_socd(net_auto_script_input(target_frame, g_net.cfg.local_seat));
     }
     ai_check_live_controls_reload(false);
     const uint8_t *k = g_sdl.GetKeyboardState(NULL);
@@ -8798,10 +8868,17 @@ static uint16_t net_poll_local_input(int32_t target_frame) {
 }
 
 static uint16_t net_poll_local_ai_seat1(int32_t target_frame) {
-    if (!g_net.ai_connected) return 0u;
+    if (!g_net.ai_bridge_wanted) return 0u;
+    YYH_VdpState vdp;
+    g_core.get_vdp_state(&vdp);
+    /* In-game PAUSE (0xFFF550 bit 7): skip AI TCP polling & freeze neural state so long pauses
+     * neither distort GRU/round-clock features nor hit loopback socket timeouts during OS sleep/standby. */
+    if (yyh_is_game_paused(vdp.work_ram)) {
+        g_net.ai_q_idx = 4;
+        memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+        return 0u;
+    }
     if (g_net.ai_q_idx >= 4) {
-        YYH_VdpState vdp;
-        g_core.get_vdp_state(&vdp);
         char f_json[2048], o_json[2048], payload[5120], resp[1024];
         int nf = 0, alive_teams = 0;
         ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &alive_teams);
@@ -8810,20 +8887,19 @@ static uint16_t net_poll_local_ai_seat1(int32_t target_frame) {
                      "{\"type\":\"step\",\"frame\":%d,\"ai_p1\":false,\"ai_p2\":true,"
                      "\"ai_ports\":[false,true,false,false],\"rec\":[],\"fighters\":[%s],\"objects\":[%s]}",
                      target_frame, f_json, o_json);
-            if (ai_send_recv(payload, resp, sizeof(resp))) {
+            if (net_ai_send_recv_retry(payload, resp, sizeof(resp))) {
                 if (!ai_parse_int4(resp, "p2", g_net.ai_q)) {
                     memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
                 }
                 g_net.ai_q_idx = 0;
             } else {
-                g_net.ai_connected = false;
                 return 0u;
             }
         } else {
             return 0u;
         }
     }
-    return g_net.ai_q[g_net.ai_q_idx++];
+    return sanitize_md_socd(g_net.ai_q[g_net.ai_q_idx++]);
 }
 
 static void force_show_window_foreground(void);
@@ -8849,7 +8925,17 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         g_net.remote_recv_frame[p] = -1;
         g_net.peer_ack_frame[p] = -1;
         g_net.peer_ack_seen[p] = false;
+        memset(&g_net.p2p_addr[p], 0, sizeof(g_net.p2p_addr[p]));
+        g_net.p2p_have_ep[p] = false;
+        g_net.p2p_direct_ok[p] = false;
+        g_net.p2p_last_recv_us[p] = 0;
     }
+    g_net.spectator_count = 0;
+    g_net.p2p_last_probe_us = 0;
+    g_net.p2p_upgrades = 0;
+    g_net.p2p_fallbacks = 0;
+    g_net.p2p_direct_pkts_recv = 0;
+    g_net.relay_pkts_recv = 0;
     const bool is_local_ai = (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI);
     g_net.current_frame = 0;
     g_net.confirmed_frame = -1;
@@ -8857,6 +8943,8 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
     g_net.current_round = 1;
     g_net.round_start_cnt = 1;
     g_net.round_start_frames[0] = 0;
+    g_net.round_winner_cnt = 0;
+    g_net.remote_socd_sanitized = 0;
     g_net.banner_round_frames = 100;
     g_net_victory_active = false;
     g_net_victory_sec = 0.0f;
@@ -8864,13 +8952,17 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
     g_net_notice_kind = 0;
     g_net_notice_sec = 0.0f;
     g_net.desync_frame = -1;
+    g_net.ai_bridge_wanted = false;
     g_net.ai_connected = false;
+    g_net.ai_last_reconnect_us = 0;
+    g_net.ai_reconnect_count = 0;
     g_net.ai_q_idx = 4;
     memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
     strcpy(g_net.end_status, "aborted");
 
     bool want_ai_bridge = ((!g_net.cfg.ranked && g_net.cfg.ai_port > 0) ||
                            (is_local_ai && g_net.cfg.rom_cpu_diff < 0 && g_net.cfg.ai_port > 0));
+    g_net.ai_bridge_wanted = want_ai_bridge;
     if (want_ai_bridge) {
         g_ai.port = g_net.cfg.ai_port;
         if (ai_socket_connect()) {
@@ -8882,7 +8974,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                        is_local_ai ? "Ranked-PvE Opponent" : "Non-Ranked Sparring",
                        g_net.cfg.ai_port, is_local_ai ? 1 : g_net.cfg.local_seat);
             } else {
-                ai_socket_close();
+                ai_socket_drop_conn();
             }
         }
     }
@@ -8953,6 +9045,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         uint64_t now = net_now_us();
         net_sim_flush(now);
         net_poll_udp(now);
+        net_tick_p2p_punch(now, true);
 
         if ((g_net.peer_hello_mask & expect_mask) == expect_mask) {
             handshake_ok = true;
@@ -8980,7 +9073,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 render_netplay_connecting_screen(win, init_w, init_h, dots);
             }
         }
-        g_sdl.Delay(5);
+        net_wait_and_poll_udp(now + 5000ULL, true);
     }
 
     if (g_net.desync_detected) {
@@ -9010,7 +9103,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         uint64_t last_stall_present = 0;
         uint64_t last_relay_keepalive = now_init;
         bool confirmed_was_in_battle = false;
-        int pace_skip_cd = 0;
+        double adv_diff_ema = 0.0;
 
         bool running = true;
         while (running) {
@@ -9134,6 +9227,11 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 if (g_net.ko_pending && cf >= g_net.ko_confirmed_frame + ko_hold) {
                     int wt = g_net.ko_winner_team;
                     if (wt >= 1 && wt <= 4) g_net.rounds_won[wt]++;
+                    if (g_net.round_winner_cnt < 16) {
+                        int rw_idx = g_net.round_winner_cnt++;
+                        g_net.round_winners[rw_idx] = wt;
+                        for (int s = 0; s < 4; ++s) g_net.round_end_hp[rw_idx][s] = fi->post_snap.hp[s];
+                    }
                     g_net.ko_pending = false;
 
                     if (wt >= 1 && wt <= 4 && g_net.rounds_won[wt] >= g_net.cfg.rounds_to_win) {
@@ -9146,9 +9244,9 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                         /* Deterministic Round N+1 rebuild at exact confirmed frame R = cf + 1 */
                         g_net.current_round++;
                         g_net.banner_round_frames = 100;
-                        if (g_net.ai_connected) {
+                        if (g_net.ai_bridge_wanted) {
                             char rresp[256];
-                            ai_send_recv("{\"type\":\"reset\",\"reason\":\"round_end\",\"rec\":[]}", rresp, sizeof(rresp));
+                            net_ai_send_recv_retry("{\"type\":\"reset\",\"reason\":\"round_end\",\"rec\":[]}", rresp, sizeof(rresp));
                             g_net.ai_q_idx = 4;
                             memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
                         }
@@ -9190,9 +9288,14 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                     net_send_ping();
                     g_net.last_ping_us = now;
                 }
-                if (g_net.cfg.transport == NET_TRANSPORT_RELAY && now - last_relay_keepalive >= 2000000ULL) {
-                    net_send_relay_reg(reg_seq++);
-                    last_relay_keepalive = now;
+                if (g_net.cfg.transport == NET_TRANSPORT_RELAY) {
+                    /* Keep 1.0s RELAY_REG heartbeat alive even when Direct P2P is active so
+                     * Ranked disconnect liveness adjudication & spectator discovery stay accurate! */
+                    if (now - last_relay_keepalive >= 1000000ULL) {
+                        net_send_relay_reg(reg_seq++);
+                        last_relay_keepalive = now;
+                    }
+                    net_tick_p2p_punch(now, false);
                 }
                 bool peer_timed_out = false;
                 for (int p = 0; p < g_net.cfg.player_count; ++p) {
@@ -9210,8 +9313,9 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 }
             }
 
-            /* 4. Check Rollback Ceiling / Spectator Readiness / GGPO Advantage Pacing */
+            /* 4. Check Rollback Ceiling / Spectator Readiness / Smooth Signed GGPO Clock Pacing */
             bool can_advance = true;
+            double pace_stretch_ms = 0.0;
             if (!is_local_ai) {
                 if (g_net.cfg.local_seat < 0) {
                     /* Spectator: smooth zero-rollback confirmed playback */
@@ -9219,19 +9323,17 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 } else {
                     if ((g_net.current_frame - g_net.confirmed_frame - 1) >= g_net.cfg.max_rollback) {
                         can_advance = false;
-                    } else {
-                        /* Soft GGPO frame-advantage pacing */
-                        int32_t min_rem = g_net.current_frame;
-                        for (int p = 0; p < g_net.cfg.player_count; ++p) {
-                            if (p == g_net.cfg.local_seat) continue;
-                            if (g_net.remote_recv_frame[p] < min_rem) min_rem = g_net.remote_recv_frame[p];
-                        }
-                        int local_adv = (int)(g_net.current_frame - min_rem);
-                        if (local_adv - g_net.remote_advantage >= 4 && pace_skip_cd <= 0 && g_net.current_frame > 15) {
-                            can_advance = false;
-                            pace_skip_cd = 6;
-                        } else if (pace_skip_cd > 0) {
-                            pace_skip_cd--;
+                    } else if (g_net.current_frame > 10) {
+                        /* True signed GGPO frame-advantage sync:
+                         * local_adv - remote_advantage == 2 * (F_local - F_remote) cleanly even when negative!
+                         * Instead of stalling (or sleeping 2ms), smoothly stretch frame time by 0.6..4.5ms
+                         * whenever our EMA lead exceeds 0.65 frames -> invisible zero-stall clock re-centering! */
+                        int local_adv = net_compute_signed_local_adv();
+                        double raw_diff = (double)(local_adv - g_net.remote_advantage);
+                        adv_diff_ema = adv_diff_ema * 0.80 + raw_diff * 0.20;
+                        if (adv_diff_ema > 1.3) {
+                            pace_stretch_ms = (adv_diff_ema - 1.0) * 1.1;
+                            if (pace_stretch_ms > 4.5) pace_stretch_ms = 4.5;
                         }
                     }
                 }
@@ -9291,19 +9393,36 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 }
             }
 
-            /* High-precision 59.92Hz pacing (during stalls poll every 2ms instead of sleeping 16.6ms!) */
+            /* High-precision 59.92Hz pacing with event-driven select() UDP polling!
+             * Wakes up in <0.3ms on incoming packets so PING/PONG & INPUT never wait up to 16.67ms! */
             bool need_pace = (!headless_run) || (g_net.cfg.pace_60hz != 0) || (!is_local_ai && g_net.ai_connected) || (g_net.cfg.sim_rtt_ms > 0) || (!can_advance);
             if (need_pace) {
                 if (!can_advance) {
-                    g_sdl.Delay(headless_run ? 1 : 2);
+                    if (!is_local_ai && g_net.sock != INVALID_SOCKET) {
+                        net_wait_and_poll_udp(net_now_us() + (headless_run ? 1500ULL : 2500ULL), true);
+                    } else {
+                        g_sdl.Delay(headless_run ? 1 : 2);
+                    }
                     next_tick = g_sdl.GetPerformanceCounter();
                 } else {
-                    next_tick += (uint64_t)llround(frame_sec * (double)freq);
+                    double target_frame_sec = frame_sec + (pace_stretch_ms / 1000.0);
+                    next_tick += (uint64_t)llround(target_frame_sec * (double)freq);
                     uint64_t t_now = g_sdl.GetPerformanceCounter();
                     if (t_now < next_tick) {
                         double rem_ms = (double)(next_tick - t_now) * 1000.0 / (double)freq;
-                        if (rem_ms > 2.0) g_sdl.Delay((uint32_t)(rem_ms - 1.5));
-                        while (g_sdl.GetPerformanceCounter() < next_tick) { /* spin final ~1ms */ }
+                        if (rem_ms > 1.8) {
+                            if (!is_local_ai && g_net.sock != INVALID_SOCKET) {
+                                uint64_t wait_us = (uint64_t)((rem_ms - 1.2) * 1000.0);
+                                net_wait_and_poll_udp(net_now_us() + wait_us, false);
+                            } else {
+                                g_sdl.Delay((uint32_t)(rem_ms - 1.5));
+                            }
+                        }
+                        while (g_sdl.GetPerformanceCounter() < next_tick) {
+                            if (!is_local_ai && (g_net.cfg.sim_rtt_ms > 0 || g_net.cfg.sim_jitter_ms > 0)) {
+                                net_sim_flush(net_now_us());
+                            }
+                        }
                     } else if ((double)(t_now - next_tick) / (double)freq > 0.1) {
                         next_tick = t_now;
                     }
@@ -9320,9 +9439,12 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                              g_net.current_round, g_net.rounds_won[1], g_net.rounds_won[4],
                              (double)fps_frames / dt);
                 } else {
+                    const char *route_tag = (g_net.cfg.transport == NET_TRANSPORT_P2P) ? "P2P"
+                                            : (net_all_peers_p2p_direct() ? "P2P-Direct" : "Relay");
                     snprintf(title, sizeof(title),
-                             "YYH NETPLAY [%s] %s vs %s | R%d (%d-%d) | RTT:%.0fms Delay:%df RB:%d(max %df) | %s | %.0f FPS",
+                             "YYH NETPLAY [%s/%s] %s vs %s | R%d (%d-%d) | RTT:%.0fms Delay:%df RB:%d(max %df) | %s | %.0f FPS",
                              g_net.cfg.ranked ? "RANKED" : "ROOM",
+                             route_tag,
                              g_net.cfg.player_names[0], g_net.cfg.player_names[1],
                              g_net.current_round, g_net.rounds_won[1], g_net.rounds_won[4],
                              g_net.rtt_ms, g_net.cfg.input_delay,
@@ -9358,18 +9480,22 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
     g_av_enable_mask = 3;
     g_override_input = false;
     net_write_result_json();
-    printf("[YYH-NET] Finished status=%s confirmed=%d rb=%d(max %df) rtt=%.1fms sim=%.3fms/f desync=%d\n",
+    printf("[YYH-NET] Finished status=%s confirmed=%d rb=%d(max %df) rtt=%.1fms sim=%.3fms/f route=%s(p2p=%d,rly=%d) desync=%d\n",
            g_net.end_status, g_net.confirmed_frame + 1, g_net.rollback_count, g_net.max_rollback_depth,
            (g_net.rtt_samples > 0) ? (g_net.rtt_sum_ms / (double)g_net.rtt_samples) : g_net.rtt_ms,
            (g_net.sim_ms_cnt > 0) ? (g_net.sim_ms_sum / (double)g_net.sim_ms_cnt) : 0.0,
+           is_local_ai ? "local_ai" : ((g_net.cfg.transport == NET_TRANSPORT_P2P) ? "p2p" : (net_any_peer_p2p_direct() ? "p2p_direct" : "relay")),
+           g_net.p2p_direct_pkts_recv, g_net.relay_pkts_recv,
            (int)g_net.desync_detected);
 
     if (!is_local_ai) net_udp_close();
     if (g_net.ai_connected) {
         char dresp[256];
         ai_send_recv("{\"type\":\"done\",\"battle_frames\":0,\"rec\":[],\"fighters\":[]}", dresp, sizeof(dresp));
-        ai_socket_close();
         g_net.ai_connected = false;
+    }
+    if ((g_ai.sock != INVALID_SOCKET && g_ai.sock != 0) || g_ai.wsa_init) {
+        ai_socket_close();
     }
 
     /* Celebratory Post-Match Victory / Defeat Screen Hold (non-headless completed matches only!)
@@ -10161,7 +10287,11 @@ static int yyh_hd_run_main(int argc, char **argv) {
         fprintf(stderr, "[YYH-HD] SDL_GL_CreateContext failed: %s\n", g_sdl.GetError());
         return 1;
     }
-    g_sdl.GL_SetSwapInterval(headless_run ? 0 : 1);
+    /* Netplay uses its own sub-ms QPC 59.92Hz pacer + DWM desktop composition; disabling OpenGL
+     * SwapInterval(1) removes 1-3 frames (17-50ms) of GPU swap-chain latency & 60Hz/59.92Hz beat hitches! */
+    const char *env_net_vsync = getenv("YYH_NET_VSYNC");
+    bool want_vsync = (!headless_run) && (!g_net.cfg.enabled || (env_net_vsync && env_net_vsync[0] == '1'));
+    g_sdl.GL_SetSwapInterval(want_vsync ? 1 : 0);
 
     if (!gl33_load(&g_sdl) || !init_gl_resources()) {
         fprintf(stderr, "[YYH-HD] Failed initializing OpenGL 3.3 Core resources.\n");

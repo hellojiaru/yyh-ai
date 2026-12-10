@@ -53,6 +53,7 @@ from online_server.name_policy import derive_player_nickname  # noqa: E402
 
 LOGIN_SIGN_DOMAIN = b"YYH-ONLINE-LOGIN-V1\n"
 DEFAULT_KEY_FILE = ROOT / "online_server" / "data" / "client_identity.json"
+DEFAULT_CLIENT_VERSION = "3.1.1"
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -136,9 +137,11 @@ class NetplayClient:
         self,
         server_url: str = "https://lobby.yyh-ai.com",
         identity_path: Path = DEFAULT_KEY_FILE,
+        client_version: str = DEFAULT_CLIENT_VERSION,
     ) -> None:
         self.server_url = server_url.rstrip("/")
         self.identity_path = identity_path
+        self.client_version = str(client_version or DEFAULT_CLIENT_VERSION).strip()
         self.identity = load_or_create_identity(identity_path)
         self.session_token: str = ""
         self.player: dict[str, Any] | None = None
@@ -177,7 +180,8 @@ class NetplayClient:
             "Accept": "application/json",
             "Accept-Encoding": "gzip",
             "Connection": "keep-alive",
-            "User-Agent": "YYH-AI-NetClient/1.1",
+            "User-Agent": f"YYH-AI-NetClient/1.2 (v{self.client_version})",
+            "X-Client-Version": self.client_version,
         }
         tok = self.session_token
         if tok:
@@ -380,6 +384,7 @@ def write_netplay_cfg(
     sim_loss_pct: int = 0,
     sim_tamper_frame: int = 0,
     disconnect_timeout_ms: int = 12000,
+    p2p_hole_punch: bool = True,
     cfg_path: Path | None = None,
 ) -> Path:
     """Serialize deterministic server-issued match config into an INI file for yyh_hd.dll."""
@@ -437,6 +442,7 @@ def write_netplay_cfg(
         f"max_rollback={match.get('max_rollback', 8)}",
         "sync_interval=30",
         f"transport={eff_transport}",
+        f"p2p_hole_punch={1 if p2p_hole_punch else 0}",
         f"bind_port={bind_port}",
         f"peer_ip={peer_ip or '127.0.0.1'}",
         f"peer_port={peer_port or 19993}",

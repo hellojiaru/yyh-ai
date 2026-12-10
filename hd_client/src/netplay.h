@@ -52,9 +52,11 @@ enum {
     NET_MSG_INPUT     = 3,
     NET_MSG_PING      = 4,
     NET_MSG_PONG      = 5,
-    NET_MSG_BYE       = 6,
-    NET_MSG_RELAY_REG = 7,
-    NET_MSG_RELAY_ACK = 8
+    NET_MSG_BYE           = 6,
+    NET_MSG_RELAY_REG     = 7,
+    NET_MSG_RELAY_ACK     = 8,
+    NET_MSG_P2P_PROBE     = 9,
+    NET_MSG_P2P_PROBE_ACK = 10
 };
 
 enum {
@@ -95,6 +97,7 @@ typedef struct {
 
     /* Transport */
     int      transport;          /* NET_TRANSPORT_P2P or NET_TRANSPORT_RELAY */
+    int      p2p_hole_punch;     /* 1 (default): attempt Relay-assisted Direct P2P upgrade; 0: force Relay */
     int      bind_port;
     char     peer_ip[64];
     int      peer_port;
@@ -204,6 +207,7 @@ typedef struct {
     uint64_t  frame0_hash;
     uint32_t  match_crc;
     bool      relay_registered;
+    int       spectator_count;
     uint8_t   peer_hello_mask;
     uint8_t   peer_bye_mask;
     uint64_t  last_recv_us[YYH_NET_MAX_PLAYERS];
@@ -211,6 +215,17 @@ typedef struct {
     double    rtt_ms;
     double    rtt_sum_ms;
     int       rtt_samples;
+
+    /* Relay-assisted Automatic P2P UDP Hole Punching (per remote seat) */
+    struct sockaddr_in p2p_addr[YYH_NET_MAX_PLAYERS];
+    bool      p2p_have_ep[YYH_NET_MAX_PLAYERS];
+    bool      p2p_direct_ok[YYH_NET_MAX_PLAYERS];
+    uint64_t  p2p_last_recv_us[YYH_NET_MAX_PLAYERS];
+    uint64_t  p2p_last_probe_us;
+    int       p2p_upgrades;
+    int       p2p_fallbacks;
+    int       p2p_direct_pkts_recv;
+    int       relay_pkts_recv;
 
     /* Rollback & Frame State */
     NetStateSlot  ring[YYH_NET_RING_SIZE];
@@ -255,9 +270,16 @@ typedef struct {
     int32_t       input_log_cap;
     int32_t       round_start_frames[16];
     int           round_start_cnt;
+    int           round_winners[16];
+    int16_t       round_end_hp[16][4];
+    int           round_winner_cnt;
+    int           remote_socd_sanitized;
 
-    /* Non-ranked AI sparring bridge queue (hard-disabled in Ranked!) */
+    /* Non-ranked AI sparring & Ranked-PvE local AI bridge queue (hard-disabled in Ranked PvP!) */
+    bool          ai_bridge_wanted;
     bool          ai_connected;
+    uint64_t      ai_last_reconnect_us;
+    int           ai_reconnect_count;
     uint16_t      ai_q[4];
     int           ai_q_idx;
 
@@ -367,6 +389,7 @@ static void net_init_defaults(NetConfig *c) {
     c->max_frames = 0;
     c->disconnect_timeout_ms = 15000;
     c->transport = NET_TRANSPORT_P2P;
+    c->p2p_hole_punch = 1;
     strcpy(c->peer_ip, "127.0.0.1");
     strcpy(c->relay_ip, "127.0.0.1");
     c->relay_port = 19991;
@@ -381,7 +404,9 @@ static void net_init_defaults(NetConfig *c) {
 
 static bool net_load_cfg_file(const char *path_utf8) {
     net_init_defaults(&g_net.cfg);
-    /* Reset shared live input profile fields so netplay always starts from a clean slate */
+    /* Reset shared live input profile & socket fields so netplay always starts from a clean slate */
+    g_ai.sock = INVALID_SOCKET;
+    g_ai.wsa_init = false;
     g_ai.has_custom_kb = false;
     memset(g_ai.has_kb_profile, 0, sizeof(g_ai.has_kb_profile));
     memset(g_ai.kb_scancode, 0, sizeof(g_ai.kb_scancode));
@@ -443,6 +468,7 @@ static bool net_load_cfg_file(const char *path_utf8) {
             else c->transport = NET_TRANSPORT_P2P;
         }
         else if (strcmp(k, "bind_port") == 0)      c->bind_port = atoi(v);
+        else if (strcmp(k, "p2p_hole_punch") == 0) c->p2p_hole_punch = (atoi(v) != 0) ? 1 : 0;
         else if (strcmp(k, "peer_ip") == 0)        strncpy(c->peer_ip, v, sizeof(c->peer_ip) - 1);
         else if (strcmp(k, "peer_port") == 0)      c->peer_port = atoi(v);
         else if (strcmp(k, "relay_ip") == 0)       strncpy(c->relay_ip, v, sizeof(c->relay_ip) - 1);
@@ -642,8 +668,8 @@ static void net_sim_flush(uint64_t now_us) {
     }
 }
 
-static void net_send_raw(const uint8_t *buf, int len, bool allow_loss) {
-    if (g_net.sock == INVALID_SOCKET || len <= 0 || len > 128) return;
+static void net_send_raw_to(const uint8_t *buf, int len, bool allow_loss, const struct sockaddr_in *dst) {
+    if (g_net.sock == INVALID_SOCKET || !dst || len <= 0 || len > 128) return;
     g_net.packets_sent++;
 
     if (allow_loss && g_net.cfg.sim_loss_pct > 0) {
@@ -668,7 +694,7 @@ static void net_send_raw(const uint8_t *buf, int len, bool allow_loss) {
             if (!g_net.sim_q[i].used) {
                 g_net.sim_q[i].used = true;
                 g_net.sim_q[i].send_at_us = due;
-                g_net.sim_q[i].dst = g_net.remote_addr;
+                g_net.sim_q[i].dst = *dst;
                 memcpy(g_net.sim_q[i].data, buf, (size_t)len);
                 g_net.sim_q[i].len = len;
                 return;
@@ -677,7 +703,52 @@ static void net_send_raw(const uint8_t *buf, int len, bool allow_loss) {
     }
 
     sendto(g_net.sock, (const char *)buf, len, 0,
-           (const struct sockaddr *)&g_net.remote_addr, sizeof(g_net.remote_addr));
+           (const struct sockaddr *)dst, sizeof(*dst));
+}
+
+static void net_send_raw(const uint8_t *buf, int len, bool allow_loss) {
+    net_send_raw_to(buf, len, allow_loss, &g_net.remote_addr);
+}
+
+static bool net_all_peers_p2p_direct(void) {
+    if (g_net.cfg.transport != NET_TRANSPORT_RELAY || !g_net.cfg.p2p_hole_punch) return false;
+    int remote_cnt = 0;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p == g_net.cfg.local_seat) continue;
+        remote_cnt++;
+        if (!g_net.p2p_direct_ok[p]) return false;
+    }
+    return remote_cnt > 0;
+}
+
+static bool net_any_peer_p2p_direct(void) {
+    if (g_net.cfg.transport != NET_TRANSPORT_RELAY || !g_net.cfg.p2p_hole_punch) return false;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p == g_net.cfg.local_seat) continue;
+        if (g_net.p2p_direct_ok[p]) return true;
+    }
+    return false;
+}
+
+/* Route peer-to-peer gameplay packets: direct P2P to every punched peer, plus Relay when any
+ * remote seat is not yet punched, or when force_relay is set (HELLO/BYE/live spectators). */
+static void net_send_to_peers(const uint8_t *buf, int len, bool allow_loss, bool force_relay) {
+    if (g_net.cfg.transport != NET_TRANSPORT_RELAY || !g_net.cfg.p2p_hole_punch) {
+        net_send_raw_to(buf, len, allow_loss, &g_net.remote_addr);
+        return;
+    }
+    bool need_relay = force_relay;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p == g_net.cfg.local_seat) continue;
+        if (g_net.p2p_direct_ok[p]) {
+            net_send_raw_to(buf, len, allow_loss, &g_net.p2p_addr[p]);
+        } else {
+            need_relay = true;
+        }
+    }
+    if (need_relay) {
+        net_send_raw_to(buf, len, allow_loss, &g_net.remote_addr);
+    }
 }
 
 static void net_write_hdr(uint8_t *buf, uint8_t msg_type, uint8_t flags) {
@@ -702,6 +773,60 @@ static void net_send_relay_reg(uint32_t seq) {
     net_send_raw(pkt, 32, false);
 }
 
+static void net_send_p2p_probe(int target_seat) {
+    if (g_net.cfg.transport != NET_TRANSPORT_RELAY || !g_net.cfg.p2p_hole_punch) return;
+    if (target_seat < 0 || target_seat >= g_net.cfg.player_count || target_seat == g_net.cfg.local_seat) return;
+    if (!g_net.p2p_have_ep[target_seat]) return;
+    uint8_t pkt[32];
+    net_write_hdr(pkt, NET_MSG_P2P_PROBE, 0);
+    net_put_u64(pkt + 24, net_now_us());
+    /* Always send direct P2P probes bypassing sim_loss (but respecting sim_rtt if any) */
+    net_send_raw_to(pkt, 32, false, &g_net.p2p_addr[target_seat]);
+}
+
+static void net_send_p2p_probe_ack(const struct sockaddr_in *dst, uint64_t ts_us) {
+    uint8_t pkt[32];
+    net_write_hdr(pkt, NET_MSG_P2P_PROBE_ACK, 0);
+    net_put_u64(pkt + 24, ts_us);
+    net_send_raw_to(pkt, 32, false, dst);
+}
+
+static void net_tick_p2p_punch(uint64_t now_us, bool in_handshake) {
+    if (g_net.cfg.transport != NET_TRANSPORT_RELAY || !g_net.cfg.p2p_hole_punch) return;
+    if (g_net.cfg.local_seat < 0) return;
+
+    /* Detect silent direct-P2P path drop (>2.5s without direct packet) -> instant Relay fallback! */
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p == g_net.cfg.local_seat) continue;
+        if (g_net.p2p_direct_ok[p] && g_net.p2p_last_recv_us[p] > 0 &&
+            (now_us - g_net.p2p_last_recv_us[p]) > 2500000ULL) {
+            g_net.p2p_direct_ok[p] = false;
+            g_net.p2p_fallbacks++;
+            fprintf(stderr, "[YYH-NET] Direct P2P seat %d silent >2.5s -> falling back cleanly to Relay.\n", p);
+        }
+    }
+
+    /* Probe cadence: fast (100ms) during handshake or while punching un-confirmed peers (first 12s),
+     * then lightweight 1.2s keepalive on active direct P2P links (keeps NAT pinhole alive). */
+    bool any_unpunched = false;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p == g_net.cfg.local_seat) continue;
+        if (g_net.p2p_have_ep[p] && !g_net.p2p_direct_ok[p]) any_unpunched = true;
+    }
+    uint64_t interval_us = in_handshake ? 80000ULL : (any_unpunched ? 250000ULL : 1200000ULL);
+    if (!in_handshake && any_unpunched && g_net.current_frame > 720) {
+        /* After 12s (720 frames), retry symmetric-NAT peers gently every 4s instead of 250ms */
+        interval_us = 4000000ULL;
+    }
+    if (now_us - g_net.p2p_last_probe_us >= interval_us) {
+        g_net.p2p_last_probe_us = now_us;
+        for (int p = 0; p < g_net.cfg.player_count; ++p) {
+            if (p == g_net.cfg.local_seat) continue;
+            if (g_net.p2p_have_ep[p]) net_send_p2p_probe(p);
+        }
+    }
+}
+
 static void net_send_hello(uint8_t msg_type) {
     uint8_t pkt[40];
     net_write_hdr(pkt, msg_type, 0);
@@ -710,28 +835,32 @@ static void net_send_hello(uint8_t msg_type) {
     pkt[36] = (uint8_t)g_net.cfg.player_count;
     pkt[37] = (uint8_t)g_net.cfg.input_delay;
     net_put_u16(pkt + 38, 0);
-    net_send_raw(pkt, 40, false);
+    net_send_to_peers(pkt, 40, false, true);
 }
 
 static void net_send_ping(void) {
     uint8_t pkt[32];
     net_write_hdr(pkt, NET_MSG_PING, 0);
     net_put_u64(pkt + 24, net_now_us());
-    net_send_raw(pkt, 32, false);
+    net_send_to_peers(pkt, 32, false, false);
 }
 
-static void net_send_pong(uint64_t ts_us) {
+static void net_send_pong_to(uint64_t ts_us, const struct sockaddr_in *direct_reply_addr) {
     uint8_t pkt[32];
     net_write_hdr(pkt, NET_MSG_PONG, 0);
     net_put_u64(pkt + 24, ts_us);
-    net_send_raw(pkt, 32, false);
+    if (direct_reply_addr) {
+        net_send_raw_to(pkt, 32, false, direct_reply_addr);
+    } else {
+        net_send_to_peers(pkt, 32, false, false);
+    }
 }
 
 static void net_send_bye(void) {
     uint8_t pkt[28];
     net_write_hdr(pkt, NET_MSG_BYE, 0);
     net_put_u32(pkt + 24, (uint32_t)(g_net.confirmed_frame >= 0 ? g_net.confirmed_frame : 0));
-    net_send_raw(pkt, 28, false);
+    net_send_to_peers(pkt, 28, false, true);
 }
 
 static void net_send_input_slice(int32_t start, int count, int16_t adv) {
@@ -754,7 +883,21 @@ static void net_send_input_slice(int32_t start, int count, int16_t adv) {
         uint16_t mask = (fi->frame == f && fi->confirmed[seat]) ? fi->input[seat] : 0u;
         net_put_u16(pkt + 48 + i * 2, mask);
     }
-    net_send_raw(pkt, 48 + count * 2, true);
+    net_send_to_peers(pkt, 48 + count * 2, true, (g_net.spectator_count > 0));
+}
+
+static int net_compute_signed_local_adv(void) {
+    int seat = g_net.cfg.local_seat;
+    int32_t min_rem = INT32_MAX;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (p == seat) continue;
+        if (g_net.remote_recv_frame[p] < min_rem) min_rem = g_net.remote_recv_frame[p];
+    }
+    if (min_rem == INT32_MAX) return 0;
+    int32_t diff = g_net.current_frame - min_rem;
+    if (diff < -32) diff = -32;
+    if (diff > 32) diff = 32;
+    return (int)diff;
 }
 
 static void net_send_inputs(int32_t latest_local_frame) {
@@ -766,19 +909,19 @@ static void net_send_inputs(int32_t latest_local_frame) {
     if (count <= 0) return;
     if (count > YYH_NET_REDUNDANT) count = YYH_NET_REDUNDANT;
 
-    /* Compute local frame advantage against slowest remote seat */
-    int32_t min_rem = g_net.current_frame;
+    /* Compute UNCLAMPED signed local frame advantage against slowest remote seat:
+     * local_adv = current_frame - min_remote_recv = (F_local - F_remote) + one_way_frames - input_delay.
+     * Subtracting peer's signed adv yields 2*(F_local - F_remote) cleanly even when negative! */
     int32_t min_peer_ack = INT32_MAX;
     bool have_ack = false;
     for (int p = 0; p < g_net.cfg.player_count; ++p) {
         if (p == seat) continue;
-        if (g_net.remote_recv_frame[p] < min_rem) min_rem = g_net.remote_recv_frame[p];
         if (g_net.peer_ack_seen[p]) {
             have_ack = true;
             if (g_net.peer_ack_frame[p] < min_peer_ack) min_peer_ack = g_net.peer_ack_frame[p];
         }
     }
-    int16_t adv = (int16_t)(g_net.current_frame - min_rem);
+    int16_t adv = (int16_t)net_compute_signed_local_adv();
 
     /* 1. Always send the fresh trailing redundancy window (up to 16 frames, 100% wire-compatible!) */
     net_send_input_slice(start, count, adv);
@@ -892,12 +1035,20 @@ static bool net_all_confirmed(int32_t f) {
     return true;
 }
 
+static inline uint16_t net_sanitize_md_socd(uint16_t m) {
+    const uint16_t ud = (uint16_t)((1u << ACT_UP) | (1u << ACT_DOWN));
+    const uint16_t lr = (uint16_t)((1u << ACT_LEFT) | (1u << ACT_RIGHT));
+    if ((m & ud) == ud) m = (uint16_t)(m & ~ud);
+    if ((m & lr) == lr) m = (uint16_t)(m & ~lr);
+    return m;
+}
+
 static void net_poll_udp(uint64_t now_us) {
     uint8_t buf[256];
     struct sockaddr_in from;
-    int from_len = sizeof(from);
 
     for (int iter = 0; iter < 64; ++iter) {
+        int from_len = sizeof(from);
         int n = recvfrom(g_net.sock, (char *)buf, sizeof(buf), 0, (struct sockaddr *)&from, &from_len);
         if (n < YYH_NET_HDR_SIZE) break;
         if (buf[0] != YYH_NET_MAGIC_0 || buf[1] != YYH_NET_MAGIC_1 ||
@@ -914,10 +1065,92 @@ static void net_poll_udp(uint64_t now_us) {
 
         if (sender < (uint8_t)g_net.cfg.player_count) {
             g_net.last_recv_us[sender] = now_us;
+            bool is_relay_fwd = ((flags & 0x02u) != 0);
+            if (g_net.cfg.transport == NET_TRANSPORT_RELAY) {
+                if (is_relay_fwd) {
+                    g_net.relay_pkts_recv++;
+                } else if ((int)sender != g_net.cfg.local_seat) {
+                    /* Direct P2P UDP packet received straight from peer (bypassing Relay!) */
+                    g_net.p2p_direct_pkts_recv++;
+                    g_net.p2p_last_recv_us[sender] = now_us;
+                    g_net.p2p_addr[sender] = from;
+                    g_net.p2p_have_ep[sender] = true;
+                }
+            }
         }
 
         if (mtype == NET_MSG_RELAY_ACK && n >= 32) {
             g_net.relay_registered = true;
+            g_net.spectator_count = (int)net_get_u16(buf + 26);
+            /* Extended 64-byte RELAY_ACK carries public IP:port of all online seats for P2P hole punch! */
+            if (n >= 64 && g_net.cfg.transport == NET_TRANSPORT_RELAY && g_net.cfg.p2p_hole_punch) {
+                for (int s = 0; s < g_net.cfg.player_count && s < YYH_NET_MAX_PLAYERS; ++s) {
+                    if (s == g_net.cfg.local_seat) continue;
+                    const uint8_t *ep = buf + 32 + s * 8;
+                    uint16_t ep_port = net_get_u16(ep + 4);
+                    uint16_t ep_flag = net_get_u16(ep + 6);
+                    uint32_t ip_be = 0;
+                    memcpy(&ip_be, ep, 4);
+                    if ((ep_flag & 1u) && ip_be != 0 && ep_port > 0) {
+                        bool changed = (!g_net.p2p_have_ep[s]) ||
+                                       (g_net.p2p_addr[s].sin_addr.s_addr != ip_be) ||
+                                       (ntohs(g_net.p2p_addr[s].sin_port) != ep_port);
+                        if (changed && !g_net.p2p_direct_ok[s]) {
+                            memset(&g_net.p2p_addr[s], 0, sizeof(g_net.p2p_addr[s]));
+                            g_net.p2p_addr[s].sin_family = AF_INET;
+                            g_net.p2p_addr[s].sin_addr.s_addr = ip_be;
+                            g_net.p2p_addr[s].sin_port = htons(ep_port);
+                            g_net.p2p_have_ep[s] = true;
+                            /* Fire an immediate punch packet as soon as peer endpoint is discovered! */
+                            net_send_p2p_probe(s);
+                        }
+                    }
+                }
+            }
+        } else if (mtype == NET_MSG_P2P_PROBE && n >= 32) {
+            if (sender < (uint8_t)g_net.cfg.player_count && (int)sender != g_net.cfg.local_seat) {
+                g_net.p2p_addr[sender] = from;
+                g_net.p2p_have_ep[sender] = true;
+                g_net.p2p_last_recv_us[sender] = now_us;
+                net_send_p2p_probe_ack(&from, net_get_u64(buf + 24));
+                if (!g_net.p2p_direct_ok[sender]) {
+                    /* Immediately send our own probe so both directions confirm within 1 RTT */
+                    net_send_p2p_probe((int)sender);
+                }
+            }
+        } else if (mtype == NET_MSG_P2P_PROBE_ACK && n >= 32) {
+            if (sender < (uint8_t)g_net.cfg.player_count && (int)sender != g_net.cfg.local_seat) {
+                bool was_ok = g_net.p2p_direct_ok[sender];
+                g_net.p2p_addr[sender] = from;
+                g_net.p2p_have_ep[sender] = true;
+                g_net.p2p_direct_ok[sender] = true;
+                g_net.p2p_last_recv_us[sender] = now_us;
+                uint64_t sent_us = net_get_u64(buf + 24);
+                if (now_us >= sent_us && now_us - sent_us < 5000000ULL) {
+                    double sample = (double)(now_us - sent_us) / 1000.0;
+                    if (!was_ok) {
+                        /* Snap RTT display & average immediately to the newly upgraded Direct P2P latency! */
+                        g_net.rtt_ms = sample;
+                        g_net.rtt_sum_ms = sample;
+                        g_net.rtt_samples = 1;
+                        g_net.p2p_upgrades++;
+                        char ipbuf[32] = "";
+                        inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
+                        printf("[YYH-NET] Direct P2P UPGRADED for seat %d (%s:%u, RTT=%.1fms)!\n",
+                               (int)sender, ipbuf, (unsigned)ntohs(from.sin_port), sample);
+                    } else {
+                        g_net.rtt_ms = (g_net.rtt_samples == 0) ? sample : (g_net.rtt_ms * 0.75 + sample * 0.25);
+                        g_net.rtt_sum_ms += sample;
+                        g_net.rtt_samples++;
+                    }
+                } else if (!was_ok) {
+                    g_net.p2p_upgrades++;
+                    char ipbuf[32] = "";
+                    inet_ntop(AF_INET, &from.sin_addr, ipbuf, sizeof(ipbuf));
+                    printf("[YYH-NET] Direct P2P UPGRADED for seat %d (%s:%u)!\n",
+                           (int)sender, ipbuf, (unsigned)ntohs(from.sin_port));
+                }
+            }
         } else if ((mtype == NET_MSG_HELLO || mtype == NET_MSG_HELLO_ACK) && n >= 40) {
             if (sender < (uint8_t)g_net.cfg.player_count && (int)sender != g_net.cfg.local_seat) {
                 uint64_t peer_f0 = net_get_u64(buf + 24);
@@ -941,7 +1174,8 @@ static void net_poll_udp(uint64_t now_us) {
             }
         } else if (mtype == NET_MSG_PING && n >= 32) {
             if ((int)sender != g_net.cfg.local_seat) {
-                net_send_pong(net_get_u64(buf + 24));
+                bool is_direct = (g_net.cfg.transport == NET_TRANSPORT_RELAY && (flags & 0x02u) == 0);
+                net_send_pong_to(net_get_u64(buf + 24), is_direct ? &from : NULL);
             }
         } else if (mtype == NET_MSG_PONG && n >= 32) {
             if ((int)sender != g_net.cfg.local_seat) {
@@ -983,7 +1217,16 @@ static void net_poll_udp(uint64_t now_us) {
                         net_ensure_hist_slot(f);
                         NetFrameInput *fi = &g_net.hist[f & YYH_NET_HIST_MASK];
                         if (!fi->confirmed[sender]) {
-                            fi->input[sender] = net_get_u16(buf + 48 + i * 2);
+                            uint16_t raw_m = net_get_u16(buf + 48 + i * 2);
+                            uint16_t clean_m = net_sanitize_md_socd(raw_m);
+                            if (clean_m != raw_m) {
+                                g_net.remote_socd_sanitized++;
+                                if (g_net.remote_socd_sanitized == 1) {
+                                    fprintf(stderr, "[YYH-NET] Sanitized illegal SOCD input 0x%04x->0x%04x from seat %d at frame %d (outdated peer client?)\n",
+                                            (unsigned)raw_m, (unsigned)clean_m, (int)sender, f);
+                                }
+                            }
+                            fi->input[sender] = clean_m;
                             fi->confirmed[sender] = true;
                         }
                     }
@@ -1001,10 +1244,62 @@ static void net_poll_udp(uint64_t now_us) {
     }
 }
 
+/* Event-driven Winsock2 select() wait during inter-frame sleep or stall recovery:
+ * wakes up within <0.3ms whenever ANY UDP packet arrives so PING->PONG replies instantly
+ * (eliminating +17..33ms 60Hz frame-quantization RTT inflation) and incoming INPUT packets
+ * are already unpacked before the next frame boundary! */
+static bool net_wait_and_poll_udp(uint64_t wait_until_us, bool early_exit_on_pkt) {
+    if (g_net.sock == INVALID_SOCKET) return false;
+    bool got_any = false;
+    for (;;) {
+        uint64_t now = net_now_us();
+        net_sim_flush(now);
+        if (now >= wait_until_us) break;
+        uint64_t rem_us = wait_until_us - now;
+        /* Leave final ~1.2ms for tight QPC spin so frame pacing stays sub-0.1ms accurate */
+        if (!early_exit_on_pkt && rem_us <= 1200ULL) break;
+
+        uint64_t sel_us = early_exit_on_pkt ? rem_us : (rem_us - 1000ULL);
+        if (sel_us > 4000ULL) sel_us = 4000ULL;
+        /* If simulated-RTT queue has a packet due sooner, wake up on time to flush it! */
+        if (g_net.cfg.sim_rtt_ms > 0 || g_net.cfg.sim_jitter_ms > 0) {
+            for (int i = 0; i < YYH_NET_MAX_SIM_Q; ++i) {
+                if (g_net.sim_q[i].used && g_net.sim_q[i].send_at_us > now) {
+                    uint64_t d_us = g_net.sim_q[i].send_at_us - now;
+                    if (d_us < sel_us) sel_us = d_us;
+                }
+            }
+        }
+        if (sel_us < 200ULL) sel_us = 200ULL;
+
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(g_net.sock, &rfds);
+        struct timeval tv;
+        tv.tv_sec = (long)(sel_us / 1000000ULL);
+        tv.tv_usec = (long)(sel_us % 1000000ULL);
+        int rv = select(0, &rfds, NULL, NULL, &tv);
+        uint64_t after = net_now_us();
+        net_sim_flush(after);
+        if (rv > 0) {
+            net_poll_udp(after);
+            got_any = true;
+            if (early_exit_on_pkt) break;
+        }
+    }
+    return got_any;
+}
+
 /* Deterministic automated sparring scripts for headless local testing */
 static uint16_t net_auto_script_input(int32_t frame, int seat) {
     const char *sc = g_net.cfg.auto_script;
     if (strcmp(sc, "idle") == 0) return 0u;
+    if (strcmp(sc, "pause_resume") == 0) {
+        /* Headless test script: pause at frame 360, stay paused for 600 frames (10s), unpause at frame 960 */
+        if (seat == 0 && ((frame >= 360 && frame < 364) || (frame >= 960 && frame < 964)))
+            return (1u << ACT_START);
+        return 0u;
+    }
     if (strcmp(sc, "walk_in") == 0) {
         /* Slowly walks toward opponent so test target stays in melee range */
         return (seat == 0) ? (1u << ACT_RIGHT) : (1u << ACT_LEFT);
@@ -1086,6 +1381,13 @@ static bool net_write_result_json(void) {
     fprintf(f, "  \"transport\": \"%s\",\n",
             (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI) ? "local_ai" :
             ((g_net.cfg.transport == NET_TRANSPORT_RELAY) ? "relay" : "p2p"));
+    fprintf(f, "  \"effective_transport\": \"%s\",\n",
+            (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI) ? "local_ai" :
+            ((g_net.cfg.transport == NET_TRANSPORT_P2P) ? "p2p" :
+             (net_any_peer_p2p_direct() ? "p2p_direct" : "relay")));
+    fprintf(f, "  \"p2p_upgraded\": %s,\n", (g_net.p2p_upgrades > 0) ? "true" : "false");
+    fprintf(f, "  \"p2p_direct_pkts_recv\": %d,\n", g_net.p2p_direct_pkts_recv);
+    fprintf(f, "  \"relay_pkts_recv\": %d,\n", g_net.relay_pkts_recv);
     fprintf(f, "  \"ranked\": %s,\n", g_net.cfg.ranked ? "true" : "false");
     fprintf(f, "  \"local_seat\": %d,\n", g_net.cfg.local_seat);
     fprintf(f, "  \"player_count\": %d,\n", g_net.cfg.player_count);
@@ -1111,6 +1413,7 @@ static bool net_write_result_json(void) {
     fprintf(f, "  \"packets_dropped_sim\": %d,\n", g_net.packets_dropped_sim);
     fprintf(f, "  \"avg_rtt_ms\": %.2f,\n", avg_rtt);
     fprintf(f, "  \"avg_sim_ms\": %.3f,\n", avg_sim);
+    fprintf(f, "  \"ai_reconnect_count\": %d,\n", g_net.ai_reconnect_count);
 
     /* Final fighter HP snapshot from last confirmed frame */
     NetBattleSnap *last_b = NULL;
@@ -1131,6 +1434,21 @@ static bool net_write_result_json(void) {
         fprintf(f, "%s%d", (i > 0) ? "," : "", g_net.round_start_frames[i]);
     }
     fprintf(f, "],\n");
+
+    /* Exact confirmed winner team & end-of-round HP per completed round */
+    fprintf(f, "  \"round_winners\": [");
+    for (int i = 0; i < g_net.round_winner_cnt; ++i) {
+        fprintf(f, "%s%d", (i > 0) ? "," : "", g_net.round_winners[i]);
+    }
+    fprintf(f, "],\n");
+    fprintf(f, "  \"round_end_hp\": [");
+    for (int i = 0; i < g_net.round_winner_cnt; ++i) {
+        fprintf(f, "%s[%d,%d,%d,%d]", (i > 0) ? "," : "",
+                (int)g_net.round_end_hp[i][0], (int)g_net.round_end_hp[i][1],
+                (int)g_net.round_end_hp[i][2], (int)g_net.round_end_hp[i][3]);
+    }
+    fprintf(f, "],\n");
+    fprintf(f, "  \"remote_socd_sanitized\": %d,\n", g_net.remote_socd_sanitized);
 
     /* Confirmed WRAM Checkpoints */
     fprintf(f, "  \"checkpoints\": [");

@@ -48,11 +48,16 @@ Because GameBanana Game `26581` currently lists **`Texture Packs`** as its Mod C
   - Title: `HD-2D Pack ...`
   - Zip filename: `yyh-hd-<pack_id>-v<ver>.zip`
 
-### Screenshots & Copy Preparation
-- Prepare **2 clean PNGs** per Mod (saved under `release_build/external_mods/gamebanana_<batch>/`, which is `.gitignore`d):
-  1. Primary thumbnail/cover: `1280x720` PNG (clean visual focal point, legible at small card thumbnail size).
-  2. Secondary showcase: `1920x960` panorama or side-by-side / live combat screenshot PNG.
-- Prepare **Subtitle** (`<= 100` chars) and **HTML Body** (`<h3>`, `<p>`, `<ul>`, `<li>`, `<b>`, `<i>` — no raw Markdown, no broken unescaped `&`).
+### Screenshots & Copy Preparation (CRITICAL — Prevents R.37 & R.34 Softhold!)
+- **R.37 Mandatory Real In-Game Screenshots**:
+  - **NEVER upload standalone background art, panoramas, or sprite sheets alone** — GameBanana Super Moderators will immediately `softhold` the Mod under `R.37: Submission Section Violation` (`provide in-game screenshots showcasing the mod`).
+  - Prepare **2 real in-game combat PNGs** showing fighters + HP/Spirit HUD + active mod visuals (saved under `release_build/external_mods/gamebanana_<batch>/`, which is `.gitignore`d):
+    1. Primary screenshot: in-game 1v1 combat with L4 HD-2D fighters + HUD + weather/VFX.
+    2. Secondary screenshot: in-game 1v1 combat with original 1994 Mega Drive sprites + HUD (proves standalone compatibility).
+  - **Stage Mod Headless Capture Tip (Windows C-Path Gotcha)**: Use `stage_studio.project_io.launch_stage_playtest(pid, inspector=False, stack_hd_packs=True/False, headless=True, headless_frames=415, headless_shot_out=tmp_ascii_path)`. **ALWAYS pass a pure-ASCII temp path (`tempfile.gettempdir()`) to `headless_shot_out`**, then copy the PNG into the Chinese workspace directory — `yyh_hd.dll`'s C `fopen()` silently fails on non-ASCII Windows paths!
+- **R.34 Mandatory AI Tool Disclosure & Links**:
+  - Whenever ANY AI Usage radio button is selected under Development, GameBanana's `R.34: AI Generated Content Policy` (`https://gamebanana.com/wikis/2175`) strictly requires **naming the specific AI tool(s) used AND providing clickable links** (checking AI Usage radios alone triggers an automatic `softhold`!).
+  - Prepare **Subtitle** (`<= 100` chars) and **HTML Body** (`<h3>`, `<p>`, `<ul>`, `<li>`, `<b>`, `<i>`, `<a href="...">` — no raw Markdown, no unescaped `&`) including an explicit **`<h3>AI Tools &amp; Software Credits (R.34 Disclosure)</h3>`** section with links to every AI tool/service used (e.g. `https://gemini.google.com`, `https://github.com/hellojiaru/yyh-ai`).
 
 ---
 
@@ -86,12 +91,13 @@ Include these exact instructions verbatim in the `browser` subagent prompt so it
      - Wait for **Mod Category** dropdown to appear, open it, and select **`Texture Packs`** (or a dedicated Stages/Characters category if GameBanana adds one later).
    - **GOTCHA #3 — Body Rich-Text Editor**:
      - Click the editor toolbar **`Source`** button to switch to HTML mode, fill the clean HTML into the visible source `<textarea>`, then click **`WYSIWYG`** to confirm rendered preview.
-3. **Ownership Tab** (all required):
+3. **Ownership Tab** (all required — **R.34 Credit Gotcha**):
    - `Is this a port?` → select **`No, this Mod is original...`**
    - `Did you create this Mod?` → select **`Yes`**
-   - **Key Authors**: fill Author name (e.g. `hellojiaru`) and Role (e.g. `Stage Art & BGM` / `Character Design & Scripting`).
-4. **Media Tab** (**GOTCHA #4 — Separate File Choosers + Wait for `Upload complete`**):
-   - **Screenshots** (`Select files` button #1): trigger `Promise.all([page.waitForEvent('filechooser'), btn.click()])` → `fc.setFiles(['<cover.png>', '<secondary.png>'])`. Do NOT trigger the Files chooser in the same script turn (user permission dialog may pause on first upload). Wait for `Upload complete` inside the `Screenshots` group.
+   - **Key Authors**: fill Author name (e.g. `hellojiaru`) and Role (e.g. `Stage Direction, VDP Alignment, Shaders & BGM` / `Character Design & Scripting`).
+   - **AI Tools Used Credit Group (MANDATORY if any AI Usage is checked)**: Add a second Credit Group named **`AI Tools Used`** containing the exact AI software/service (e.g., Author: `Google Gemini / Imagen`, Role: `AI-assisted base art & shader/script assistance (https://gemini.google.com)`, **Offsite Author URL**: `https://gemini.google.com`). Without this credit + link, moderators immediately apply `R.34` softhold!
+4. **Media Tab** (**GOTCHA #4 — Separate File Choosers + In-Game Captions + Wait for `Upload complete`**):
+   - **Screenshots** (`Select files` button #1): trigger `Promise.all([page.waitForEvent('filechooser'), btn.click()])` → `fc.setFiles(['<ingame_1.png>', '<ingame_2.png>'])`. Do NOT trigger the Files chooser in the same script turn (user permission dialog may pause on first upload). Wait for `Upload complete` inside the `Screenshots` group and set concise captions explaining what each real in-game screenshot shows.
    - **Files** (`Select files` button #2): trigger `waitForEvent('filechooser')` + click → `fc.setFiles(['<mod.zip>'])`.
    - **MANDATORY WAIT**: Poll/wait until the `Files` group visibly displays **`Upload complete`** AND the `.zip` filename before switching tabs (11–50 MB uploads can take 15–45 s).
 5. **Development Tab** (**GOTCHA #5 — All 5 AI Usage Radios Required**):
@@ -128,3 +134,19 @@ tmp.unlink(missing_ok=True)
 - [ ] `kind` matches expected (`stage_mod` / `char_mod` / `hd_pack`).
 - [ ] Live download from `https://gamebanana.com/dl/<file_id>` succeeds with **exact MD5 match** and passes archive security scan (`FORBIDDEN_EXTS` / `ROM_FORBIDDEN_EXTS` / Zip-Slip).
 - [ ] If the same Mod is already installed locally, confirm the Launcher's **社区订阅 (GameBanana)** tab recognizes it as **`✓ 已安装`** (via `sub_installed` record or slug/token fallback in `electron_client/renderer/app.js`).
+
+---
+
+## 5. Diagnosing & Recovering from a GameBanana `softhold` (Withheld Mod)
+
+If a previously live Mod suddenly vanishes from `fetch_subscription_feed('https://gamebanana.com/games/26581')`, check its withhold notice immediately with a cache-busted API query (`?_cb=<unix_ts>` — GameBanana CDN caches `ProfilePage` otherwise!):
+
+```powershell
+C:\Python312\python.exe -c "import json, time; from scripts.mod_subscriptions import _http_get_json; d=_http_get_json(f'https://gamebanana.com/apiv11/Mod/<MOD_ID>/ProfilePage?_cb={int(time.time())}'); print('withheld:', d.get('_bIsWithheld'), 'trashed:', d.get('_bIsTrashed')); print(json.dumps(d.get('_aWithholdNotice'), ensure_ascii=False, indent=2))"
+```
+
+### Recovery Steps (No Need to Re-Upload the `.zip` File!)
+1. Read `_aWithholdNotice._sNotes` and `_aWithholdNotice._aRulesViolated` for the moderator's exact requirements.
+2. Edit the existing submission at `https://gamebanana.com/mods/edit/<MOD_ID>` via the built-in `browser` subagent and save fixes (do NOT touch the existing `.zip` under Files unless the archive itself was flagged).
+3. Navigate directly to **`https://gamebanana.com/mods/admin/withhold/<MOD_ID>`** and click **`Request Review`** (submits `POST /apiv13/Mod/<MOD_ID>/WithholdReview` and logs `Review requested by <user>.`).
+4. Confirm `_aWithholdNotice._bIsInReview == True` via cache-busted `apiv11` query. Once the moderator approves the review, `_bIsWithheld` flips back to `False` and the Mod automatically reappears in YYH-AI's Community Subscriptions feed.
