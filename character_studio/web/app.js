@@ -966,7 +966,8 @@
     ctx.globalAlpha = 1.0;
     ctx.setLineDash([]);
     ctx.font = "bold 11px sans-serif";
-    const lbl = `📏 ${r.label || (rk + " " + sh + "px")}`;
+    const rawLbl = `📏 ${r.label || (rk + " " + sh + "px")}`;
+    const lbl = window.__yyhTr ? window.__yyhTr(rawLbl) : rawLbl;
     const tw = ctx.measureText(lbl).width + 10;
     const ly = Math.max(4, headY - 18);
     ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
@@ -2031,7 +2032,7 @@
     ctx.strokeRect(dummyX - 16, groundY - 82, 32, 82);
     ctx.fillStyle = "#94a3b8";
     ctx.font = "10px Consolas, monospace";
-    ctx.fillText("对手木桩", dummyX - 20, groundY - 88);
+    ctx.fillText(window.__yyhTr ? window.__yyhTr("对手木桩") : "对手木桩", dummyX - 20, groundY - 88);
 
     // Compute fighter pose & position across simulation timeline
     let charX = 116, charY = groundY, charFlip = false;
@@ -2314,7 +2315,8 @@
     ctx.fillRect(6, 6, 330, 20);
     ctx.fillStyle = "#fde047";
     ctx.font = "bold 11px Consolas, monospace";
-    ctx.fillText(`▶ ${sk.name || state.activeSkillKey}  [${sk.input || ""}]  f=${Math.floor(t)}`, 12, 20);
+    const skHud = `▶ ${sk.name || state.activeSkillKey}  [${sk.input || ""}]  f=${Math.floor(t)}`;
+    ctx.fillText(window.__yyhTr ? window.__yyhTr(skHud) : skHud, 12, 20);
 
     // Update meta telemetry bar below canvas
     const metaEl = $("skillStageMeta");
@@ -2459,7 +2461,7 @@
     ctx.strokeRect(dummyX - 16, groundY - 82, 32, 82);
     ctx.fillStyle = "#94a3b8";
     ctx.font = "10px Consolas, monospace";
-    ctx.fillText("对手木桩", dummyX - 20, groundY - 88);
+    ctx.fillText(window.__yyhTr ? window.__yyhTr("对手木桩") : "对手木桩", dummyX - 20, groundY - 88);
 
     const t = state.nativeSimTick;
     const zoom = 1.45;
@@ -2514,9 +2516,10 @@
     // (or the right-hand authentic CRAM-colored FX inspector) for complex 68000 sub-object mechanics.
     if (mv.fx_preview_metas?.length || mv.mechanism_note) {
       ctx.font = "10px Consolas, monospace";
-      const notice = mv.fx_preview_metas?.length
+      const rawNotice = mv.fx_preview_metas?.length
         ? `⚙ 原版 68000 (${mv.state_hex || "SUB"}) 多对象特效 · 实机弹道请点「▶ 内存试玩」`
         : `⚙ 原版 68000 (${mv.state_hex || "ROM"}) 实机本体动作与判定预览`;
+      const notice = window.__yyhTr ? window.__yyhTr(rawNotice) : rawNotice;
       const badgeW = Math.min(W - 16, Math.ceil(ctx.measureText(notice).width) + 18);
       const bx = W - badgeW - 8;
       const by = H - 28;
@@ -2535,7 +2538,8 @@
     ctx.fillStyle = mv.is_super ? "#fda4af" : "#6ee7b7";
     ctx.font = "bold 11px Consolas, monospace";
     const spTxt = v.sp_cost != null ? `SP:${v.sp_cost}` : "";
-    ctx.fillText(`▶ [原版] ${mv.name} (${v.label})  [${mv.input}]  ${spTxt}  f=${Math.floor(t)}`, 12, 20);
+    const natHud = `▶ [原版] ${mv.name} (${v.label})  [${mv.input}]  ${spTxt}  f=${Math.floor(t)}`;
+    ctx.fillText(window.__yyhTr ? window.__yyhTr(natHud) : natHud, 12, 20);
 
     const metaEl = $("nativeStageMeta");
     if (metaEl) {
@@ -4096,9 +4100,10 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       if (oppMod) payload.opponent_mod_id = oppMod;
       const res = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/playtest`, payload);
       const labels = {
-        training: "BizHawk 内存练功房 (不改 ROM · 按 H 显示判定框)",
-        hd_client: "L3 高清 HD-2D 内存试玩 (yyh_hd.dll)",
-        vs_ai: "官方主启动器 (--char-mod 模式)",
+        training: "原生内存练功房 (1994 原版像素 · F10 实时判定框 · F1 切画质)",
+        hd_training: "原生内存练功房 (1994 原版像素 · F10 实时判定框 · F5 速重开)",
+        hd_client: "L3 高清 HD-2D 内存试玩 (yyh_hd · F5 速重开)",
+        vs_ai: "官方主启动器 (--char-mod AI 实战模式)",
       };
       toast(`已启动 ${labels[res.mode || mode] || mode} (PID ${res.pid})`);
     } catch (e) {
@@ -4250,14 +4255,134 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       if ($("btnModalPresetSection")) $("btnModalPresetSection").textContent = `🎯 当前板块：${info.name}`;
     }
 
+    const CHAR_TAB_INFO_EN = {
+      anim: {
+        name: "Animations & Hitboxes",
+        focus: "Audit all 49 catalog actions & keyframe timings (startup/active/recovery/cancel), run /hitboxes/auto-fit across all 181 hitbox slots, then fine-tune extended limbs, air/crouch poses, Throw (#184) & Lane Switch (#15)",
+      },
+      sprites: {
+        name: "Sprites & Tiles",
+        focus: "Import or draw right-facing 112×112 4-bit indexed sprites (center X=56, floor Y=78, ≤56t/frame, ≤4096t total), cover all 117 base slots with zero leftover template frames, and run /frames/normalize-batch for consistent height",
+      },
+      palettes: {
+        name: "4P Palettes",
+        focus: "Configure 16-color 9-bit MD CRAM palettes (0=transparent, 1=black outline, 2=pure white, 3..5=warm HUD tones; auto_generate_alt=true for HUD-safe 2P/3P/4P), and verify HP/cyan Spirit bars in a 2-custom-fighter match",
+      },
+      skills: {
+        name: "Skills & FX",
+        focus: "Design 7 specials & Ultimate (start with the 9 modular archetypes, upgrade complex mechanics with Skill-Forge 68000 scripts), ensure zero input conflicts, build a complete 5-stage Ultimate arc, craft 8 custom FX slots, and pass lint_skills with 0 errors",
+      },
+      voices: {
+        name: "Voices",
+        focus: "Craft 8-track 8 kHz 4-bit Z80 DPCM voice bank (0=kiai, 1=hurt, 2=proj, 3=sky, 4=rush, 5=blink, 6=super, 7=heal; 32 KB / 8.18s budget), audition hurt & super first, verify DPCM playback mix and check rapid-mash preemption",
+      },
+      profile: {
+        name: "Profile & HUD",
+        focus: "Complete fighter name/title/dizzy threshold, 32×32 original HUD portrait & 32×16 bitmap nameplate, and verify HUD legibility across select, combat, and P1–P4 slots",
+      },
+      build: {
+        name: "Export & Playtest",
+        focus: "Pass static audit (quality-audit ≥ 85, validate 0 errors, lint_skills 0 errors), /verify-mod (zero ROM on disk), BizHawk clean-savestate scenarios, continuous intro-to-results duel capture, and export/install .yyhchar",
+      },
+    };
+
     function buildCharacterAgentPrompt(preset = "auto") {
+      const isEn = window.__yyhGetLang?.() === "en";
       const base = window.location.origin;
       const pid = state.pid || "my_fighter";
-      const projName = state.proj?.profile?.name || pid;
+      const rawProjName = state.proj?.profile?.name || pid;
+      const projName = isEn && window.__yyhTr ? window.__yyhTr(rawProjName) : rawProjName;
       const vanilla = isVanillaMod();
       const tabKey = getActiveCharTab();
-      const tabInfo = CHAR_TAB_INFO[tabKey] || CHAR_TAB_INFO.anim;
+      const tabInfo = (isEn ? CHAR_TAB_INFO_EN : CHAR_TAB_INFO)[tabKey] || (isEn ? CHAR_TAB_INFO_EN.anim : CHAR_TAB_INFO.anim);
       const mode = preset === "auto" ? (vanilla ? "vanilla" : "original") : preset;
+
+      if (isEn) {
+        if (mode === "vanilla") {
+          const slotNote = vanilla && state.vanillaInfo
+            ? `Active vanilla mod project: "${pid}" (${projName}, Vanilla Slot ${state.vanillaInfo.vanilla_slot ?? "?"})`
+            : `Active project: "${pid}" (to start a new vanilla mod, query GET ${base}/api/v1/vanilla-roster then call POST ${base}/api/v1/projects/from-vanilla with skill_mode="hybrid")`;
+          return [
+            `Act as my AI Agent for Yu Yu Hakusho: Makyou Toitsusen — Character Studio to build a [Vanilla 11 Fighter Skill Mod].`,
+            ``,
+            `1. Rules & Discovery (Read First):`,
+            `- Character Studio URL: ${base} (first read GET ${base}/api/v1/agent-guide and ${base}/api/v1/openapi.json; locally use \`from character_studio import StudioClient; StudioClient.local()\`)`,
+            `- If present in workspace, read: .agents/skills/yyh-vanilla-fighter-mod/SKILL.md and .agents/skills/yyh-skill-forge/SKILL.md`,
+            `- Compliance red line: Never modify/write any .md ROM or save vanilla sprites/portraits/voices in the project or .yyhchar (zero ROM assets; pure JSON recipes + optional original FX/voices only).`,
+            ``,
+            `2. Active Context:`,
+            `- ${slotNote}`,
+            `- Active Tab: [${tabInfo.name}]`,
+            ``,
+            `3. Recommended Workflow & Verification Gates:`,
+            `- Tune as needed: Physics (/physics) → Native move tuning & Red-HP unlock (/native-moves) → Frame data & hitboxes (/animations, /hitboxes) → Skill-Forge 68000 native overrides or bonus specials (/skills/{slot}/script) → HUD-safe 4P CRAM palettes.`,
+            `- Must pass: lint_skills (0 errors), verify_mod (zero_rom_modified_on_disk=true), BizHawk clean-savestate playtest (testing both modded & preserved vanilla moves) with screenshot review, then export/install .yyhchar.`,
+            ``,
+            `[My specific vanilla fighter overhaul ideas (or leave blank for proposals):]`,
+          ].join("\n");
+        }
+        if (mode === "skill_forge") {
+          const curSkill = state.activeSkillKey || "ground_projectile";
+          return [
+            `Act as my Skill-Forge 68000 Mechanics Agent in YYH Character Studio for project "${pid}" (${projName}).`,
+            ``,
+            `1. Rules & Discovery:`,
+            `- Character Studio URL: ${base} (first query GET ${base}/api/v1/skill-forge/catalog and GET ${base}/api/v1/agent-guide; locally use StudioClient.local())`,
+            `- If present in workspace, read: .agents/skills/yyh-skill-forge/SKILL.md`,
+            `- Selected skill slot: ${curSkill} (Active Tab: ${tabInfo.name})`,
+            ``,
+            `2. 68000 Hardware Guardrails & Verification:`,
+            `- Dry-run compile with /validate-skill-script first; avoid 214 on ground specials (intercepted by free-turn), avoid same-frame play_voice + spawn_fx_burst on on_enter, respect the 3 sub-object VRAM partitions and reachable at_kf indices.`,
+            `- Must pass: lint_skills (0 errors), verify_mod (zero ROM on disk), and BizHawk scenario tests (hit, whiff, block, cross-lane, dual-fighter stability) with visual screenshot verification.`,
+            ``,
+            `[Custom 68000 mechanic I want to implement (e.g., projectile reflect / multi-stage ultimate / charge beam clash / counter stance / time-stop):]`,
+          ].join("\n");
+        }
+        if (mode === "section") {
+          const extraCtx = tabKey === "anim"
+            ? `Active Anim ID: #${state.animId}`
+            : tabKey === "sprites"
+              ? `Active Sprite Frame: ${state.activeFrame}`
+              : tabKey === "skills"
+                ? `Active Skill Slot: ${state.activeSkillKey}`
+                : tabKey === "palettes"
+                  ? `Editing Palette: ${state.editPalKey}`
+                  : "";
+          return [
+            `Act as my YYH Character Studio AI Agent focused on the [${tabInfo.name}] tab.`,
+            ``,
+            `1. Studio Connection & Context:`,
+            `- Character Studio URL: ${base} (first read GET ${base}/api/v1/meta, ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json)`,
+            `- Target project: ${pid} (${projName}, mode: ${vanilla ? "Vanilla Skill Mod" : "Original Fighter"})${extraCtx ? " · " + extraCtx : ""}`,
+            `- Skill reference: .agents/skills/${vanilla ? "yyh-vanilla-fighter-mod" : "yyh-character-creator"}/SKILL.md${tabKey === "skills" ? " + .agents/skills/yyh-skill-forge/SKILL.md" : ""}`,
+            `- Compliance red line: Never touch original .md ROMs or bundle copyrighted ROM assets.`,
+            ``,
+            `2. Focus Tasks for This Tab:`,
+            `- ${tabInfo.focus}.`,
+            `- Provide verification evidence via studio previews, quality-audit / validate / lint_skills, or live testing; if any local tool/asset is missing, complete all reachable steps and report what is missing.`,
+            ``,
+            `[Specific edits I want in this section:]`,
+          ].join("\n");
+        }
+        return [
+          `Act as my co-creation AI Agent in Yu Yu Hakusho: Makyou Toitsusen — Character Studio to craft a [100% Original Mega Drive Fighter (.yyhchar)] from scratch.`,
+          ``,
+          `1. Discovery & Guidelines (Read First):`,
+          `- Character Studio URL: ${base} (first call GET ${base}/api/v1/meta, ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json; locally use \`from character_studio import StudioClient; StudioClient.local()\`)`,
+          `- If present in workspace, read: .agents/skills/yyh-character-creator/SKILL.md (and .agents/skills/yyh-skill-forge/SKILL.md for custom 68000 mechanics).`,
+          `- Compliance red line: Never modify/write any .md ROM; export only original/authorized assets, soft-patched in RAM over a verified official ROM.`,
+          `- Active context: Project "${pid}" (${projName}) · Active Tab [${tabInfo.name}] (for a brand-new fighter, clone azure_fang as scaffold and replace all template frames).`,
+          ``,
+          `2. Phased Co-Creation Workflow:`,
+          `- (1) Gameplay & Visual Plan: Define win condition, counterplay, silhouette/palette, and distinct roles for all 7 specials.`,
+          `- (2) Lock Samples Before Scaling: Present key visual samples (idle, movement, heavy, hurt, signature special) for approval before generating all 117 base slots (112×112 right-facing, X=56, Y=78, ≤56t/frame, zero leftover template frames).`,
+          `- (3) Animations, Hitboxes & HUD: Run /frames/normalize-batch & /hitboxes/auto-fit, hand-tune extreme poses, cover 49 catalog actions, Lane Switch (#15), Throw (#184), 32×32 portrait & dual-custom HUD check.`,
+          `- (4) 7 Specials, Ultimate & Z80 Voices: Prototype 7 specials + full multi-stage Ultimate (startup → hit follow-up → finisher → recovery, tested on whiff/block/cross-lane) + 8-track Z80 DPCM voices (32 KB / 8.18s) checked for mash preemption.`,
+          `- (5) 4-Stage Acceptance: quality-audit ≥ 85 & lint/validate 0 errors → BizHawk clean-savestate scenarios → continuous intro-to-results duel video → export/install .yyhchar.`,
+          ``,
+          `[Align on my fighter concept first! Initial ideas (or leave blank to get 3 original proposals):]`,
+        ].join("\n");
+      }
 
       if (mode === "vanilla") {
         const slotNote = vanilla && state.vanillaInfo
@@ -5298,6 +5423,16 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
 
     setupAnimCanvasDrag();
   }
+
+  window.__yyhOnLangChange?.(() => {
+    const m = $("modalAgentPrompt");
+    const ta = $("txtAgentPromptModal");
+    if (m && ta && !m.classList.contains("hidden")) {
+      const actBtn = $("agentPromptModalTabs")?.querySelector("[data-modal-preset].btn-secondary");
+      ta.value = buildCharacterAgentPrompt(actBtn?.dataset?.modalPreset || "auto");
+    }
+    try { renderAnimCanvas(); } catch {}
+  });
 
   bindEvents();
   requestAnimationFrame(animLoop);

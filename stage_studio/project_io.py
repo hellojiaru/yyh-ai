@@ -52,7 +52,12 @@ from .stage_gen import (
     strip_sky_background,
 )
 
-HD_DLL = REPO_DIR / "hd_client" / "bin" / "yyh_hd.dll"
+try:
+    from scripts.platform_runtime import find_ffmpeg as _pr_find_ffmpeg, resolve_hd_client_lib as _resolve_hd_lib
+    HD_DLL = _resolve_hd_lib(REPO_DIR)
+except Exception:
+    _pr_find_ffmpeg = None
+    HD_DLL = REPO_DIR / "hd_client" / "bin" / ("yyh_hd.dll" if sys.platform == "win32" else ("libyyh_hd.dylib" if sys.platform == "darwin" else "libyyh_hd.so"))
 USER_SETTINGS_PATH = REPO_DIR / "user_settings.json"
 
 FORBIDDEN_EXTS: frozenset[str] = frozenset({
@@ -688,13 +693,16 @@ def _normalize_wav_pure_python(raw_bytes: bytes) -> bytes | None:
 
 
 def _find_ffmpeg_exe() -> str | None:
+    if _pr_find_ffmpeg is not None:
+        return _pr_find_ffmpeg(REPO_DIR)
     exe = shutil.which("ffmpeg")
     if exe:
         return exe
+    exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
     for cand in (
-        REPO_DIR / "runtime" / "ffmpeg.exe",
-        REPO_DIR / "tools" / "ffmpeg.exe",
-        REPO_DIR / "bin" / "ffmpeg.exe",
+        REPO_DIR / "runtime" / exe_name,
+        REPO_DIR / "tools" / exe_name,
+        REPO_DIR / "bin" / exe_name,
     ):
         if cand.is_file():
             return str(cand)

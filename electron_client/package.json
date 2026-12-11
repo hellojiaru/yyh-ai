@@ -1,6 +1,6 @@
 {
   "name": "yyh-makyou-unified-client",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "description": "Yu Yu Hakusho: Makyou Toitsusen — Unified AI Launcher & Mod Studios Desktop Client",
   "main": "main.js",
   "private": true,

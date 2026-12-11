@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -31,12 +32,88 @@ from .mod_patcher import (
     install_project_as_char_mod,
     verify_official_rom,
 )
-from .project_io import REPO_DIR, export_yyhchar_bytes, load_project_json
+from .project_io import REPO_DIR, export_yyhchar_bytes, load_project_json, sanitize_project_id
 
 EMU_EXE = REPO_DIR / "emulator" / "EmuHawk.exe"
 BASE_CFG = REPO_DIR / "emulator" / "yyh_play_config.ini"
 BUILD_STATE = REPO_DIR / "states" / "live" / "build_2p.state"
-HD_DLL = REPO_DIR / "hd_client" / "bin" / "yyh_hd.dll"
+try:
+    from scripts.platform_runtime import resolve_hd_client_lib as _resolve_hd_lib
+    HD_DLL = _resolve_hd_lib(REPO_DIR)
+except Exception:
+    HD_DLL = REPO_DIR / "hd_client" / "bin" / ("yyh_hd.dll" if sys.platform == "win32" else ("libyyh_hd.dylib" if sys.platform == "darwin" else "libyyh_hd.so"))
+
+
+def _has_bizhawk_sandbox() -> bool:
+    return sys.platform == "win32" and EMU_EXE.is_file() and BUILD_STATE.is_file() and BASE_CFG.is_file()
+
+
+def _visible_win32_popen_kwargs() -> dict[str, Any]:
+    """Ensure interactive playtest windows ALWAYS open visible (SW_SHOWNORMAL), defeating inherited SW_HIDE."""
+    if sys.platform != "win32":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 1  # SW_SHOWNORMAL
+    return {
+        "startupinfo": si,
+        "creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+    }
+
+
+def _interactive_python_exe() -> str:
+    py = Path(sys.executable)
+    if sys.platform == "win32":
+        pyw = py.with_name("pythonw.exe")
+        if pyw.is_file():
+            return str(pyw)
+    return str(py)
+
+
+def _make_hd_dll_runner_code(cli_args: list[str]) -> str:
+    args_bytes_lit = ", ".join(repr(str(a).encode("utf-8")) for a in cli_args)
+    return (
+        "import ctypes, os, sys; "
+        f"dll_dir = {str(HD_DLL.parent)!r}; "
+        f"dll_path = {str(HD_DLL)!r}; "
+        "os.add_dll_directory(dll_dir) if hasattr(os, 'add_dll_directory') else None; "
+        "lib = ctypes.CDLL(dll_path); "
+        "lib.yyh_hd_run_cli.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]; "
+        "lib.yyh_hd_run_cli.restype = ctypes.c_int; "
+        f"args = [{args_bytes_lit}]; "
+        "arr = (ctypes.c_char_p * len(args))(*args); "
+        "sys.exit(lib.yyh_hd_run_cli(len(args), arr))"
+    )
+
+
+def _resolve_enabled_hd_packs_arg() -> str:
+    try:
+        settings_p = REPO_DIR / "user_settings.json"
+        if not settings_p.is_file():
+            return ""
+        us = json.loads(settings_p.read_text(encoding="utf-8"))
+        en_ids = us.get("enabled_hd_packs") or []
+        ord_ids = us.get("hd_pack_order") or []
+        hd_root = REPO_DIR / "hd_packs"
+        if not (hd_root.is_dir() and en_ids):
+            return ""
+        valid_dirs = []
+        for pid_hd in en_ids:
+            d_hd = hd_root / str(pid_hd)
+            if d_hd.is_dir():
+                pr = 100
+                pj = d_hd / "pack.json"
+                if pj.is_file():
+                    try:
+                        pr = int(json.loads(pj.read_text(encoding="utf-8")).get("priority", 100))
+                    except Exception:
+                        pass
+                valid_dirs.append((str(pid_hd), pr, d_hd.resolve()))
+        rank = {str(x): i for i, x in enumerate(ord_ids)}
+        valid_dirs.sort(key=lambda t: (rank.get(t[0], 9999), -t[1], t[0].lower()))
+        return ";".join(str(t[2]) for t in valid_dirs)
+    except Exception:
+        return ""
 
 
 def _stage_unmodified_official_rom_ascii(rom_info: dict[str, Any]) -> Path:
@@ -592,7 +669,8 @@ def launch_playtest(
     """Launch a live playtest strictly via in-RAM Mod soft-patching on top of the verified Official ROM.
     Optionally mounts a second Character Studio Mod on P2 via `opponent_mod_id`!"""
     rom_info = verify_official_rom(base_rom_path)
-    stage_dir = Path(tempfile.gettempdir()) / f"yyh_studio_play_{pid}"
+    clean_pid = sanitize_project_id(pid)
+    stage_dir = Path(tempfile.gettempdir()) / f"yyh_studio_play_{clean_pid}"
     stage_dir.mkdir(parents=True, exist_ok=True)
     # Remove any legacy modified `.md` ROM file in stage_dir if present from old versions
     for stale_md in stage_dir.glob("*.md"):
@@ -607,10 +685,12 @@ def launch_playtest(
             raise FileNotFoundError(f"未找到 AI 对战脚本: {play_script}")
         inst = install_project_as_char_mod(pid, activate_in_launcher=True)
         cmd = [
-            sys.executable,
+            _interactive_python_exe(),
             str(play_script),
             "--nogui",
             "--hd",
+            "--rom",
+            str(rom_info["path"]),
             "--mode",
             "1v1",
             "--preset",
@@ -624,7 +704,7 @@ def launch_playtest(
         proc = subprocess.Popen(
             cmd,
             cwd=str(REPO_DIR),
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            **_visible_win32_popen_kwargs(),
         )
         return {
             "ok": True,
@@ -635,7 +715,7 @@ def launch_playtest(
             "rom_crc32": rom_info["crc32"],
         }
 
-    patch_path = stage_dir / f"{pid}.yyhpatch"
+    patch_path = stage_dir / f"{clean_pid}.yyhpatch"
     proj_data = load_project_json(pid)
     p2_rom_idx: int | None = None
     p2_label = ""
@@ -647,8 +727,8 @@ def launch_playtest(
         p2_slot = int(opp_data["vanilla_slot"]) if p2_is_van else (1 if p1_slot == 3 else 3)
         if p2_slot == p1_slot:
             raise ValueError(f"P1 ({pid}) 与对手 Mod ({opponent_mod_id}) 占用了相同槽位 slot={p1_slot}")
-        pkg1 = stage_dir / f"{pid}.yyhchar"
-        pkg2 = stage_dir / f"{opponent_mod_id}.yyhchar"
+        pkg1 = stage_dir / f"{clean_pid}.yyhchar"
+        pkg2 = stage_dir / f"{sanitize_project_id(opponent_mod_id)}.yyhchar"
         pkg1.write_bytes(export_yyhchar_bytes(pid))
         pkg2.write_bytes(export_yyhchar_bytes(opponent_mod_id))
         _, rep = build_multi_mod_runtime_patch(
@@ -664,72 +744,52 @@ def launch_playtest(
     else:
         _, rep = build_runtime_mod_patch_from_project(pid, out_patch_path=patch_path, base_rom_path=rom_info["path"])
 
-    if mode == "hd_client":
+    # Unified native yyh_hd engine (Windows & macOS — zero BizHawk required!):
+    # `training` launches 1994 Raw Pixel mode with live hitboxes (--render-mode 2 --debug-hitboxes);
+    # `hd_client` launches full L3/L4 HD-2D mode. Local dev can still request `bizhawk_training` explicitly.
+    use_hd_training = (mode == "training")
+    if mode in ("hd_client", "training"):
         if not HD_DLL.exists():
-            raise FileNotFoundError(f"未找到 L3 高清引擎 DLL: {HD_DLL}")
+            raise FileNotFoundError(f"未找到原生游戏引擎库: {HD_DLL}")
         p1_slot = int(rep.get("target_slot", 3))
         p1_rom_idx_hd = ROM_FIGHTER_SLOTS[p1_slot]["rom_idx"]
+        p2_rom_idx_hd = p2_rom_idx if p2_rom_idx is not None else (11 if p1_rom_idx_hd != 11 else 4)
         mod_id_args = [f"{p1_rom_idx_hd}={pid}"]
         if opponent_mod_id and p2_rom_idx is not None:
             mod_id_args.append(f"{p2_rom_idx}={opponent_mod_id}")
-        # Automatically attach user's enabled HD packs from Launcher settings!
-        hd_packs_arg = ""
-        try:
-            settings_p = REPO_DIR / "user_settings.json"
-            if settings_p.is_file():
-                us = json.loads(settings_p.read_text(encoding="utf-8"))
-                en_ids = us.get("enabled_hd_packs") or []
-                ord_ids = us.get("hd_pack_order") or []
-                hd_root = REPO_DIR / "hd_packs"
-                if hd_root.is_dir() and en_ids:
-                    valid_dirs = []
-                    for pid_hd in en_ids:
-                        d_hd = hd_root / str(pid_hd)
-                        if d_hd.is_dir():
-                            pr = 100
-                            pj = d_hd / "pack.json"
-                            if pj.is_file():
-                                try:
-                                    pr = int(json.loads(pj.read_text(encoding="utf-8")).get("priority", 100))
-                                except Exception:
-                                    pass
-                            valid_dirs.append((str(pid_hd), pr, d_hd.resolve()))
-                    rank = {str(x): i for i, x in enumerate(ord_ids)}
-                    valid_dirs.sort(key=lambda t: (rank.get(t[0], 9999), -t[1], t[0].lower()))
-                    hd_packs_arg = ";".join(str(t[2]) for t in valid_dirs)
-        except Exception:
-            hd_packs_arg = ""
-        extra_args_py = "".join(f", b'--mod-id', {a!r}.encode('utf-8')" for a in mod_id_args)
-        if hd_packs_arg:
-            extra_args_py += f", b'--hd-packs', {hd_packs_arg!r}.encode('utf-8')"
-        helper_code = (
-            "import ctypes, os, sys; "
-            f"os.add_dll_directory(r'{HD_DLL.parent}') if hasattr(os, 'add_dll_directory') else None; "
-            f"lib = ctypes.CDLL(r'{HD_DLL}'); "
-            "lib.yyh_hd_run_cli.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_char_p)]; "
-            "lib.yyh_hd_run_cli.restype = ctypes.c_int; "
-            f"args = [b'yyh_hd', b'--rom', r'{rom_info['path']}'.encode('utf-8'), "
-            f"b'--mod-patch', r'{patch_path}'.encode('utf-8'){extra_args_py}]; "
-            "arr = (ctypes.c_char_p * len(args))(*args); "
-            "sys.exit(lib.yyh_hd_run_cli(len(args), arr))"
-        )
+        hd_packs_arg = _resolve_enabled_hd_packs_arg()
+
+        cli_args = [
+            "yyh_hd",
+            "--rom", str(rom_info["path"]),
+            "--mod-patch", str(patch_path),
+            "--quick-battle", f"{p1_rom_idx_hd},{p2_rom_idx_hd},6",
+        ]
+        for mid_a in mod_id_args:
+            cli_args.extend(["--mod-id", mid_a])
+        if hd_packs_arg and not use_hd_training:
+            cli_args.extend(["--hd-packs", hd_packs_arg])
+        if use_hd_training:
+            cli_args.extend(["--render-mode", "2", "--debug-hitboxes"])
+
+        helper_code = _make_hd_dll_runner_code(cli_args)
         proc = subprocess.Popen(
-            [sys.executable, "-c", helper_code],
+            [_interactive_python_exe(), "-c", helper_code],
             cwd=str(REPO_DIR),
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            **_visible_win32_popen_kwargs(),
         )
         return {
             "ok": True,
-            "mode": "hd_client",
+            "mode": "hd_training" if use_hd_training else "hd_client",
             "pid": proc.pid,
             "opponent_mod_id": opponent_mod_id,
             "rom_crc32": rom_info["crc32"],
             "patch_bytes": rep["patch_bytes"],
         }
 
-    # Default: BizHawk Training Sandbox (unmodified official ROM + Lua in-RAM MD CART soft-patch!)
-    if not EMU_EXE.exists():
-        raise FileNotFoundError(f"未找到 BizHawk 模拟器: {EMU_EXE}")
+    # Local dev BizHawk Training Sandbox (unmodified official ROM + Lua in-RAM MD CART soft-patch!)
+    if not _has_bizhawk_sandbox():
+        raise FileNotFoundError(f"未找到 BizHawk 模拟器或练功房存档: {EMU_EXE} / {BUILD_STATE}")
     official_ascii_rom = _stage_unmodified_official_rom_ascii(rom_info)
     stage_state = stage_dir / "build_2p.state"
     shutil.copy2(BUILD_STATE, stage_state)
@@ -745,7 +805,7 @@ def launch_playtest(
     proc = subprocess.Popen(
         [str(EMU_EXE), f"--config={cfg}", f"--lua={lua}", str(official_ascii_rom)],
         cwd=str(REPO_DIR),
-        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        **_visible_win32_popen_kwargs(),
     )
     return {
         "ok": True,
@@ -757,15 +817,111 @@ def launch_playtest(
     }
 
 
+def _run_hd_dll_headless_smoke(
+    pid: str,
+    frames: int,
+    rom_info: dict[str, Any],
+    stage_dir: Path,
+    patch_path: Path,
+    rep: dict[str, Any],
+) -> dict[str, Any]:
+    """Native headless OpenGL 3.3 (`yyh_hd.dll`) smoke test — zero BizHawk or external states required!"""
+    if not HD_DLL.is_file():
+        raise FileNotFoundError(f"未找到高清引擎 DLL: {HD_DLL}")
+    p1_slot = int(rep.get("target_slot", 3))
+    p1_rom_idx = ROM_FIGHTER_SLOTS[p1_slot]["rom_idx"]
+    p2_rom_idx = 11 if p1_rom_idx != 11 else 4
+    total_f = max(60, int(frames)) + 290  # include ~285f native intro before live input frames
+
+    # Build simple 2-port input sequence: idle through intro, then walk forward + light/heavy + projectile motion
+    buf = bytearray()
+    for f in range(total_f):
+        p1 = 0
+        if f >= 290:
+            rel = f - 290
+            if rel < 16:
+                p1 = 1 << 7  # RIGHT
+            elif rel < 24:
+                p1 = 1 << 1  # A
+            elif rel < 36:
+                p1 = 1 << 5  # DOWN
+            elif rel < 44:
+                p1 = (1 << 5) | (1 << 7)  # DOWN+RIGHT
+            elif rel < 54:
+                p1 = (1 << 7) | (1 << 0)  # RIGHT+B
+            elif rel % 18 < 6:
+                p1 = 1 << 8  # C
+        buf.extend(struct.pack("<HH", p1, 0))
+
+    rep_bin = stage_dir / "smoke_inputs.bin"
+    rep_bin.write_bytes(bytes(buf))
+    ver_json = stage_dir / "smoke_verify.json"
+    st_dir = REPO_DIR / "hd_client" / "states"
+    st_dir.mkdir(parents=True, exist_ok=True)
+    cfg_p = stage_dir / "smoke_hd.cfg"
+    cfg_lines = [
+        f"rom={rom_info['path']}",
+        f"state_dir={st_dir.resolve()}",
+        "mode=1v1",
+        "replay_mode=1",
+        "rec_ports=2",
+        f"replay_file={rep_bin.resolve()}",
+        f"replay_verify_out={ver_json.resolve()}",
+        f"mod_patch={patch_path.resolve()}",
+        "ai_p1=0",
+        "ai_p2=0",
+        "sound_on=0",
+        "chromeless=1",
+        "zoom=3",
+        f"s0={p1_rom_idx}",
+        "s1=0",
+        "s2=0",
+        f"s3={p2_rom_idx}",
+        "stage=6",
+    ]
+    cfg_p.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+
+    helper = _make_hd_dll_runner_code(["yyh_hd", "--ai-cfg", str(cfg_p)])
+    proc = subprocess.run(
+        [sys.executable, "-c", helper],
+        cwd=str(REPO_DIR),
+        capture_output=True,
+        text=True,
+        timeout=75,
+        check=False,
+    )
+    if proc.returncode != 0 or not ver_json.is_file():
+        return {
+            "ok": False,
+            "engine": "yyh_hd.dll",
+            "error": f"HD 内存冒烟测试失败 (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}",
+        }
+    vdata = json.loads(ver_json.read_text(encoding="utf-8"))
+    fighters = vdata.get("fighters") or []
+    return {
+        "ok": len(fighters) >= 2,
+        "engine": "yyh_hd.dll",
+        "frames": int(vdata.get("total_frames", total_f)),
+        "fighters_active": len(fighters),
+        "crashed": False,
+        "patch_bytes": rep.get("patch_bytes", 0),
+        "rom_crc32": rom_info["crc32"],
+        "zero_rom_modified_on_disk": True,
+    }
+
+
 def run_headless_smoke_test(pid: str, frames: int = 95, base_rom_path: str | None = None) -> dict[str, Any]:
-    """Run automated headless BizHawk verification strictly via UNMODIFIED Official ROM + in-RAM `.yyhpatch`!"""
+    """Run automated headless verification strictly via UNMODIFIED Official ROM + in-RAM `.yyhpatch`!"""
     rom_info = verify_official_rom(base_rom_path)
-    stage_dir = Path(tempfile.gettempdir()) / f"yyh_studio_smoke_{pid}"
+    clean_pid = sanitize_project_id(pid)
+    stage_dir = Path(tempfile.gettempdir()) / f"yyh_studio_smoke_{clean_pid}"
     if stage_dir.exists():
         shutil.rmtree(stage_dir, ignore_errors=True)
     stage_dir.mkdir(parents=True, exist_ok=True)
-    patch_path = stage_dir / f"{pid}.yyhpatch"
+    patch_path = stage_dir / f"{clean_pid}.yyhpatch"
     _, rep = build_runtime_mod_patch_from_project(pid, out_patch_path=patch_path, base_rom_path=rom_info["path"])
+    if HD_DLL.is_file() or not _has_bizhawk_sandbox():
+        return _run_hd_dll_headless_smoke(pid, frames, rom_info, stage_dir, patch_path, rep)
     official_ascii_rom = _stage_unmodified_official_rom_ascii(rom_info)
     stage_state = stage_dir / "build_2p.state"
     shutil.copy2(BUILD_STATE, stage_state)

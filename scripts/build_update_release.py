@@ -45,6 +45,8 @@ UPDATER_PY_PATH = SCRIPTS_DIR / "updater.py"
 ALWAYS_LARGE_EXACT = frozenset({
     "hd_client/bin/genesis_plus_gx_hd.dll",
     "hd_client/bin/SDL2.dll",
+    "hd_client/bin/libgenesis_plus_gx_hd.dylib",
+    "hd_client/bin/libSDL2.dylib",
 })
 ALWAYS_LARGE_EXTS = frozenset({".onnx"})
 
@@ -155,6 +157,8 @@ def _compliance_scan_dist(dist_dir: Path) -> list[str]:
             violations.append(f"Forbidden ROM/savestate file in dist: {rel}")
         if Path(low).suffix == ".exe":
             violations.append(f"Custom .exe violates zero-custom-exe policy: {rel}")
+        if Path(low).suffix == ".lnk":
+            violations.append(f"Local .lnk shortcut must not ship in portable ZIP/update (auto-generated on client launch): {rel}")
         # Scan header for Sega Mega Drive ROM bytes (catches .md / .bin / renamed ROMs)
         if p.stat().st_size >= 512 * 1024:
             with p.open("rb") as f:
@@ -251,6 +255,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     pub_hex = ec.public_key_from_seed(bytes.fromhex(seed_hex)).hex()
 
     # 2. Compliance gate scan
+    if (dist_dir / "emulator").exists():
+        print(
+            "[WARN] Legacy BizHawk directory `emulator/` found inside dist_dir; "
+            "it is excluded from OTA updates and should be omitted from full release ZIPs (~48 MB savings).",
+            file=sys.stderr,
+        )
     violations = _compliance_scan_dist(dist_dir)
     if violations:
         print("[BLOCKED] Compliance Gate FAILED! Refusing to build update release:", file=sys.stderr)
@@ -307,18 +317,22 @@ def cmd_build(args: argparse.Namespace) -> int:
     large_threshold_bytes = int(float(args.large_threshold_mb) * 1024 * 1024)
     core_files, large_files = _collect_managed_files(dist_dir, large_threshold_bytes)
 
-    out_dir = Path(args.out_dir or (ROOT / "release_build" / "update_out" / tag)).resolve()
+    plat = str(getattr(args, "platform", "windows-x64") or "windows-x64").strip().lower()
+    is_win_default = (plat == "windows-x64")
+
+    out_dir = Path(args.out_dir or (ROOT / "release_build" / "update_out" / (tag if is_win_default else f"{tag}-{plat}"))).resolve()
     if out_dir.exists():
         shutil.rmtree(out_dir)
     gh_dir = out_dir / "github_assets"
     r2_dir = out_dir / "r2_site"
     r2_rel_dir = r2_dir / "releases" / tag
-    r2_latest_dir = r2_dir / "latest"
+    r2_latest_dir = (r2_dir / "latest") if is_win_default else (r2_dir / "latest" / plat)
     gh_dir.mkdir(parents=True, exist_ok=True)
     r2_rel_dir.mkdir(parents=True, exist_ok=True)
     r2_latest_dir.mkdir(parents=True, exist_ok=True)
 
-    core_asset_name = f"yyh-ai-{tag}-core.zip"
+    core_asset_name = f"yyh-ai-{tag}-core.zip" if is_win_default else f"yyh-ai-{tag}-{plat}-core.zip"
+    manifest_gh_name = "update_manifest.json" if is_win_default else f"update_manifest_{plat}.json"
     core_zip_path = gh_dir / core_asset_name
     managed_hashes = _build_deterministic_zip(core_files, core_zip_path)
     core_size = core_zip_path.stat().st_size
@@ -410,9 +424,9 @@ def cmd_build(args: argparse.Namespace) -> int:
 
     manifest_json_txt = json.dumps(manifest_signed, ensure_ascii=False, indent=2) + "\n"
     (out_dir / "update_manifest.json").write_text(manifest_json_txt, encoding="utf-8")
-    (gh_dir / "update_manifest.json").write_text(manifest_json_txt, encoding="utf-8")
+    (gh_dir / manifest_gh_name).write_text(manifest_json_txt, encoding="utf-8")
     (r2_latest_dir / "update_manifest.json").write_text(manifest_json_txt, encoding="utf-8")
-    (r2_rel_dir / "update_manifest.json").write_text(manifest_json_txt, encoding="utf-8")
+    (r2_rel_dir / manifest_gh_name).write_text(manifest_json_txt, encoding="utf-8")
 
     # Summary & ready-to-run publish commands
     r2_bucket = str(args.r2_bucket or "<your-r2-bucket>").strip()
@@ -502,7 +516,8 @@ def main() -> int:
     p_src.set_defaults(func=cmd_set_source)
 
     p_bld = sub.add_parser("build", help="Build incremental core patch, diff large files, and sign manifest")
-    p_bld.add_argument("--dist-dir", required=True, help="Path to packaged release_build/dist/YYH-AI-vX.Y.Z-Windows-x64")
+    p_bld.add_argument("--dist-dir", required=True, help="Path to packaged dist folder (e.g. YYH-AI-vX.Y.Z-Windows-x64 or -macOS-arm64)")
+    p_bld.add_argument("--platform", default="windows-x64", help="Target platform slug: windows-x64 (default) or macos-arm64 / macos-x64")
     p_bld.add_argument("--version", default="", help="SemVer version (auto-detected from play_vs_ai.py if omitted)")
     p_bld.add_argument("--tag", default="", help="Release tag (default: v<version>)")
     p_bld.add_argument("--release-date", default="", help="YYYY-MM-DD (default: today)")

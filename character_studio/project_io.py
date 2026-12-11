@@ -33,7 +33,15 @@ except ImportError:
 
 
 def _load_ui_font(size: int = 12) -> ImageFont.ImageFont:
-    for fp in (r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\simhei.ttf", r"C:\Windows\Fonts\arial.ttf"):
+    for fp in (
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\arial.ttf",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ):
         if Path(fp).exists():
             try:
                 return ImageFont.truetype(fp, size)

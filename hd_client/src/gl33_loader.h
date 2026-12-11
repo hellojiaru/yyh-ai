@@ -8,8 +8,23 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <GL/gl.h>
 #include "sdl2_dyn.h"
+
+#ifdef __APPLE__
+#ifndef GL_SILENCE_DEPRECATION
+#define GL_SILENCE_DEPRECATION
+#endif
+#include <OpenGL/gl3.h>
+
+static int gl33_load(SDL2API *sdl) {
+    (void)sdl;
+    return 1;
+}
+#else
+#include <GL/gl.h>
+#ifndef APIENTRY
+#define APIENTRY
+#endif
 
 typedef char GLchar;
 typedef ptrdiff_t GLsizeiptr;
@@ -143,5 +158,6 @@ static int gl33_load(SDL2API *sdl) {
 #undef GL_SYM
     return 1;
 }
+#endif /* __APPLE__ */
 
 #endif /* YYH_GL33_LOADER_H */

@@ -38,6 +38,8 @@ from character_studio.vanilla_decoder import (
 from . import CHAR_MODS_DIR, CHAR_STUDIO_PROJECTS_DIR
 
 YL42_MAGIC = b"YL42"
+YL42_SKIN_MAGIC = b"YS42"
+YL42_SKIN_FLAG = 2
 YL42_HDR_FMT = "<4sIIIII"
 YL42_HDR_SIZE = struct.calcsize(YL42_HDR_FMT)  # 24 bytes
 YL42_POSE_FMT = "<QQHHHHffffffff"
@@ -126,8 +128,8 @@ def parse_yl42_bytes(raw: bytes) -> dict[str, Any]:
     if len(raw) < YL42_HDR_SIZE:
         raise ValueError(f"YL42 文件过短 ({len(raw)} bytes < {YL42_HDR_SIZE})")
     magic, char_bank, count, atlas_w, atlas_h, reserved = struct.unpack_from(YL42_HDR_FMT, raw, 0)
-    if magic != YL42_MAGIC:
-        raise ValueError(f"无效的 YL42 魔数: {magic!r}（应为 b'YL42'）")
+    if magic not in (YL42_MAGIC, YL42_SKIN_MAGIC):
+        raise ValueError(f"无效的 YL42 图集魔数: {magic!r}")
     expected_sz = YL42_HDR_SIZE + count * YL42_POSE_SIZE
     if len(raw) < expected_sz:
         raise ValueError(f"YL42 文件截断: 实际 {len(raw)}B < 期望 {expected_sz}B (count={count})")
@@ -149,7 +151,7 @@ def parse_yl42_bytes(raw: bytes) -> dict[str, Any]:
             "hash_l": f"{hl:016x}",
             "md_w": int(md_w),
             "md_h": int(md_h),
-            "flags": int(flags),
+            "flags": int(flags) | (YL42_SKIN_FLAG if magic == YL42_SKIN_MAGIC else 0),
             "u0": float(u0), "v0": float(v0), "u1": float(u1), "v1": float(v1),
             "atlas_rect": [x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)],
             "off_x": round(float(ox), 4),
@@ -158,7 +160,7 @@ def parse_yl42_bytes(raw: bytes) -> dict[str, Any]:
             "draw_h": round(float(dh), 4),
         })
     return {
-        "magic": "YL42",
+        "magic": magic.decode("ascii"),
         "char_bank": int(char_bank),
         "color_slot": int(reserved & 3),
         "count": int(count),
@@ -178,9 +180,13 @@ def serialize_yl42_bytes(
     color_slot: int = 0,
 ) -> bytes:
     """Serialize header + pose entries into exact C11 `YL42` binary metadata."""
+    skin_count = sum(bool(int(p.get("flags", 1)) & YL42_SKIN_FLAG) for p in poses)
+    if skin_count not in (0, len(poses)):
+        raise ValueError("原版皮肤叠层与整帧替换图不能共用一个图集")
+    magic = YL42_SKIN_MAGIC if skin_count else YL42_MAGIC
     buf = bytearray()
     reserved = int(color_slot) & 3
-    buf.extend(struct.pack(YL42_HDR_FMT, YL42_MAGIC, int(char_bank) & 0xFFFFFFFF, len(poses), int(atlas_w), int(atlas_h), reserved))
+    buf.extend(struct.pack(YL42_HDR_FMT, magic, int(char_bank) & 0xFFFFFFFF, len(poses), int(atlas_w), int(atlas_h), reserved))
     for p in poses:
         hr = int(p["hash_r"], 16) if isinstance(p["hash_r"], str) else int(p["hash_r"])
         hl = int(p["hash_l"], 16) if isinstance(p["hash_l"], str) else int(p["hash_l"])

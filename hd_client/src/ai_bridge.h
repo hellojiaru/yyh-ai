@@ -11,8 +11,7 @@
 #ifndef YYH_AI_BRIDGE_H
 #define YYH_AI_BRIDGE_H
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "platform_compat.h"
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -68,6 +67,7 @@ typedef struct {
     int      test_frames;
     char     test_shot_out[1024];
     int      zoom;
+    int      initial_render_mode; /* -1=default (HD-2D), 0=HD-2D, 1=CRT, 2=Raw Pixel */
     int      s0, s1, s2, s3;  /* 0=random, 1..11=char index for M68K slots 0..3 */
     int      stage;           /* -1=random, 0..14 even */
     unsigned seed;
@@ -144,12 +144,12 @@ typedef struct {
 
     /* Optional live-reload controls sidecar file (hot-reloaded when user clicks Save & Apply mid-session!) */
     char     live_keys_path_utf8[1024];
-    FILETIME live_keys_mtime;
+    uint64_t live_keys_mtime;
     bool     has_live_keys_mtime;
     int      live_keys_poll_div;
 
-    /* Winsock2 TCP connection */
-    SOCKET   sock;
+    /* TCP connection (WinSock2 / POSIX) */
+    yyh_sock_t sock;
     bool     wsa_init;
 
     /* Match & Lockstep Runtime State */
@@ -235,8 +235,9 @@ static int bizhawk_key_to_scancode(const char *name) {
     return 0;
 }
 
-/* Map BizHawk key name -> Win32 Virtual-Key code (for IME-proof hardware GetAsyncKeyState polling!) */
+/* Map BizHawk key name -> Win32 Virtual-Key code (for IME-proof hardware GetAsyncKeyState polling on Windows; 0 on POSIX) */
 static int bizhawk_key_to_vk(const char *name) {
+#ifdef _WIN32
     if (!name || !name[0]) return 0;
     if (strlen(name) == 1) {
         char c = (char)toupper((unsigned char)name[0]);
@@ -278,6 +279,10 @@ static int bizhawk_key_to_vk(const char *name) {
         if (_stricmp(name, tbl[i].k) == 0) return tbl[i].vk;
     }
     return 0;
+#else
+    (void)name;
+    return 0;
+#endif
 }
 
 static int parse_act_name(const char *s) {
@@ -338,37 +343,21 @@ static bool eval_pad_tokens(SDL2API *sdl, SDL_GameController *gc, const char *sp
     return false;
 }
 
-/* Open file whose path may be UTF-8 or Windows ACP (safe for Chinese Windows usernames in %TEMP%!) */
-static FILE *fopen_utf8_or_acp(const char *path, const wchar_t *mode) {
-    if (!path || !path[0]) return NULL;
-    wchar_t wpath[MAX_PATH * 2];
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, MAX_PATH * 2) > 0) {
-        FILE *f = _wfopen(wpath, mode);
-        if (f) return f;
-    }
-    if (MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH * 2) > 0) {
-        return _wfopen(wpath, mode);
-    }
-    return NULL;
+/* Cross-platform UTF-8 (with Windows ACP fallback) file opener & mtime helpers */
+static inline FILE *fopen_utf8_or_acp(const char *path, const char *mode) {
+    return yyh_fopen_utf8(path, mode);
 }
 
-static bool get_file_mtime_utf8_or_acp(const char *path, FILETIME *out_ft) {
-    if (!path || !path[0] || !out_ft) return false;
-    wchar_t wpath[MAX_PATH * 2];
-    WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, MAX_PATH * 2) > 0) {
-        if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
-            *out_ft = fad.ftLastWriteTime;
-            return true;
-        }
-    }
-    if (MultiByteToWideChar(CP_ACP, 0, path, -1, wpath, MAX_PATH * 2) > 0) {
-        if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
-            *out_ft = fad.ftLastWriteTime;
-            return true;
-        }
-    }
-    return false;
+static inline bool get_file_mtime_utf8_or_acp(const char *path, uint64_t *out_mt) {
+    return yyh_file_mtime_u64(path, out_mt);
+}
+
+static inline int yyh_parse_render_mode_str(const char *v) {
+    if (!v || !v[0]) return -1;
+    if (_stricmp(v, "hd") == 0 || _stricmp(v, "hd2d") == 0 || strcmp(v, "0") == 0) return 0;
+    if (_stricmp(v, "crt") == 0 || _stricmp(v, "pvm") == 0 || strcmp(v, "1") == 0) return 1;
+    if (_stricmp(v, "raw") == 0 || _stricmp(v, "pixel") == 0 || _stricmp(v, "classic") == 0 || strcmp(v, "2") == 0) return 2;
+    return -1;
 }
 
 typedef struct {
@@ -440,14 +429,12 @@ static bool ai_check_live_controls_reload(bool force) {
         if ((++g_ai.live_keys_poll_div) < 30) return false;
         g_ai.live_keys_poll_div = 0;
     }
-    FILETIME ft;
+    uint64_t ft = 0;
     if (!get_file_mtime_utf8_or_acp(g_ai.live_keys_path_utf8, &ft)) return false;
-    if (!force && g_ai.has_live_keys_mtime &&
-        ft.dwLowDateTime == g_ai.live_keys_mtime.dwLowDateTime &&
-        ft.dwHighDateTime == g_ai.live_keys_mtime.dwHighDateTime) {
+    if (!force && g_ai.has_live_keys_mtime && ft == g_ai.live_keys_mtime) {
         return false;
     }
-    FILE *f = fopen_utf8_or_acp(g_ai.live_keys_path_utf8, L"rb");
+    FILE *f = fopen_utf8_or_acp(g_ai.live_keys_path_utf8, "rb");
     if (!f) return false;
 
     LiveControlSnapshot snap;
@@ -532,9 +519,10 @@ static void ai_sync_live_from_builder(void) {
 
 static bool ai_load_cfg_file(const char *path) {
     memset(&g_ai, 0, sizeof(g_ai));
-    g_ai.sock = INVALID_SOCKET;
+    g_ai.sock = YYH_INVALID_SOCKET;
     g_ai.sound_on = true;
     g_ai.zoom = 4;
+    g_ai.initial_render_mode = -1;
     g_ai.stage = -1;
     g_ai.toggle_port = 2;
     g_ai.rom_diff = 6; /* Default: SUPER (highest official difficulty) */
@@ -550,7 +538,7 @@ static bool ai_load_cfg_file(const char *path) {
     strcpy(g_ai.lang, "zh");
     strcpy(g_ai.crowd_ai_badge, "V1.5");
 
-    FILE *f = fopen_utf8_or_acp(path, L"rb");
+    FILE *f = fopen_utf8_or_acp(path, "rb");
     if (!f) {
         fprintf(stderr, "[YYH-HD] Failed to open AI cfg: %s\n", path);
         return false;
@@ -596,6 +584,7 @@ static bool ai_load_cfg_file(const char *path) {
             if (ms >= 1 && ms <= 11) strncpy(g_ai.mod_id_utf8[ms], v, sizeof(g_ai.mod_id_utf8[0]) - 1);
         }
         else if (strcmp(k, "zoom") == 0)          g_ai.zoom = atoi(v);
+        else if (strcmp(k, "render_mode") == 0)   g_ai.initial_render_mode = yyh_parse_render_mode_str(v);
         else if (strcmp(k, "s0") == 0)            g_ai.s0 = atoi(v);
         else if (strcmp(k, "s1") == 0)            g_ai.s1 = atoi(v);
         else if (strcmp(k, "s2") == 0)            g_ai.s2 = atoi(v);
@@ -667,7 +656,7 @@ static bool ai_load_cfg_file(const char *path) {
     if (g_ai.zoom > 4) g_ai.zoom = 4;
     if (g_ai.rom_diff != 0 && g_ai.rom_diff != 2 && g_ai.rom_diff != 4 && g_ai.rom_diff != 6)
         g_ai.rom_diff = 6;
-    if (g_ai.seed == 0) g_ai.seed = (unsigned)GetTickCount();
+    if (g_ai.seed == 0) g_ai.seed = (unsigned)yyh_tick_ms();
     srand(g_ai.seed);
     strncpy(g_ai.last_hud, g_ai.hud_label, sizeof(g_ai.last_hud) - 1);
 
@@ -728,7 +717,7 @@ static bool ai_load_cfg_file(const char *path) {
     g_ai.menu_entry_seen = g_ai.compat_manual;
     ai_sync_live_from_builder();
     if (g_ai.live_keys_path_utf8[0]) {
-        FILETIME ft;
+        uint64_t ft = 0;
         if (get_file_mtime_utf8_or_acp(g_ai.live_keys_path_utf8, &ft)) {
             g_ai.live_keys_mtime = ft;
             g_ai.has_live_keys_mtime = true;
@@ -739,39 +728,36 @@ static bool ai_load_cfg_file(const char *path) {
 }
 
 static void ai_socket_drop_conn(void) {
-    if (g_ai.sock != INVALID_SOCKET && g_ai.sock != 0) {
-        closesocket(g_ai.sock);
+    if (yyh_sock_is_valid(g_ai.sock)) {
+        yyh_sock_close(g_ai.sock);
     }
-    g_ai.sock = INVALID_SOCKET;
+    g_ai.sock = YYH_INVALID_SOCKET;
 }
 
 static bool ai_socket_connect(void) {
     if (!g_ai.wsa_init) {
-        WSADATA wsa;
-        if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
+        if (!yyh_net_startup()) return false;
         g_ai.wsa_init = true;
     }
     ai_socket_drop_conn();
 
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return false;
+    yyh_sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == YYH_INVALID_SOCKET) return false;
     int nodelay = 1;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
-    BOOL keepalive = TRUE;
+    int keepalive = 1;
     setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, (const char *)&keepalive, sizeof(keepalive));
-    DWORD timeout_ms = 15000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout_ms, sizeof(timeout_ms));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout_ms, sizeof(timeout_ms));
+    yyh_sock_set_timeout_ms(s, 15000);
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port   = htons((u_short)g_ai.port);
+    addr.sin_port   = htons((uint16_t)g_ai.port);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 
     if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        fprintf(stderr, "[YYH-HD] Failed connecting AI TCP socket 127.0.0.1:%d (err=%d)\n", g_ai.port, WSAGetLastError());
-        closesocket(s);
+        fprintf(stderr, "[YYH-HD] Failed connecting AI TCP socket 127.0.0.1:%d (err=%d)\n", g_ai.port, yyh_sock_last_error());
+        yyh_sock_close(s);
         return false;
     }
     g_ai.sock = s;
@@ -781,7 +767,7 @@ static bool ai_socket_connect(void) {
 static void ai_socket_close(void) {
     ai_socket_drop_conn();
     if (g_ai.wsa_init) {
-        WSACleanup();
+        yyh_net_cleanup();
         g_ai.wsa_init = false;
     }
     free(g_ai.builder_state_buf);
@@ -795,7 +781,7 @@ static void ai_socket_close(void) {
 static bool ai_send_all(const char *buf, int len) {
     int sent = 0;
     while (sent < len) {
-        int n = send(g_ai.sock, buf + sent, len - sent, 0);
+        int n = (int)send(g_ai.sock, buf + sent, (size_t)(len - sent), 0);
         if (n <= 0) return false;
         sent += n;
     }
@@ -805,7 +791,7 @@ static bool ai_send_all(const char *buf, int len) {
 static bool ai_recv_all(char *buf, int len) {
     int got = 0;
     while (got < len) {
-        int n = recv(g_ai.sock, buf + got, len - got, 0);
+        int n = (int)recv(g_ai.sock, buf + got, (size_t)(len - got), 0);
         if (n <= 0) return false;
         got += n;
     }
@@ -814,7 +800,7 @@ static bool ai_recv_all(char *buf, int len) {
 
 /* Framed request-response: "<len> <json>" in both directions */
 static bool ai_send_recv(const char *json_payload, char *resp_buf, int resp_cap) {
-    if (g_ai.sock == INVALID_SOCKET) return false;
+    if (!yyh_sock_is_valid(g_ai.sock)) return false;
     int plen = (int)strlen(json_payload);
     char hdr[32];
     int hlen = snprintf(hdr, sizeof(hdr), "%d ", plen);

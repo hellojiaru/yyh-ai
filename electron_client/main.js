@@ -6,7 +6,14 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 
+const IS_MAC = process.platform === "darwin";
+const IS_WIN = process.platform === "win32";
 const IS_DEV = process.argv.includes("--dev");
+const APP_USER_MODEL_ID = "com.yyhai.desktop";
+const SHORTCUT_NAME = "YYH-AI 3.0";
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
 const CLI_DEFAULT_LANG = (() => {
   const idx = process.argv.indexOf("--lang");
   if (idx !== -1 && process.argv[idx + 1]) {
@@ -26,6 +33,30 @@ let isQuitting = false;
 const studioViews = new Map();
 let activeStudioKey = null;
 let lastStudioBounds = { x: 92, y: 46, width: 1200, height: 760 };
+let currentLang = CLI_DEFAULT_LANG || "";
+
+function resolveLang(override) {
+  const v = String(override || currentLang || "").toLowerCase();
+  if (v === "en" || v === "zh") return v;
+  try {
+    const loc = String(app.getLocale() || "").toLowerCase();
+    return loc.startsWith("zh") ? "zh" : "en";
+  } catch (_) {
+    return "en";
+  }
+}
+
+function isEnLang(override) {
+  return resolveLang(override) === "en";
+}
+
+function pushLangToStudioView(entry, lang) {
+  if (!entry?.view || entry.view.webContents.isDestroyed()) return;
+  const lg = resolveLang(lang);
+  entry.view.webContents
+    .executeJavaScript(`window.__yyhSetLang && window.__yyhSetLang(${JSON.stringify(lg)});`)
+    .catch(() => {});
+}
 
 function resolveRepoRoot() {
   const candidates = [
@@ -42,17 +73,178 @@ function resolveRepoRoot() {
 }
 
 function findPythonExecutable() {
-  const candidates = [
-    path.join(REPO_ROOT, "runtime", "python.exe"),
-    "C:\\Python312\\python.exe",
+  if (IS_WIN) {
+    const candidates = [
+      path.join(REPO_ROOT, "runtime", "python.exe"),
+      "C:\\Python312\\python.exe",
+      "python",
+    ];
+    for (const c of candidates) {
+      if (c === "python" || fs.existsSync(c)) {
+        return c;
+      }
+    }
+    return "python";
+  }
+  const unixCandidates = [
+    path.join(REPO_ROOT, "runtime", "bin", "python3"),
+    path.join(REPO_ROOT, "runtime", "bin", "python"),
+    path.join(REPO_ROOT, ".venv", "bin", "python3"),
+    "/opt/homebrew/bin/python3",
+    "/usr/local/bin/python3",
+    "python3",
     "python",
   ];
-  for (const c of candidates) {
-    if (c === "python" || fs.existsSync(c)) {
+  for (const c of unixCandidates) {
+    if (c === "python3" || c === "python" || fs.existsSync(c)) {
       return c;
     }
   }
-  return "python";
+  return "python3";
+}
+
+// ---- Native Windows Icon Shortcut Manager (Zero Custom .exe) ----------------
+function resolveElectronExe() {
+  const bundled = path.join(
+    REPO_ROOT,
+    "electron_client",
+    "node_modules",
+    "electron",
+    "dist",
+    "electron.exe"
+  );
+  if (fs.existsSync(bundled)) return bundled;
+  return process.execPath;
+}
+
+function resolveShortcutIcon() {
+  const candidates = [
+    path.join(REPO_ROOT, "electron_client", "assets", "app_icon.ico"),
+    path.join(REPO_ROOT, "hd_client", "assets", "yyh_icon.ico"),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || "";
+}
+
+function getShortcutPaths() {
+  const fileName = `${SHORTCUT_NAME}.lnk`;
+  const rootPath = path.join(REPO_ROOT, fileName);
+  let desktopPath = "";
+  try {
+    desktopPath = path.join(app.getPath("desktop"), fileName);
+  } catch (_) {}
+  return { rootPath, desktopPath, fileName };
+}
+
+function buildShortcutDetails() {
+  const target = resolveElectronExe();
+  const electronDir = path.join(REPO_ROOT, "electron_client");
+  const icon = resolveShortcutIcon();
+  const details = {
+    target,
+    args: `"${electronDir}"`,
+    cwd: electronDir,
+    description: "YYH-AI 3.0 — Yu Yu Hakusho: Makyou Toitsusen Unified Client",
+    appUserModelId: APP_USER_MODEL_ID,
+  };
+  if (icon) {
+    details.icon = icon;
+    details.iconIndex = 0;
+  }
+  return details;
+}
+
+function normWinStr(s) {
+  return String(s || "").trim().replace(/\//g, "\\").toLowerCase();
+}
+
+function shortcutMatches(existing, expected) {
+  if (!existing || !expected) return false;
+  if (normWinStr(existing.target) !== normWinStr(expected.target)) return false;
+  if (normWinStr(existing.args) !== normWinStr(expected.args)) return false;
+  if (normWinStr(existing.cwd) !== normWinStr(expected.cwd)) return false;
+  if ((expected.icon || "") && normWinStr(existing.icon) !== normWinStr(expected.icon)) return false;
+  if (String(existing.appUserModelId || "") !== String(expected.appUserModelId || "")) return false;
+  return true;
+}
+
+function isOwnedYyhShortcut(existing) {
+  if (!existing) return false;
+  if (String(existing.appUserModelId || "") === APP_USER_MODEL_ID) return true;
+  const t = normWinStr(existing.target);
+  const a = normWinStr(existing.args);
+  return t.endsWith("\\electron.exe") && a.includes("electron_client");
+}
+
+function writeNativeShortcut(shortcutPath, { onlyIfChanged = false } = {}) {
+  if (process.platform !== "win32" || !shortcutPath) {
+    return { ok: false, supported: false, error: "Windows only" };
+  }
+  const details = buildShortcutDetails();
+  try {
+    if (onlyIfChanged && fs.existsSync(shortcutPath)) {
+      try {
+        const cur = shell.readShortcutLink(shortcutPath);
+        if (shortcutMatches(cur, details)) {
+          return { ok: true, supported: true, path: shortcutPath, changed: false };
+        }
+      } catch (_) {}
+    }
+    const ok = shell.writeShortcutLink(shortcutPath, "create", details);
+    return {
+      ok: Boolean(ok),
+      supported: true,
+      path: shortcutPath,
+      changed: Boolean(ok),
+      error: ok ? "" : "shell.writeShortcutLink returned false",
+    };
+  } catch (err) {
+    return { ok: false, supported: true, path: shortcutPath, error: String(err?.message || err) };
+  }
+}
+
+function getShortcutStatus() {
+  const supported = process.platform === "win32";
+  const { rootPath, desktopPath, fileName } = getShortcutPaths();
+  const details = supported ? buildShortcutDetails() : null;
+  let rootExists = false;
+  let desktopExists = false;
+  let desktopUpToDate = false;
+  if (supported) {
+    rootExists = Boolean(rootPath && fs.existsSync(rootPath));
+    desktopExists = Boolean(desktopPath && fs.existsSync(desktopPath));
+    if (desktopExists && details) {
+      try {
+        desktopUpToDate = shortcutMatches(shell.readShortcutLink(desktopPath), details);
+      } catch (_) {}
+    }
+  }
+  return {
+    supported,
+    name: SHORTCUT_NAME,
+    fileName,
+    rootPath,
+    rootExists,
+    desktopPath,
+    desktopExists,
+    desktopUpToDate,
+    hasIcon: Boolean(details?.icon),
+  };
+}
+
+function syncRootAndExistingDesktopShortcuts() {
+  if (process.platform !== "win32") return;
+  const { rootPath, desktopPath } = getShortcutPaths();
+  // Strategy A: always ensure/refresh root folder icon shortcut silently on launch
+  writeNativeShortcut(rootPath, { onlyIfChanged: true });
+  // Never create Desktop shortcut unasked; only auto-repair if player already created one and moved folder
+  if (desktopPath && fs.existsSync(desktopPath)) {
+    try {
+      const cur = shell.readShortcutLink(desktopPath);
+      if (isOwnedYyhShortcut(cur)) {
+        writeNativeShortcut(desktopPath, { onlyIfChanged: true });
+      }
+    } catch (_) {}
+  }
 }
 
 function startPythonBackend() {
@@ -60,7 +252,7 @@ function startPythonBackend() {
     const pyExe = findPythonExecutable();
     const apiScript = path.join(REPO_ROOT, "scripts", "launcher_api.py");
     if (!fs.existsSync(apiScript)) {
-      reject(new Error(`找不到后端脚本: ${apiScript}`));
+      reject(new Error(isEnLang() ? `Backend script not found: ${apiScript}` : `找不到后端脚本: ${apiScript}`));
       return;
     }
 
@@ -84,7 +276,7 @@ function startPythonBackend() {
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        reject(new Error(`Python 后端启动超时 (15s)\n${stderrTail}`));
+        reject(new Error(isEnLang() ? `Python backend startup timed out (15s)\n${stderrTail}` : `Python 后端启动超时 (15s)\n${stderrTail}`));
       }
     }, 15000);
 
@@ -122,7 +314,7 @@ function startPythonBackend() {
       if (!settled) {
         settled = true;
         clearTimeout(timer);
-        reject(new Error(`Python 后端提前退出 (code=${code})\n${stderrTail}`));
+        reject(new Error(isEnLang() ? `Python backend exited prematurely (code=${code})\n${stderrTail}` : `Python 后端提前退出 (code=${code})\n${stderrTail}`));
       }
     });
 
@@ -220,7 +412,7 @@ function hideAllStudioViews() {
   activeStudioKey = null;
 }
 
-function createStudioView(studioKey, url, port) {
+function createStudioView(studioKey, url, port, lang) {
   const view = new WebContentsView({
     webPreferences: {
       contextIsolation: true,
@@ -251,7 +443,9 @@ function createStudioView(studioKey, url, port) {
     });
   });
 
-  const embedUrl = url.includes("?") ? `${url}&embedded=1` : `${url}?embedded=1`;
+  const lg = resolveLang(lang);
+  const sep = url.includes("?") ? "&" : "?";
+  const embedUrl = `${url}${sep}embedded=1&lang=${encodeURIComponent(lg)}`;
   view.webContents.loadURL(embedUrl);
   const entry = { view, url, port, zoom: 1.0 };
   studioViews.set(studioKey, entry);
@@ -259,20 +453,64 @@ function createStudioView(studioKey, url, port) {
 }
 
 function createMainWindow() {
-  Menu.setApplicationMenu(null);
+  if (IS_MAC) {
+    // Preserve native macOS Edit/App shortcuts (Cmd+C/V/X/A/Z/Q) inside launcher & embedded Studios
+    const template = [
+      {
+        label: app.name,
+        submenu: [
+          { role: "about" },
+          { type: "separator" },
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          { type: "separator" },
+          { role: "quit" },
+        ],
+      },
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          { type: "separator" },
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+        ],
+      },
+      {
+        label: "Window",
+        submenu: [
+          { role: "minimize" },
+          { role: "zoom" },
+          { role: "close" },
+        ],
+      },
+    ];
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+  } else {
+    Menu.setApplicationMenu(null);
+  }
 
-  const icoCandidates = [
-    path.join(__dirname, "assets", "app_icon.ico"),
-    path.join(__dirname, "assets", "app_icon.png"),
-    path.join(REPO_ROOT, "hd_client", "assets", "yyh_icon.ico"),
-  ];
+  const icoCandidates = IS_MAC
+    ? [
+        path.join(__dirname, "assets", "app_icon_512.png"),
+        path.join(__dirname, "assets", "app_icon.png"),
+        path.join(REPO_ROOT, "hd_client", "assets", "yyh_icon.png"),
+      ]
+    : [
+        path.join(__dirname, "assets", "app_icon.ico"),
+        path.join(__dirname, "assets", "app_icon.png"),
+        path.join(REPO_ROOT, "hd_client", "assets", "yyh_icon.ico"),
+      ];
   const icoPath = icoCandidates.find((p) => fs.existsSync(p));
-  mainWindow = new BrowserWindow({
+  const winOpts = {
     width: 1360,
     height: 840,
     minWidth: 1080,
     minHeight: 680,
-    frame: false,
     backgroundColor: "#070512",
     show: false,
     icon: icoPath || undefined,
@@ -281,8 +519,16 @@ function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      backgroundThrottling: false,
     },
-  });
+  };
+  if (IS_MAC) {
+    winOpts.titleBarStyle = "hiddenInset";
+    winOpts.trafficLightPosition = { x: 14, y: 15 };
+  } else {
+    winOpts.frame = false;
+  }
+  mainWindow = new BrowserWindow(winOpts);
 
   mainWindow.once("ready-to-show", () => {
     mainWindow.show();
@@ -330,6 +576,7 @@ function registerIpcHandlers() {
   ipcMain.handle("app:get-api-config", () => ({
     ...apiConfig,
     isElectron: true,
+    platform: process.platform,
     repoRoot: REPO_ROOT,
     defaultLang: CLI_DEFAULT_LANG,
   }));
@@ -354,9 +601,11 @@ function registerIpcHandlers() {
   ipcMain.handle("win:is-maximized", () => Boolean(mainWindow?.isMaximized()));
   ipcMain.handle("win:close", () => mainWindow?.close());
 
-  ipcMain.handle("dialog:pick-rom", async () => {
+  ipcMain.handle("dialog:pick-rom", async (_ev, lang) => {
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: "选择《幽游白书：魔强统一战》原版 ROM 文件",
+      title: isEnLang(lang)
+        ? "Select Official Yu Yu Hakusho: Makyou Toitsusen MD ROM"
+        : "选择《幽游白书：魔强统一战》原版 ROM 文件",
       defaultPath: path.join(REPO_ROOT, "roms"),
       properties: ["openFile"],
       filters: [
@@ -368,9 +617,11 @@ function registerIpcHandlers() {
     return res.filePaths[0];
   });
 
-  ipcMain.handle("dialog:pick-mod", async () => {
+  ipcMain.handle("dialog:pick-mod", async (_ev, lang) => {
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: "导入角色 Mod / 地图 Mod / HD 高清资源包",
+      title: isEnLang(lang)
+        ? "Import Character Mod / Stage Mod / HD Pack"
+        : "导入角色 Mod / 地图 Mod / HD 高清资源包",
       properties: ["openFile"],
       filters: [
         { name: "YYH Mods & Packs", extensions: ["yyhchar", "yyhstage", "yyhpack", "zip"] },
@@ -396,18 +647,56 @@ function registerIpcHandlers() {
     return true;
   });
 
+  // ---- Native Windows Icon Shortcut IPC ----
+  ipcMain.handle("shortcut:status", () => getShortcutStatus());
+  ipcMain.handle("shortcut:create-desktop", () => {
+    const { rootPath, desktopPath } = getShortcutPaths();
+    writeNativeShortcut(rootPath, { onlyIfChanged: true });
+    const res = writeNativeShortcut(desktopPath, { onlyIfChanged: false });
+    return { ...res, status: getShortcutStatus() };
+  });
+  ipcMain.handle("shortcut:ensure-root", () => {
+    const { rootPath } = getShortcutPaths();
+    const res = writeNativeShortcut(rootPath, { onlyIfChanged: false });
+    return { ...res, status: getShortcutStatus() };
+  });
+  ipcMain.handle("shortcut:reveal-root", () => {
+    const { rootPath } = getShortcutPaths();
+    if (process.platform === "win32" && rootPath) {
+      writeNativeShortcut(rootPath, { onlyIfChanged: true });
+      if (fs.existsSync(rootPath)) {
+        shell.showItemInFolder(rootPath);
+        return { ok: true, path: rootPath, status: getShortcutStatus() };
+      }
+    }
+    return { ok: false, path: rootPath, status: getShortcutStatus() };
+  });
+
   // ---- Multi-Studio Isolated WebContentsView IPC ----
-  ipcMain.handle("studio:open", async (_ev, studioKey, boundsHint) => {
+  ipcMain.handle("studio:open", async (_ev, studioKey, boundsHint, lang) => {
+    if (lang === "en" || lang === "zh") currentLang = lang;
     const res = await apiPost("/api/v1/studios/ensure", { studio: studioKey });
     if (!res || !res.ok) {
-      return { ok: false, error: res?.error || "启动工坊失败" };
+      return { ok: false, error: res?.error || (isEnLang(lang) ? "Failed to start Studio" : "启动工坊失败") };
     }
     let entry = studioViews.get(studioKey);
     if (!entry) {
-      entry = createStudioView(studioKey, res.url, res.port);
+      entry = createStudioView(studioKey, res.url, res.port, currentLang);
+    } else {
+      pushLangToStudioView(entry, currentLang);
     }
     attachStudioView(studioKey, boundsHint);
     return { ok: true, studio: studioKey, url: entry.url, port: entry.port, zoom: entry.zoom };
+  });
+
+  ipcMain.handle("studio:set-lang", (_ev, lang) => {
+    if (lang === "en" || lang === "zh") {
+      currentLang = lang;
+      for (const entry of studioViews.values()) {
+        pushLangToStudioView(entry, currentLang);
+      }
+    }
+    return { ok: true, lang: resolveLang() };
   });
 
   ipcMain.handle("studio:hide-all", () => {
@@ -443,7 +732,10 @@ function registerIpcHandlers() {
 
   ipcMain.handle("studio:open-external", (_ev, studioKey) => {
     const entry = studioViews.get(studioKey);
-    if (entry?.url) shell.openExternal(entry.url);
+    if (entry?.url) {
+      const sep = entry.url.includes("?") ? "&" : "?";
+      shell.openExternal(`${entry.url}${sep}lang=${encodeURIComponent(resolveLang())}`);
+    }
     return { ok: Boolean(entry) };
   });
 
@@ -488,8 +780,13 @@ async function shutdownBackendGracefully() {
   } catch (_) {}
 }
 
-// Single-Instance Lock
-const gotLock = app.requestSingleInstanceLock();
+// Single-Instance Lock (bypassed ONLY when YYH_MULTI_INSTANCE=1 for local dual-client testing)
+const allowMultiInstance = process.env.YYH_MULTI_INSTANCE === "1";
+if (allowMultiInstance) {
+  const suffix = process.env.YYH_PROFILE_TAG || String(process.pid);
+  app.setPath("userData", path.join(app.getPath("temp"), `yyh_client_${suffix}`));
+}
+const gotLock = allowMultiInstance ? true : app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
@@ -502,11 +799,15 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     try {
+      syncRootAndExistingDesktopShortcuts();
       await startPythonBackend();
       registerIpcHandlers();
       createMainWindow();
     } catch (err) {
-      dialog.showErrorBox("幽游白书统一客户端启动失败", String(err?.stack || err));
+      dialog.showErrorBox(
+        isEnLang() ? "YYH-AI Desktop Client Startup Failed" : "幽游白书统一客户端启动失败",
+        String(err?.stack || err)
+      );
       app.quit();
     }
   });
@@ -518,6 +819,14 @@ if (!gotLock) {
     hideAllStudioViews();
     await shutdownBackendGracefully();
     app.exit(0);
+  });
+
+  app.on("activate", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
   });
 
   app.on("window-all-closed", () => {

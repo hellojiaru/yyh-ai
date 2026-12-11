@@ -581,7 +581,7 @@
       ctx.fillStyle = "#64748b";
       ctx.font = "14px Segoe UI";
       ctx.textAlign = "center";
-      ctx.fillText("请在左侧选择或导入角色与动作帧", W / 2, H / 2);
+      ctx.fillText(window.__yyhTr ? window.__yyhTr("请在左侧选择或导入角色与动作帧") : "请在左侧选择或导入角色与动作帧", W / 2, H / 2);
       return;
     }
 
@@ -647,7 +647,8 @@
         ctx.setLineDash([]);
         ctx.fillStyle = "#38bdf8";
         ctx.font = "11px Consolas, monospace";
-        ctx.fillText(`参照身高 ${state.rulerSlug} (${rl.draw_h.toFixed(1)} MD px)`, Math.min(W - 210, rx + 4), Math.max(16, ry - 6));
+        const rulerLabel = `参照身高 ${state.rulerSlug} (${rl.draw_h.toFixed(1)} MD px)`;
+        ctx.fillText(window.__yyhTr ? window.__yyhTr(rulerLabel) : rulerLabel, Math.min(W - 210, rx + 4), Math.max(16, ry - 6));
         ctx.restore();
       }
     }
@@ -1149,13 +1150,95 @@
     if ($("apmSectionTitle")) $("apmSectionTitle").textContent = `🎯 仅针对当前板块：${info.name}`;
   }
 
+  const HD_TAB_INFO_EN = {
+    fighters: {
+      name: "Fighters L4",
+      focus: "Export numbered 4×4 reference grids for any of the 11 vanilla fighters or custom .yyhchar fighters (custom:<mod_id>), lock Sheet 1 cel-anime ink & shading before scaling up, call /poses/import-sheet (edge_inset=6, strip_bg='auto', use_ref_key=true for white-safe defringe + 1:1 foot-lock), then run batch-calibrate or 1-click 2P–4P alt color skins as needed",
+    },
+    portraits: {
+      name: "Portraits L3",
+      focus: "Draw or replace 256×256 RGBA HD battle portraits (classic right-facing bust matching 1990s cel-anime linework), import via POST /fighters/{fkey}/portrait, and verify in live select/combat HUD",
+    },
+    stages: {
+      name: "Stages L3",
+      focus: "Craft or refine 2048×1024 dual-plane HD layers for the 8 vanilla stages (Plane B seamless RGB far layer + Plane A transparent-sky RGBA foreground), run seamless/strip_white/grade, and verify in seam & safe-zone view",
+    },
+    diff: {
+      name: "Audit & Diff",
+      focus: "Run GET /audit (5-dimension score ≥ 85, white fringe < 5%, 0 hard errors) and GET /diff, and inspect /contact-sheet.png frame-by-frame for haloing, limb clipping, and height consistency",
+    },
+    publish: {
+      name: "Publish / API",
+      focus: "Run POST /playtest in real OpenGL 3.3 yyh_hd.dll (auto-stacking active base packs) to capture idle & special shots proving l4_hits[0]==true, then export/install a Full or Lightweight Patch .yyhpack to hd_packs/",
+    },
+  };
+
   function buildHdAgentPrompt(preset = "auto") {
+    const isEn = window.__yyhGetLang?.() === "en";
     const base = window.location.origin;
     const pid = state.pid || "my_hd_pack";
     const fkey = state.fkey || "custom:my_fighter";
-    const tabInfo = HD_TAB_INFO[state.activeTab] || HD_TAB_INFO.fighters;
+    const tabInfo = (isEn ? HD_TAB_INFO_EN : HD_TAB_INFO)[state.activeTab] || (isEn ? HD_TAB_INFO_EN.fighters : HD_TAB_INFO.fighters);
     const isRemix = Boolean(state.project?.meta?.source_pack_id || state.project?.source_pack_id);
     const mode = preset === "auto" ? (isRemix ? "remix_patch" : "custom_hd") : preset;
+
+    if (isEn) {
+      if (mode === "remix_patch") {
+        return [
+          `Act as my AI Agent for Yu Yu Hakusho: Makyou Toitsusen — HD Pack Studio to [import an existing HD pack, refine targeted assets, and export a lightweight incremental Patch Pack (.yyhpack)].`,
+          ``,
+          `1. Service Discovery & Rules (Read First):`,
+          `- HD Pack Studio URL: ${base} (first call GET ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json, ${base}/api/v1/catalog; locally you can use \`from hd_studio.studio_client import HDStudioClient; api = HDStudioClient("${base}")\`)`,
+          `- If present in workspace, read: .agents/skills/yyh-hd-pack-creator/SKILL.md`,
+          `- Compliance red line: Never modify original .md ROMs or package raw ROM reference images into exported .yyhpack files.`,
+          `- Active context: Project "${pid}" · Fighter Key "${fkey}" · Active Tab [${tabInfo.name}]`,
+          ``,
+          `2. Remix Patch Workflow & Verification Gates:`,
+          `- If not yet unpacked, check installed_hd_packs in /catalog and call POST /api/v1/projects/import-pack (e.g., yyh_hd_complete_v2).`,
+          `- Refine target frames/portraits/stages with replacement art, defringe, color grading, or foot/scale calibration (auto_calibrate / batch-calibrate).`,
+          `- Must pass: GET /diff, GET /audit (≥85/100, 0 hard errors), visual check of /contact-sheet.png?only_modified=1, and POST /playtest (mode="patch" headless OpenGL 3.3 verifying l4_hits[0]==true), then export/install with mode="patch" (in-game Ctrl+F7 hot-reload).`,
+          ``,
+          `[Specific fighters / frames / stages I want to refine:]`,
+        ].join("\n");
+      }
+      if (mode === "section") {
+        const targetCtx = state.activeTab === "stages"
+          ? `Active Stage: Stage ${String(state.stageId).padStart(2, "0")}`
+          : `Fighter Key: ${fkey}${state.poseId ? ` · Frame: ${state.poseId}` : ""}`;
+        return [
+          `Act as my YYH HD Pack Studio AI Agent focused on the [${tabInfo.name}] tab.`,
+          ``,
+          `1. Studio Connection & Context:`,
+          `- HD Pack Studio URL: ${base} (first read GET ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json, ${base}/api/v1/catalog)`,
+          `- Target project: ${pid} · ${targetCtx}`,
+          `- Skill reference: .agents/skills/yyh-hd-pack-creator/SKILL.md`,
+          `- Compliance red line: Zero copyrighted ROM assets; never touch original ROMs or embed reference grids into .yyhpack.`,
+          ``,
+          `2. Focus Tasks for This Tab:`,
+          `- ${tabInfo.focus}.`,
+          `- Provide verification evidence via /audit (≥85/100), /contact-sheet.png, and /playtest OpenGL 3.3 live capture; if any local tool/asset is missing, finish all reachable steps and report what is missing.`,
+          ``,
+          `[Specific edits I want in this section:]`,
+        ].join("\n");
+      }
+      return [
+        `Act as my AI Agent for Yu Yu Hakusho: Makyou Toitsusen — HD Pack Studio to create an [L4 Cel-Anime HD Pack (.yyhpack)] (supports all 11 vanilla fighters and any custom .yyhchar fighter).`,
+        ``,
+        `1. Service Discovery & Rules (Read First):`,
+        `- HD Pack Studio URL: ${base} (first call GET ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json, ${base}/api/v1/catalog; locally you can use \`from hd_studio.studio_client import HDStudioClient; api = HDStudioClient("${base}")\`)`,
+        `- If present in workspace, read: .agents/skills/yyh-hd-pack-creator/SKILL.md`,
+        `- Compliance red line: Never modify original .md ROMs or bundle reference grids into .yyhpack; custom fighters use fighter_key="custom:<mod_id>" decoupled from ROM slots.`,
+        `- Active context: Project "${pid}" · Fighter Key "${fkey}" · Active Tab [${tabInfo.name}]`,
+        ``,
+        `2. Recommended End-to-End Workflow & Quality Gates:`,
+        `- (1) Export Reference Grids: Call /export-ref-grids to export numbered 4×4 pose grids and 256×256 portrait refs.`,
+        `- (2) Lock Style Before Scaling Up: Generate the portrait + Sheet 1 first for my visual approval (1990s cel-anime linework, crisp hard shadows, accurate details), then anchor all remaining sheets to Sheet 1 to prevent style drift.`,
+        `- (3) Smart Slicing & Calibration: Import each sheet via /poses/import-sheet (edge_inset=6, strip_bg="auto", use_ref_key=true for white-clothing-safe defringe + 1:1 foot-lock), run batch-calibrate as needed, and optionally derive 2P–4P alt skins via generate-alt-skin.`,
+        `- (4) Triple Verification Delivery: GET /audit (≥85/100, 0 hard errors, white fringe <5%) → inspect /contact-sheet.png → POST /playtest in live OpenGL 3.3 yyh_hd.dll stacked over active packs (confirming l4_hits[0]==true), then export/install .yyhpack (Ctrl+F7 hot-reload).`,
+        ``,
+        `[Fighters / skins / art-style requirements (leave blank to inspect /catalog options first):]`,
+      ].join("\n");
+    }
 
     if (mode === "remix_patch") {
       return [
@@ -1830,6 +1913,16 @@
       toast("✅ 已生成含精确 SHA-256 的 feed.json 片段");
     } catch (err) { toast(err.message, "err"); }
   };
+
+  window.__yyhOnLangChange?.(() => {
+    updateAgentPrompt();
+    try { renderCanvas(); } catch {}
+    const mta = $("txtHdPromptModal");
+    if (mta) {
+      const actBtn = $("hdPromptModalTabs")?.querySelector("[data-mp].active");
+      mta.value = buildHdAgentPrompt(actBtn?.dataset?.mp || "auto");
+    }
+  });
 
   boot().catch((e) => toast(e.message, "err"));
 })();

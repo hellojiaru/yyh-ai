@@ -1046,7 +1046,7 @@
           ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
           ctx.fillStyle = "#ffffff";
           ctx.font = "bold 14px 'Microsoft YaHei', sans-serif";
-          ctx.fillText(g.name, x0 + 6, y0 + 18);
+          ctx.fillText(window.__yyhTr ? window.__yyhTr(g.name) : g.name, x0 + 6, y0 + 18);
           ctx.restore();
         });
       }
@@ -1080,13 +1080,94 @@
   }
 
   // ---- AI Agent Quick-Start Prompt Generator & Copy Controls ----
+  const STAGE_TAB_INFO_EN = {
+    layers: {
+      name: "Stage Canvas",
+      focus: "Follow /api/v1/blueprint.png safe-zone guidelines to generate or upload 2048×1024 dual-plane art (Plane B seamless RGB far background + Plane A RGBA foreground with transparent sky, back lane floor y=686..790, front lane floor y=790..948), and run seamless + strip_sky to remove wrap seams and sky halos",
+    },
+    visual: {
+      name: "Lighting & Weather",
+      focus: "Configure the 9 real-time 60fps GPU weather shaders (embers / rain / snow / petals / spirit_orbs / lightning / sandstorm / matrix_rain / none) and color grading so fighters stay crisp under normal lighting, super dimming, and hit flash",
+    },
+    gimmicks: {
+      name: "Terrain Gimmicks",
+      focus: "Configure global arena physics (dual/single lane, gravity scale, wind, SP/HP regen, starting SP, Red-HP mode, cage walls) and up to 8 real-time 68000 WRAM terrain gimmicks (spirit_well / heal_zone / hazard_burn / jump_pad / lightning_strike / speed_wind / ice_slide / power_altar), ensuring playtest triggers > 0",
+    },
+    audio: {
+      name: "Audio & Base Stage",
+      focus: "Synthesize or upload looping 44.1 kHz stereo WAV battle BGM and set audio mix mode (mix recommended: SMPS-68K precision muting silences vanilla music while keeping 100% of original hit SFX and fighter voices)",
+    },
+    publish: {
+      name: "Audit & Publish",
+      focus: "Pass GET /audit (5-dimension score ≥ 85), run POST /playtest (headless OpenGL 3.3 verification checking tex_b/tex_a & gimmick triggers > 0 plus visual screenshot inspection), then export .yyhstage or install to stage_mods/ (in-game Ctrl+F7 hot-reload)",
+    },
+  };
+
   function buildStageAgentPrompt(preset = "new_stage") {
+    const isEn = window.__yyhGetLang?.() === "en";
     const base = window.location.origin;
     const pid = state.pid || "my_custom_stage";
     const nameZh = ($("inpNameZh")?.value || state.cfg?.meta?.name_zh || state.cfg?.name_zh || "").trim();
-    const projLabel = nameZh && nameZh !== pid ? `"${pid}"（${nameZh}）` : `"${pid}"`;
+    const nameEn = ($("inpNameEn")?.value || state.cfg?.meta?.name_en || state.cfg?.name_en || "").trim();
+    const projLabel = isEn
+      ? (nameEn && nameEn !== pid ? `"${pid}" (${nameEn})` : `"${pid}"`)
+      : (nameZh && nameZh !== pid ? `"${pid}"（${nameZh}）` : `"${pid}"`);
     const tabKey = getActiveStageTab();
-    const tabInfo = STAGE_TAB_INFO[tabKey] || STAGE_TAB_INFO.layers;
+    const tabInfo = (isEn ? STAGE_TAB_INFO_EN : STAGE_TAB_INFO)[tabKey] || (isEn ? STAGE_TAB_INFO_EN.layers : STAGE_TAB_INFO.layers);
+
+    if (isEn) {
+      if (preset === "remix_stage") {
+        return [
+          `Act as my AI Agent for Yu Yu Hakusho: Makyou Toitsusen — Stage Studio to [import and remix an existing .yyhstage arena mod].`,
+          ``,
+          `1. Service Discovery & Rules (Read First):`,
+          `- Stage Studio URL: ${base} (first call GET ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json, ${base}/api/v1/catalog; locally you can use \`from stage_studio.studio_client import StageStudioClient; api = StageStudioClient("${base}")\`)`,
+          `- If present in workspace, read: .agents/skills/yyh-stage-creator/SKILL.md`,
+          `- Compliance red line: 100% zero copyrighted ROM assets; never modify or copy original ROM files/sprites.`,
+          `- Active context: Project ${projLabel} · Active Tab [${tabInfo.name}]`,
+          ``,
+          `2. Remix Workflow & Verification Gates:`,
+          `- Check installed stages in /catalog and call POST /api/v1/projects/import (or edit active project "${pid}" directly).`,
+          `- Adjust 2048×1024 dual-plane art, 9 GPU weather shaders, arena physics, 8 real-time 68000 WRAM gimmicks, or looping WAV BGM as requested.`,
+          `- Must pass: GET /audit (≥85/100) and POST /playtest (headless=true, headless_frames=365, verifying tex_b/tex_a hit & gimmick triggers > 0 + visually inspecting the screenshot), then export/install .yyhstage (in-game Ctrl+F7 hot-reload).`,
+          ``,
+          `[Target stage & specific remix ideas:]`,
+        ].join("\n");
+      }
+      if (preset === "section") {
+        return [
+          `Act as my YYH Stage Studio AI Agent focused on the [${tabInfo.name}] tab.`,
+          ``,
+          `1. Studio Connection & Context:`,
+          `- Stage Studio URL: ${base} (first read GET ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json, ${base}/api/v1/catalog)`,
+          `- Target project: ${projLabel}`,
+          `- Skill reference: .agents/skills/yyh-stage-creator/SKILL.md`,
+          `- Compliance red line: Zero copyrighted ROM assets; use only original, procedural, or compliant artwork.`,
+          ``,
+          `2. Focus Tasks for This Tab:`,
+          `- ${tabInfo.focus}.`,
+          `- Verify completion with GET /audit and POST /playtest headless OpenGL 3.3 screenshots; if any local tool/asset is missing, complete all reachable steps and note what is missing.`,
+          ``,
+          `[Specific edits I want in this section:]`,
+        ].join("\n");
+      }
+      return [
+        `Act as my AI Agent for Yu Yu Hakusho: Makyou Toitsusen — Stage Studio to build a [100% zero-ROM-asset custom battle stage (.yyhstage)] from scratch.`,
+        ``,
+        `1. Service Discovery & Rules (Read First):`,
+        `- Stage Studio URL: ${base} (first call GET ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json, ${base}/api/v1/catalog; check safe zones at ${base}/api/v1/blueprint.png; locally you can use \`from stage_studio.studio_client import StageStudioClient; api = StageStudioClient("${base}")\`)`,
+        `- If present in workspace, read: .agents/skills/yyh-stage-creator/SKILL.md`,
+        `- Compliance red line: Never touch original .md ROMs or embed ROM textures; .yyhstage contains only original dual-plane PNGs, config JSON, and optional looping WAV BGM.`,
+        `- Active context: Project ${projLabel} · Active Tab [${tabInfo.name}]`,
+        ``,
+        `2. End-to-End Creation & Verification Gates:`,
+        `- (1) Concept & Dual-Plane Art: Align on theme & gameplay first, then generate or import 2048×1024 Plane B (seamless RGB far layer) and Plane A (RGBA foreground with transparent sky, back lane y=686..790, front lane y=790..948), running seamless / strip_sky.`,
+        `- (2) Weather, Physics & Gimmicks: Configure 9 GPU weather shaders, arena physics (gravity/wind/SP regen/lane lock), up to 8 live 68000 WRAM gimmicks (Spirit Well / Magma / Launch Pad / Lightning / Ice / Fury Altar), and optional looping WAV BGM (mix mode preserves original SFX & voices).`,
+        `- (3) Audit & Real OpenGL 3.3 Playtest: Pass GET /audit (≥85/100), run POST /playtest (headless=true, headless_frames=365) proving tex_b/tex_a load and enabled gimmicks triggers > 0, visually inspect the screenshot, then install to stage_mods/ (in-game Ctrl+F7 hot-reload).`,
+        ``,
+        `[Stage theme, weather atmosphere & gimmick ideas (leave blank to get 3 proposals):]`,
+      ].join("\n");
+    }
 
     if (preset === "remix_stage") {
       return [
@@ -1272,6 +1353,13 @@
     }
   });
   updatePromptSectionLabel();
+  window.__yyhOnLangChange?.(() => {
+    const m = $("modalAgentPrompt");
+    const ta = $("txtAgentPromptModal");
+    if (m && ta && !m.classList.contains("hidden")) {
+      ta.value = buildStageAgentPrompt(stageModalPreset);
+    }
+  });
 
   window.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {

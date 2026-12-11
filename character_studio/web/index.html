@@ -11,7 +11,7 @@
   <!-- TOP IDE HEADER -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-logo">霊</div>
+      <div class="brand-logo" data-no-i18n="1">霊</div>
       <div>
         <div class="brand-title">YYH Character Studio <span class="badge-ver">v2.0</span></div>
         <div class="brand-sub">魔强统一战 · 原创角色 &amp; 原版技能 Mod 统一工坊</div>
@@ -708,9 +708,9 @@
             <div class="section-divider" style="margin-top:16px">🎮 纯内存热加载试玩（基于玩家自备官方认证 ROM）</div>
             <div class="play-cards">
               <div class="play-card">
-                <div class="pc-title">🥋 BizHawk 练功房沙盒（不改 ROM · MD CART 内存热挂载）</div>
-                <p>官方原版 ROM 只读启动，Lua 在内存中动态挂载本 Mod！自带不死木桩 + <code>[1-7]</code> 一键必杀 + <strong><code>[H]</code> 实时判定框</strong>。</p>
-                <button class="btn btn-accent full-w" data-play="training">启动内存练功房试玩</button>
+                <div class="pc-title">🥋 1994 原版像素练功房（不改 ROM · 实时判定框）</div>
+                <p>原生引擎内存热挂载本 Mod，默认以 1994 原版像素启动并自带 <strong><code>[F10]</code> 实时 68000 判定框</strong>，<code>[F1]</code> 随时切 HD-2D / <code>[F5]</code> 速重开。</p>
+                <button class="btn btn-accent full-w" data-play="training">启动原版像素练功房试玩</button>
               </div>
               <div class="play-card">
                 <div class="pc-title">✨ L3 高清 HD-2D 客户端（yyh_hd.dll 纯内存软补丁）</div>
@@ -835,6 +835,7 @@
   <!-- TOAST -->
   <div id="toast" class="toast hidden"></div>
 
+  <script src="/i18n.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

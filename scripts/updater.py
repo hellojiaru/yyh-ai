@@ -106,6 +106,7 @@ PROTECTED_USER_FILES = frozenset({
 ALLOWED_ROOT_FILES = frozenset({
     "运行启动器.bat",
     "Launch_YYH_AI.bat",
+    "Launch_YYH_AI_macOS.command",
     "README.md",
     "README_CN.md",
     "LICENSE",
@@ -145,7 +146,7 @@ ALLOWED_MANAGED_PREFIXES = (
 FORBIDDEN_EXTS_GLOBAL = frozenset({
     ".exe", ".msi", ".msp", ".com", ".scr", ".pif", ".cpl", ".hta",
     ".lnk", ".reg", ".inf", ".sys", ".drv", ".ocx", ".ps1", ".vbs",
-    ".vbe", ".wsf", ".wsh", ".jar", ".apk", ".sh", ".so", ".dylib",
+    ".vbe", ".wsf", ".wsh", ".jar", ".apk", ".sh", ".so",
     ".gen", ".smd", ".rom", ".iso", ".cue", ".chd", ".sfc", ".smc",
     ".nes", ".gba", ".nds", ".bin", ".state", ".gpgxstate", ".sav",
     ".yyhpatch", ".key",
@@ -155,7 +156,15 @@ ALLOWED_DLL_NAMES = frozenset({
     "yyh_hd.dll",
     "genesis_plus_gx_hd.dll",
     "sdl2.dll",
+    "libyyh_hd.dylib",
+    "libgenesis_plus_gx_hd.dylib",
+    "libsdl2.dylib",
 })
+
+try:
+    from platform_runtime import platform_tag as _current_platform_tag
+except ImportError:
+    from scripts.platform_runtime import platform_tag as _current_platform_tag  # type: ignore[no-redef]
 
 _SEMVER_RE = re.compile(r"^\s*v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-+].*)?$")
 
@@ -169,11 +178,16 @@ class UpdateSource:
     base_url: str   # For r2: https://updates.example.com ; github: repo ; direct: manifest URL
 
     def manifest_url(self) -> str:
+        ptag = _current_platform_tag()
         if self.kind == "github":
-            return f"https://github.com/{self.base_url}/releases/latest/download/update_manifest.json"
+            if ptag == "windows-x64":
+                return f"https://github.com/{self.base_url}/releases/latest/download/update_manifest.json"
+            return f"https://github.com/{self.base_url}/releases/latest/download/update_manifest_{ptag}.json"
         if self.kind == "direct_manifest":
             return self.base_url
-        return f"{self.base_url.rstrip('/')}/latest/update_manifest.json"
+        if ptag == "windows-x64":
+            return f"{self.base_url.rstrip('/')}/latest/update_manifest.json"
+        return f"{self.base_url.rstrip('/')}/latest/{ptag}/update_manifest.json"
 
     def asset_urls(self, tag: str, asset_name: str) -> list[str]:
         safe_tag = urllib.parse.quote(tag.strip(), safe="")
@@ -355,12 +369,12 @@ def validate_managed_rel_path(rel_path: str, *, for_removal: bool = False) -> st
     if not any(low.startswith(pref) for pref in ALLOWED_MANAGED_PREFIXES):
         raise ValueError(f"Path outside allowed managed client directories: {norm}")
 
-    if ext == ".bat":
-        raise ValueError(f".bat scripts are only allowed for root launchers: {norm}")
+    if ext in (".bat", ".command"):
+        raise ValueError(f"Launcher scripts ({ext}) are only allowed at root: {norm}")
 
-    if ext == ".dll":
+    if ext in (".dll", ".dylib"):
         if not low.startswith("hd_client/bin/") or Path(low).name not in ALLOWED_DLL_NAMES:
-            raise ValueError(f"Untrusted DLL path rejected: {norm}")
+            raise ValueError(f"Untrusted native library path rejected: {norm}")
 
     if ext == ".js" and not (
         low.startswith("character_studio/web/")
@@ -858,10 +872,10 @@ def download_asset_with_failover(
 # ---- Atomic Staged Apply & Automatic Rollback -------------------------------
 
 def _check_dll_write_locks(root: Path, rel_paths: list[str]) -> list[str]:
-    """Probe target DLL files to detect whether a running battle process locks them."""
+    """Probe target native library files to detect whether a running battle process locks them."""
     locked: list[str] = []
     for rel in rel_paths:
-        if not rel.lower().endswith(".dll"):
+        if not rel.lower().endswith((".dll", ".dylib")):
             continue
         p = root / Path(rel)
         if not p.is_file():
@@ -1193,9 +1207,17 @@ def download_and_apply_update(
 
 
 def spawn_restarted_electron_launcher(root: Path, old_pid: int, lang: str = "zh") -> None:
-    """Spawn a detached helper that waits for the old Electron PID to exit, then relaunches Electron 3.0."""
-    elec_exe = root / "electron_client" / "node_modules" / "electron" / "dist" / "electron.exe"
+    """Spawn a detached helper that waits for the old Electron PID to exit, then relaunches Electron."""
     elec_app = root / "electron_client"
+    if sys.platform == "darwin":
+        elec_candidates = [
+            elec_app / "node_modules" / "electron" / "dist" / "Electron.app" / "Contents" / "MacOS" / "Electron",
+            root.parent / "MacOS" / "YYH-AI",
+            root.parent / "MacOS" / "Electron",
+        ]
+        elec_exe = next((c for c in elec_candidates if c.is_file()), elec_candidates[0])
+    else:
+        elec_exe = elec_app / "node_modules" / "electron" / "dist" / "electron.exe"
     if not elec_exe.is_file():
         return
     py_exe = Path(sys.executable)
@@ -1217,6 +1239,12 @@ def spawn_restarted_electron_launcher(root: Path, old_pid: int, lang: str = "zh"
         "            code = ctypes.c_ulong(0)\n"
         "            alive = bool(k32.GetExitCodeProcess(h, ctypes.byref(code)) and code.value == 259)\n"
         "            k32.CloseHandle(h)\n"
+        "    else:\n"
+        "        try:\n"
+        "            os.kill(pid, 0)\n"
+        "            alive = True\n"
+        "        except OSError:\n"
+        "            alive = False\n"
         "    if not alive:\n"
         "        break\n"
         "    time.sleep(0.2)\n"
@@ -1235,4 +1263,5 @@ def spawn_restarted_electron_launcher(root: Path, old_pid: int, lang: str = "zh"
         cwd=str(root),
         close_fds=True,
         creationflags=creationflags,
+        start_new_session=(sys.platform != "win32"),
     )

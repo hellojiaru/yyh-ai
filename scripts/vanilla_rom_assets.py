@@ -36,6 +36,7 @@ from character_studio.md_vdp import (  # noqa: E402
     snap_palette,
 )
 from character_studio.mod_patcher import ROM_FIGHTER_SLOTS  # noqa: E402
+from scripts.platform_runtime import resolve_gpgx_core_lib  # noqa: E402
 
 STAGE_IDS: tuple[int, ...] = (0, 2, 4, 6, 8, 10, 12, 14)
 
@@ -251,7 +252,7 @@ def extract_all_vanilla_stages_sync(rom_path: Path, rom_crc32: str) -> bool:
         _STAGE_READY_CRC.add(crc)
         return True
 
-    dll_path = ROOT / "hd_client" / "bin" / "genesis_plus_gx_hd.dll"
+    dll_path = resolve_gpgx_core_lib(ROOT)
     if not dll_path.is_file() or not Path(rom_path).is_file():
         return False
 

@@ -17,34 +17,42 @@
           <span class="tb-title" data-i18n="appTitle">幽游白书 · 魔强统一战</span>
           <span class="tb-jp">MAKYOU TOITSUSEN · UNIFIED STUDIO</span>
         </div>
-        <button class="pill-ver" id="pillVersion" title="点击检查在线更新 / Check for Updates">v3.1.1</button>
-        <button class="pill-upd hidden" id="pillUpdateBadge" title="发现已通过 Ed25519 验签的新版本">⬆ 新版本</button>
+        <button class="pill-ver" id="pillVersion" data-i18n-title="verTitle" title="点击检查在线更新 / Check for Updates">v3.2.0</button>
+        <button class="pill-upd hidden" id="pillUpdateBadge" data-i18n="updBadgeDefault" data-i18n-title="updBadgeTitle" title="发现已通过 Ed25519 验签的新版本">⬆ 新版本</button>
       </div>
 
       <!-- Center: ROM Pill (Launcher mode) OR Active Studio Toolbar (Studio mode) -->
       <div class="tb-center">
-        <button id="btnRomPill" class="rom-pill rom-missing" title="点击选择或更换原版 ROM">
+        <button id="btnRomPill" class="rom-pill rom-missing" data-i18n-title="romPillTitle" title="点击选择或更换原版 ROM">
           <span class="rom-led"></span>
-          <span class="rom-label" id="romLabel">正在校验本地 ROM...</span>
+          <span class="rom-label" id="romLabel" data-i18n="romChecking">正在校验本地 ROM...</span>
           <span class="rom-crc" id="romCrc"></span>
           <span class="rom-swap" data-i18n="changeRom">选择 ROM</span>
         </button>
 
         <div id="studioToolbar" class="studio-toolbar hidden">
-          <span class="st-tb-badge" id="stTbName">角色工坊</span>
+          <span class="st-tb-badge" id="stTbName" data-i18n="stCharShort">角色工坊</span>
           <span class="st-tb-port" id="stTbPort">127.0.0.1:19940</span>
-          <button class="st-tb-btn st-tb-prompt" id="stBtnCopyPrompt" title="一键复制当前工坊 AI Agent 快速启动提示词（可粘贴给 Codex / Claude Code / Antigravity / Cursor）" data-i18n="stCopyPrompt">🤖 复制提示词</button>
-          <button class="st-tb-btn" id="stBtnReload" title="刷新工坊页面">↻ 刷新</button>
-          <button class="st-tb-btn" id="stBtnZoomOut" title="缩小">－</button>
-          <button class="st-tb-btn" id="stBtnZoomReset" title="重置缩放"><span id="stZoomLabel">100%</span></button>
-          <button class="st-tb-btn" id="stBtnZoomIn" title="放大">＋</button>
-          <button class="st-tb-btn" id="stBtnExt" title="在外部浏览器中打开">↗ 浏览器</button>
-          <button class="st-tb-btn st-tb-danger" id="stBtnClose" title="关闭工坊进程并释放内存">✕ 关闭释放</button>
+          <button class="st-tb-btn st-tb-prompt" id="stBtnCopyPrompt" data-i18n-title="stCopyPromptTitle" title="一键复制当前工坊 AI Agent 快速启动提示词（可粘贴给 Codex / Claude Code / Antigravity / Cursor）" data-i18n="stCopyPrompt">🤖 复制提示词</button>
+          <button class="st-tb-btn" id="stBtnReload" data-i18n="stBtnReload" data-i18n-title="stBtnReloadTitle" title="刷新工坊页面">↻ 刷新</button>
+          <button class="st-tb-btn" id="stBtnZoomOut" data-i18n-title="stBtnZoomOutTitle" title="缩小">－</button>
+          <button class="st-tb-btn" id="stBtnZoomReset" data-i18n-title="stBtnZoomResetTitle" title="重置缩放"><span id="stZoomLabel">100%</span></button>
+          <button class="st-tb-btn" id="stBtnZoomIn" data-i18n-title="stBtnZoomInTitle" title="放大">＋</button>
+          <button class="st-tb-btn" id="stBtnExt" data-i18n="stBtnExt" data-i18n-title="stBtnExtTitle" title="在外部浏览器中打开">↗ 浏览器</button>
+          <button class="st-tb-btn st-tb-danger" id="stBtnClose" data-i18n="stBtnClose" data-i18n-title="stBtnCloseTitle" title="关闭工坊进程并释放内存">✕ 关闭释放</button>
         </div>
       </div>
 
       <div class="tb-right">
-        <button id="btnSfx" class="tb-icon-btn active" title="街机交互音效开/关">
+        <button id="btnDesktopShortcut" class="tb-icon-btn hidden" data-i18n-title="scTopBtnTitle" title="创建「YYH-AI 3.0」带图标桌面快捷方式">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="13" rx="2"></rect>
+            <path d="M8 21h8M12 17v4"></path>
+            <path d="M12 8v5M9.5 10.5L12 8l2.5 2.5"></path>
+          </svg>
+        </button>
+
+        <button id="btnSfx" class="tb-icon-btn active" data-i18n-title="sfxTitle" title="街机交互音效开/关">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
             <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
             <path id="sfxWaves" d="M15.54 8.46a5 5 0 0 1 0 7.07M19.07 4.93a10 10 0 0 1 0 14.14"></path>
@@ -56,12 +64,12 @@
           <button id="langEn" class="lang-btn">EN</button>
         </div>
 
-        <button id="btnQuickHelp" class="tb-icon-btn" title="新手指南与出招说明">?</button>
+        <button id="btnQuickHelp" class="tb-icon-btn" data-i18n-title="helpTitle" title="新手指南与出招说明">?</button>
 
         <div class="win-controls" aria-label="Window Controls">
-          <button class="win-btn" id="winMin" title="最小化">─</button>
-          <button class="win-btn" id="winMax" title="最大化 / 还原">□</button>
-          <button class="win-btn win-close" id="winClose" title="关闭客户端">✕</button>
+          <button class="win-btn" id="winMin" data-i18n-title="winMinTitle" title="最小化">─</button>
+          <button class="win-btn" id="winMax" data-i18n-title="winMaxTitle" title="最大化 / 还原">□</button>
+          <button class="win-btn win-close" id="winClose" data-i18n-title="winCloseTitle" title="关闭客户端">✕</button>
         </div>
       </div>
     </header>
@@ -78,7 +86,7 @@
           <button class="rail-btn" data-tab="online">
             <span class="rail-ico">🌐</span>
             <span class="rail-txt" data-i18n="navOnline">联机天梯</span>
-            <span class="rail-dot offline" id="onlineLiveDot" title="联机服务器状态"></span>
+            <span class="rail-dot offline" id="onlineLiveDot" data-i18n-title="navOnlineDotTitle" title="联机服务器状态"></span>
           </button>
           <button class="rail-btn" data-tab="mods">
             <span class="rail-ico">◈</span>
@@ -88,7 +96,7 @@
           <button class="rail-btn" data-tab="controls">
             <span class="rail-ico">🎮</span>
             <span class="rail-txt" data-i18n="navControls">控制器</span>
-            <span class="rail-dot offline" id="padLiveDot" title="手柄状态"></span>
+            <span class="rail-dot offline" id="padLiveDot" data-i18n-title="navPadDotTitle" title="手柄状态"></span>
           </button>
           <button class="rail-btn" data-tab="replays">
             <span class="rail-ico">📼</span>
@@ -103,17 +111,17 @@
         <div class="rail-group rail-studios">
           <div class="rail-divider"></div>
           <div class="rail-sec-lbl studio-lbl" data-i18n="railStudios">创作工坊</div>
-          <button class="rail-btn rail-studio-btn" data-tab="studio:character" title="内置角色与技能工坊 (懒启动)">
+          <button class="rail-btn rail-studio-btn" data-tab="studio:character" data-i18n-title="stCharTitle" title="内置角色与技能工坊 (懒启动)">
             <span class="rail-ico">🎨</span>
             <span class="rail-txt" data-i18n="stCharShort">角色工坊</span>
             <span class="rail-dot studio-dot" id="dotStudioChar"></span>
           </button>
-          <button class="rail-btn rail-studio-btn" data-tab="studio:hd" title="内置 L4 高清重绘工坊 (懒启动)">
+          <button class="rail-btn rail-studio-btn" data-tab="studio:hd" data-i18n-title="stHdTitle" title="内置 L4 高清重绘工坊 (懒启动)">
             <span class="rail-ico">✨</span>
             <span class="rail-txt" data-i18n="stHdShort">高清工坊</span>
             <span class="rail-dot studio-dot" id="dotStudioHd"></span>
           </button>
-          <button class="rail-btn rail-studio-btn" data-tab="studio:stage" title="内置双层舞台地图工坊 (懒启动)">
+          <button class="rail-btn rail-studio-btn" data-tab="studio:stage" data-i18n-title="stStageTitle" title="内置双层舞台地图工坊 (懒启动)">
             <span class="rail-ico">🏯</span>
             <span class="rail-txt" data-i18n="stStageShort">地图工坊</span>
             <span class="rail-dot studio-dot" id="dotStudioStage"></span>
@@ -128,11 +136,11 @@
           <div class="grb-left">
             <span class="grb-ico">⚠</span>
             <div class="grb-text">
-              <strong id="grbTitle">尚未导入《幽游白书：魔强统一战》本地 ROM</strong>
-              <span id="grbDesc">客户端零版权内置素材：角色头像、舞台预览、实战与联机均需由您导入自备的合法 MD ROM（推荐日版原版 71CEAC6F）。</span>
+              <strong id="grbTitle" data-i18n="romBannerTitle">尚未导入《幽游白书：魔强统一战》本地 ROM</strong>
+              <span id="grbDesc" data-i18n="romBannerDesc">客户端零版权内置素材：角色头像、舞台预览、实战与联机均需由您导入自备的合法 MD ROM（推荐日版原版 71CEAC6F）。</span>
             </div>
           </div>
-          <button type="button" class="btn-rom-cta" id="btnBannerImportRom">📂 立即导入 ROM</button>
+          <button type="button" class="btn-rom-cta" id="btnBannerImportRom" data-i18n="romBannerBtn">📂 立即导入 ROM</button>
         </div>
 
         <div class="workspace-views">
@@ -168,22 +176,22 @@
               </div>
 
               <div class="quick-switches">
-                <label class="q-toggle" title="OpenGL 3.3 HD-2D 高清渲染（局中按 F1 随时切换）">
+                <label class="q-toggle" data-i18n-title="swHdTitle" title="OpenGL 3.3 HD-2D 高清渲染（关闭则以 1994 原版像素启动，局中按 F1 随时切换）">
                   <input type="checkbox" id="swHd" />
                   <span class="q-pill"></span>
                   <span class="q-text" data-i18n="swHd">HD-2D 高清</span>
                 </label>
-                <label class="q-toggle" id="wrapSingleLane" title="1v1 神经网络 AI 禁用换线，纯单线立回切磋">
+                <label class="q-toggle" id="wrapSingleLane" data-i18n-title="swSingleLaneTitle" title="1v1 神经网络 AI 禁用换线，纯单线立回切磋">
                   <input type="checkbox" id="swSingleLane" />
                   <span class="q-pill"></span>
                   <span class="q-text" data-i18n="swSingleLane">单线模式</span>
                 </label>
-                <label class="q-toggle" title="自动保存逐帧零偏差录像回放">
+                <label class="q-toggle" data-i18n-title="swReplayTitle" title="自动保存逐帧零偏差录像回放">
                   <input type="checkbox" id="swReplay" />
                   <span class="q-pill"></span>
                   <span class="q-text" data-i18n="swReplay">自动录像</span>
                 </label>
-                <label class="q-toggle" title="开启原版 YM2612 + PSG 声道原声">
+                <label class="q-toggle" data-i18n-title="swSoundTitle" title="开启原版 YM2612 + PSG 声道原声">
                   <input type="checkbox" id="swSound" />
                   <span class="q-pill"></span>
                   <span class="q-text" data-i18n="swSound">游戏原声</span>
@@ -202,26 +210,26 @@
                 <p class="view-sub" data-i18n="onlineSub">零 ROM · 60fps 回滚联机 (GGPO) · 官方天梯仅限 1994 纯净日版原版 11 将</p>
               </div>
               <div class="online-head-pills">
-                <button type="button" class="online-rom-pill" id="onlineRomBadge" title="点击选择或更换本地 ROM">检测本地 ROM 中...</button>
+                <button type="button" class="online-rom-pill" id="onlineRomBadge" data-i18n="onlineRomChecking" data-i18n-title="onlineRomTitle" title="点击选择或更换本地 ROM">检测本地 ROM 中...</button>
               </div>
             </div>
 
             <!-- Streamlined Auto-Connect Bar (No manual Connect/Local/Refresh clutter!) -->
             <div class="online-conn-bar">
               <div class="oc-field oc-server-field">
-                <label>联机服务器</label>
+                <label data-i18n="onlineServerLabel">联机服务器</label>
                 <div class="oc-server-row">
                   <input id="inputOnlineServer" class="oc-input" value="https://lobby.yyh-ai.com" placeholder="https://lobby.yyh-ai.com" />
-                  <span class="conn-badge connecting" id="onlineConnBadge" title="点击重试连接">⏳ 连接中...</span>
+                  <span class="conn-badge connecting" id="onlineConnBadge" data-i18n-title="onlineConnTitle" title="点击重试连接">⏳ 连接中...</span>
                 </div>
               </div>
               <div class="oc-field oc-nick">
-                <label>我的天梯称号 (密钥自动生成 · 防广告防改名)</label>
-                <button type="button" class="oc-nick-pill" id="onlineNickPill" title="由本地 Ed25519 密钥自动生成的专属随机称号（点击复制）">生成中...</button>
+                <label data-i18n="onlineNickLabel">我的天梯称号 (密钥自动生成 · 防广告防改名)</label>
+                <button type="button" class="oc-nick-pill" id="onlineNickPill" data-i18n-title="onlineNickTitle" title="由本地 Ed25519 密钥自动生成的专属随机称号（点击复制）">生成中...</button>
               </div>
               <div class="online-subtabs online-subtabs-inline">
-                <button class="os-tab active" data-os="ranked">🏆 天梯排位</button>
-                <button class="os-tab" data-os="rooms">🚪 好友房间</button>
+                <button class="os-tab active" data-os="ranked" data-i18n="onlineTabRanked">🏆 天梯排位</button>
+                <button class="os-tab" data-os="rooms" data-i18n="onlineTabRooms">🚪 好友房间</button>
               </div>
             </div>
 
@@ -231,7 +239,7 @@
                 <!-- LEFT PRIMARY COLUMN: 11-FIGHTER VANILLA PORTRAIT PICKER + MATCH BUTTON -->
                 <div class="on-card rk-main-card">
                   <div class="card-h">
-                    <span>⚡ 选择出战角色 · 官方 1v1 天梯 (FT2 抢2)</span>
+                    <span data-i18n="rkCardTitle">⚡ 选择出战角色 · 官方 1v1 天梯 (FT2 抢2)</span>
                     <span class="queue-pill" id="rkQueueCount">当前排队 0 人</span>
                   </div>
 
@@ -239,78 +247,78 @@
                   <div class="rk-selected-strip" id="rkSelectedStrip">
                     <div class="rk-sel-avatar empty" id="rkSelAvatar">?</div>
                     <div class="rk-sel-meta">
-                      <div class="rk-sel-name" id="rkSelName">请点击下方头像选择出战角色</div>
-                      <div class="rk-sel-sub" id="rkSelSub">官方天梯仅限 1994 原版 11 位角色 · 物理禁用 AI 注入与 Mod</div>
+                      <div class="rk-sel-name" id="rkSelName" data-i18n="rkSelPrompt">请点击下方头像选择出战角色</div>
+                      <div class="rk-sel-sub" id="rkSelSub" data-i18n="rkSelSubDefault">官方天梯仅限 1994 原版 11 位角色 · 物理禁用 AI 注入与 Mod</div>
                     </div>
                   </div>
 
                   <!-- Contextual Missing / Non-JP ROM Callout inside Ranked Picker -->
                   <div class="rk-rom-callout hidden" id="rkRomCallout">
-                    <span id="rkRomCalloutText">⚠ 未导入本地 ROM，无法加载角色头像与开启排位</span>
-                    <button type="button" class="btn-rom-cta-sm" id="btnRkImportRom">📂 立即导入 ROM</button>
+                    <span id="rkRomCalloutText" data-i18n="rkRomCalloutNoRom">⚠ 未导入本地 ROM，无法加载角色头像与开启排位</span>
+                    <button type="button" class="btn-rom-cta-sm" id="btnRkImportRom" data-i18n="romBannerBtn">📂 立即导入 ROM</button>
                   </div>
 
                   <!-- 11-Fighter Arcade Portrait Grid (Vanilla Only!) -->
                   <div class="online-portrait-grid" id="rkPortraitGrid"></div>
 
                   <!-- Opponent Mode Toggle (二选一: Human PvP vs Calibrated Ladder AI) -->
-                  <div class="rk-mode-seg" id="rkModeToggle" role="tablist" aria-label="排位对手模式">
+                  <div class="rk-mode-seg" id="rkModeToggle" role="tablist" data-i18n-aria="rkModeAria" aria-label="排位对手模式">
                     <button type="button" class="rk-mode-btn active" data-rkmode="pvp">
-                      <span class="rk-mode-title">👤 匹配人类玩家 (PvP)</span>
-                      <span class="rk-mode-sub">60fps 回滚联机 · 真人天梯排位</span>
+                      <span class="rk-mode-title" data-i18n="rkModePvpTitle">👤 匹配人类玩家 (PvP)</span>
+                      <span class="rk-mode-sub" data-i18n="rkModePvpSub">60fps 回滚联机 · 真人天梯排位</span>
                     </button>
                     <button type="button" class="rk-mode-btn" data-rkmode="ai">
-                      <span class="rk-mode-title">🤖 挑战天梯 AI (秒开上分)</span>
-                      <span class="rk-mode-sub">同分段 121 档 AI 随机抽签 · 0ms 延迟 · 双向算分</span>
+                      <span class="rk-mode-title" data-i18n="rkModeAiTitle">🤖 挑战天梯 AI (秒开上分)</span>
+                      <span class="rk-mode-sub" data-i18n="rkModeAiSub">同分段 121 档 AI 随机抽签 · 0ms 延迟 · 双向算分</span>
                     </button>
                   </div>
 
                   <!-- Primary Matchmaking CTA (Lit ONLY when server connected + fighter chosen!) -->
                   <div class="rk-cta-bar">
-                    <button class="btn-ranked-go btn-ranked-big" id="btnRkQueue" disabled>⚡ 请先选择出战角色</button>
-                    <button class="btn-rk-cancel hidden" id="btnRkCancel">✕ 取消匹配</button>
+                    <button class="btn-ranked-go btn-ranked-big" id="btnRkQueue" disabled data-i18n="rkBtnPickFirst">⚡ 请先选择出战角色</button>
+                    <button class="btn-rk-cancel hidden" id="btnRkCancel" data-i18n="rkBtnCancel">✕ 取消匹配</button>
                   </div>
-                  <div class="rk-status-box" id="rkStatusBox">正在自动连接官方联机服务器...</div>
+                  <div class="rk-status-box" id="rkStatusBox" data-i18n="rkStatusInit">正在自动连接官方联机服务器...</div>
                 </div>
 
                 <!-- RIGHT SECONDARY COLUMN: PROFILE + RECENT SETTLEMENT + LEADERBOARD/LOGS -->
                 <div class="rk-side-col">
                   <div class="on-card">
                     <div class="card-h">
-                      <span>我的天梯档案</span>
-                      <span class="tier-pill" id="rkTierPill">连接中</span>
+                      <span data-i18n="rkProfileTitle">我的天梯档案</span>
+                      <span class="tier-pill" id="rkTierPill" data-i18n="rkTierConnecting">连接中</span>
                     </div>
                     <div class="rk-stats-row">
-                      <div class="rk-stat"><small>ELO 积分</small><strong id="rkElo">—</strong></div>
-                      <div class="rk-stat"><small>战绩</small><strong id="rkWL">—</strong></div>
-                      <div class="rk-stat"><small>胜率</small><strong id="rkWR">—</strong></div>
-                      <div class="rk-stat"><small>连胜</small><strong id="rkStreak">—</strong></div>
+                      <div class="rk-stat"><small data-i18n="rkStatElo">ELO 积分</small><strong id="rkElo">—</strong></div>
+                      <div class="rk-stat"><small data-i18n="rkStatWL">战绩</small><strong id="rkWL">—</strong></div>
+                      <div class="rk-stat"><small data-i18n="rkStatWR">胜率</small><strong id="rkWR">—</strong></div>
+                      <div class="rk-stat"><small data-i18n="rkStatStreak">连胜</small><strong id="rkStreak">—</strong></div>
                     </div>
                   </div>
 
                   <div class="on-card hidden" id="onlineSettlementCard">
-                    <div class="card-h"><span>最近一场结算 (零 ROM 双向共识)</span></div>
+                    <div class="card-h"><span data-i18n="rkSettlementTitle">最近一场结算 (零 ROM 双向共识)</span></div>
                     <div id="onlineSettlementBody" class="settlement-body"></div>
                   </div>
 
                   <div class="on-card rk-board-card">
                     <div class="card-h">
                       <div class="mini-seg" id="rkSideTabs">
-                        <button class="mini-seg-btn active" data-rkside="lb">🏆 天梯榜</button>
-                        <button class="mini-seg-btn" data-rkside="log">📜 对战日志</button>
+                        <button class="mini-seg-btn active" data-rkside="lb" data-i18n="rkSideLb">🏆 天梯榜</button>
+                        <button class="mini-seg-btn" data-rkside="log" data-i18n="rkSideLog">📜 对战日志</button>
                       </div>
-                      <span class="lb-my-rank-pill hidden" id="rkMyRankPill">我的排名 —</span>
+                      <span class="lb-my-rank-pill hidden" id="rkMyRankPill" data-i18n="rkMyRankEmpty">我的排名 —</span>
                     </div>
                     <div class="lb-filter-bar" id="lbFilterBar">
-                      <button type="button" class="lb-filter-btn active" data-lbkind="all">全部</button>
-                      <button type="button" class="lb-filter-btn" data-lbkind="human">👤 仅玩家</button>
-                      <button type="button" class="lb-filter-btn" data-lbkind="ai">🤖 AI 榜</button>
+                      <button type="button" class="lb-filter-btn active" data-lbkind="all" data-i18n="lbFltAll">全部</button>
+                      <button type="button" class="lb-filter-btn" data-lbkind="human" data-i18n="lbFltHuman">👤 仅玩家</button>
+                      <button type="button" class="lb-filter-btn" data-lbkind="ai" data-i18n="lbFltAi">🤖 AI 榜</button>
                     </div>
                     <div class="lb-table" id="lbTableBody">
-                      <div class="empty-hint">暂无排位记录，完成首场天梯后即上榜！</div>
+                      <div class="empty-hint" data-i18n="lbEmpty">暂无排位记录，完成首场天梯后即上榜！</div>
                     </div>
                     <div class="lb-table hidden" id="recentMatchesBody">
-                      <div class="empty-hint">暂无战报记录</div>
+                      <div class="empty-hint" data-i18n="logEmpty">暂无战报记录</div>
                     </div>
                   </div>
                 </div>
@@ -323,90 +331,152 @@
               <div id="lobbyBrowsePane" class="rooms-browse-wrap">
                 <div class="on-card rooms-toolbar-card">
                   <div class="rooms-toolbar-row">
-                    <button class="btn-primary" id="btnToggleCreateRoom">+ 创建自定义房间</button>
+                    <button class="btn-primary" id="btnToggleCreateRoom" data-i18n="roomBtnToggleCreate">+ 创建自定义房间</button>
                     <div class="invite-inline-form">
-                      <input id="inpInviteCode" class="oc-input invite-code-input" placeholder="6位邀请码" maxlength="8" />
-                      <input id="inpJoinPwd" class="oc-input invite-pwd-input" placeholder="密码 (选填)" maxlength="16" />
-                      <button class="btn-primary" id="btnJoinInvite">🚪 邀请码进房</button>
-                      <button class="btn-ghost" id="btnSpecInvite">👁 观战</button>
+                      <input id="inpInviteCode" class="oc-input invite-code-input" data-i18n-placeholder="roomInvitePh" placeholder="6位邀请码" maxlength="8" />
+                      <input id="inpJoinPwd" class="oc-input invite-pwd-input" data-i18n-placeholder="roomPwdPh" placeholder="密码 (选填)" maxlength="16" />
+                      <button class="btn-primary" id="btnJoinInvite" data-i18n="roomBtnJoinInvite">🚪 邀请码进房</button>
+                      <button class="btn-ghost" id="btnSpecInvite" data-i18n="roomBtnSpecInvite">👁 观战</button>
                     </div>
                   </div>
 
-                  <!-- Collapsible Create Room Drawer -->
+                  <!-- Collapsible Minimal Create Room Drawer (Name + Optional Password ONLY!) -->
                   <div id="createRoomDrawer" class="create-room-drawer hidden">
                     <div class="rk-form-row">
-                      <div class="oc-field">
-                        <label>房间名称 (2-20字 · 禁广告/违禁词)</label>
-                        <input id="inpRoomName" class="oc-input" placeholder="如：浦饭切磋房" maxlength="20" />
+                      <div class="oc-field" style="flex:1.4;min-width:210px;">
+                        <label data-i18n="roomNameLbl">房间名称 (2-20字 · 禁广告/违禁词)</label>
+                        <input id="inpRoomName" class="oc-input" data-i18n-placeholder="roomNamePh" placeholder="如：浦饭切磋房" maxlength="20" />
                       </div>
-                      <div class="oc-field oc-sm">
-                        <label>对战模式</label>
-                        <select id="selRoomMode" class="oc-select">
-                          <option value="1v1">1v1 单挑</option>
-                          <option value="2v2">2v2 组队</option>
-                          <option value="ffa">4人混战 (FFA)</option>
-                        </select>
+                      <div class="oc-field" style="flex:1;min-width:160px;">
+                        <label data-i18n="roomCreatePwdLbl">房间密码 (留空公开)</label>
+                        <input id="inpRoomPwd" class="oc-input" type="password" data-i18n-placeholder="roomCreatePwdPh" placeholder="留空为公开房" maxlength="16" />
                       </div>
-                      <div class="oc-field oc-sm">
-                        <label>赛制</label>
-                        <select id="selRoomRtw" class="oc-select">
-                          <option value="1">BO1 (抢1)</option>
-                          <option value="2" selected>FT2 (抢2)</option>
-                          <option value="3">FT3 (抢3)</option>
-                        </select>
-                      </div>
-                      <div class="oc-field oc-sm">
-                        <label>房间密码 (留空公开)</label>
-                        <input id="inpRoomPwd" class="oc-input" placeholder="留空为公开房" maxlength="16" />
-                      </div>
-                      <button class="btn-ranked-go" id="btnCreateRoom">确认建房</button>
+                      <button class="btn-ranked-go" id="btnCreateRoom" data-i18n="roomBtnCreateConfirm">确认建房</button>
                     </div>
+                    <div class="room-create-tip" data-i18n="roomCreateTip">💡 建房后即可在房内像「实战大厅」一样自由切换 1v1 / 2v2 / 1v3 / 4人混战、任意放置玩家与 AI，并按需挂载角色/地图 Mod。</div>
                   </div>
                 </div>
 
                 <div class="on-card">
                   <div class="card-h">
-                    <span>当前大厅公开房间</span>
+                    <span data-i18n="roomListTitle">当前大厅公开房间</span>
                     <span class="m-tag" id="roomListCount">0 个房间</span>
                   </div>
                   <div class="room-list" id="roomListBody">
-                    <div class="empty-hint">暂无公开房间，点击上方「+ 创建自定义房间」立即开一局！</div>
+                    <div class="empty-hint" data-i18n="roomListEmpty">暂无公开房间，点击上方「+ 创建自定义房间」立即开一局！</div>
                   </div>
                 </div>
               </div>
 
-              <!-- When IN a room -->
+              <!-- When IN a room (Battle-Lobby-Style Customizable Arena) -->
               <div id="lobbyInRoomPane" class="hidden">
-                <div class="on-card">
-                  <div class="card-h">
+                <div class="on-card room-arena-card">
+                  <!-- Legacy Server Warning Banner (shown ONLY when connected to an older un-upgraded server) -->
+                  <div id="roomLegacyBanner" class="room-legacy-banner hidden">
+                    <span id="roomLegacyBannerText" data-i18n="roomLegacyWarn">⚠ 当前连接的服务器仍是旧版服务端，暂不支持房内切换模式 / 玩家与 AI 自由落座 / Mod 同步。</span>
+                    <button type="button" class="btn-ranked-go btn-xs" id="btnStartLocalTestSrv" data-i18n="roomBtnStartLocalSrv">🚀 启动并切至本地新版测试服</button>
+                  </div>
+
+                  <!-- Top Room Header & Controls -->
+                  <div class="room-top-bar">
                     <div class="room-in-title-row">
-                      <strong id="curRoomTitle">房间</strong>
-                      <button class="invite-pill invite-copy-btn" id="curRoomInvite" title="点击复制邀请码">邀请码: —</button>
-                      <span class="m-tag" id="curRoomMeta">—</span>
+                      <span id="curRoomLockIcon" class="hidden" title="Password Protected">🔒</span>
+                      <strong id="curRoomTitle" class="room-title-txt" data-i18n="roomCurDefault">房间</strong>
+                      <button class="invite-pill invite-copy-btn" id="curRoomInvite" data-i18n-title="roomInviteCopyTitle" title="点击复制邀请码">邀请码: —</button>
+                      <span class="m-tag" id="curRoomRomBadge">ROM: —</span>
                     </div>
-                    <div style="display:flex;gap:8px;">
-                      <button class="btn-secondary" id="btnRoomReady">✓ 准备 / 取消</button>
-                      <button class="btn-ranked-go" id="btnRoomStart">▶ 房主开始联机</button>
-                      <button class="btn-ghost" id="btnRoomLeave">退出房间</button>
+                    <div class="room-top-actions">
+                      <button class="btn-secondary hidden" id="btnRoomModPool" data-i18n="roomBtnModPool">📦 房间模组池</button>
+                      <button class="btn-secondary" id="btnRoomReady" data-i18n="roomBtnReady">✓ 准备 / 取消</button>
+                      <button class="btn-ranked-go" id="btnRoomStart" data-i18n="roomBtnStart">▶ 开始对战</button>
+                      <button class="btn-ghost" id="btnRoomLeave" data-i18n="roomBtnLeave">退出房间</button>
                     </div>
                   </div>
 
-                  <div class="room-seats-grid" id="roomSeatsGrid"></div>
+                  <!-- Mode Switcher + Format / Delay + Quick Scenarios (Mirroring Battle Lobby) -->
+                  <div class="room-config-bar">
+                    <div class="mode-tabs room-mode-tabs" id="roomModeTabs"></div>
+                    <div class="room-inline-settings">
+                      <label class="room-ctl-pill">
+                        <span data-i18n="roomRtwLbl">赛制</span>
+                        <select id="selRoomRtw" class="oc-select oc-mini-sel">
+                          <option value="1" data-i18n="roomRtw1">BO1 (抢1)</option>
+                          <option value="2" selected data-i18n="roomRtw2">FT2 (抢2)</option>
+                          <option value="3" data-i18n="roomRtw3">FT3 (抢3)</option>
+                          <option value="5" data-i18n="roomRtw5">FT5 (抢5)</option>
+                        </select>
+                      </label>
+                      <label class="room-ctl-pill">
+                        <span data-i18n="roomDelayLbl">延迟</span>
+                        <select id="selRoomDelay" class="oc-select oc-mini-sel">
+                          <option value="1">1f</option>
+                          <option value="2" selected>2f</option>
+                          <option value="3">3f</option>
+                          <option value="4">4f</option>
+                        </select>
+                      </label>
+                    </div>
+                  </div>
 
-                  <div class="room-picker-section">
-                    <div class="room-picker-head">
-                      <span>切换我的出战角色 (1994 原版 11 将)</span>
-                      <div class="room-stage-inline">
-                        <label>舞台</label>
-                        <select id="selRoomStage" class="oc-select"></select>
+                  <div id="roomScenarioBar" class="room-scenario-bar hidden"></div>
+
+                  <!-- Minimal Mod Sync Bar (Auto-hidden in pure vanilla rooms!) -->
+                  <div id="roomModSyncBar" class="room-mod-sync-bar hidden">
+                    <div class="rms-head">
+                      <div class="rms-head-left">
+                        <span class="rms-title" data-i18n="roomModSyncTitle">🧩 本局模组 (最小化按需同步)</span>
+                        <span class="m-tag" id="roomModSummary">—</span>
+                      </div>
+                      <div class="rms-head-right">
+                        <label class="rms-auto-chk" id="lblAutoSyncSmallMods">
+                          <input type="checkbox" id="chkAutoSyncSmallMods" />
+                          <span data-i18n="roomModAutoSmall">自动同步 &lt;2MB 小型角色Mod</span>
+                        </label>
+                        <button class="btn-secondary btn-xs hidden" id="btnRoomModPoolQuick" data-i18n="roomBtnModPoolManage">⚙ 管理精选池</button>
+                        <button class="btn-ranked-go btn-xs hidden" id="btnRoomSyncMods">⬇ 一键同步缺失模组</button>
                       </div>
                     </div>
-                    <div class="online-portrait-grid compact" id="roomPortraitGrid"></div>
+                    <div class="rms-chips" id="roomReqModChips"></div>
+                    <div class="rms-pool-hint hidden" id="roomPoolHint"></div>
+                    <div class="rms-prog-wrap hidden" id="roomModSyncProgWrap">
+                      <div class="rms-prog-top">
+                        <span id="roomModSyncProgText">正在同步...</span>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <span id="roomModSyncProgPct">0%</span>
+                          <button class="btn-ghost btn-xs" id="btnRoomModSyncCancel" data-i18n="dlCancelBtn">取消</button>
+                        </div>
+                      </div>
+                      <div class="upd-prog-track"><div class="upd-prog-fill" id="roomModSyncProgFill" style="width:0%"></div></div>
+                    </div>
+                    <div class="rms-err-wrap hidden" id="roomModSyncErr">
+                      <span id="roomModSyncErrText"></span>
+                      <button class="btn-secondary btn-xs" id="btnRoomModSyncRetry" data-i18n="roomModRetry">↻ 重试同步</button>
+                    </div>
                   </div>
 
-                  <div class="room-chat-wrap">
-                    <div class="quick-phrase-bar" id="quickPhraseBar"></div>
-                    <div class="quick-log" id="roomQuickLog"></div>
+                  <!-- Battle-Lobby-Style 1v1 / 2v2 / 1v3 / FFA Arena Seats -->
+                  <div class="room-arena-center" id="roomArenaCenter"></div>
+
+                  <!-- Compact In-Room Stage Dock (8 Vanilla + Random + Room Stage Mods) -->
+                  <div class="room-stage-dock" id="roomStageDock">
+                    <div class="room-stage-dock-head">
+                      <span data-i18n="roomStageDockTitle">🏯 对战舞台</span>
+                      <strong id="roomStageActiveName" class="room-stage-active-name">—</strong>
+                      <span class="room-stage-hint" id="roomStageHint"></span>
+                    </div>
+                    <div class="stage-strip room-stage-strip" id="roomStageStrip"></div>
+                  </div>
+
+                  <!-- Spectators Strip + Quick Phrases -->
+                  <div class="room-bottom-row">
+                    <div class="room-spectators-bar" id="roomSpectatorsBar">
+                      <div class="room-spec-list" id="roomSpecList"></div>
+                      <button class="btn-ghost btn-xs hidden" id="btnRoomGoSpec" data-i18n="roomBtnGoSpec">👁 切到观战席</button>
+                    </div>
+                    <div class="room-chat-wrap">
+                      <div class="quick-phrase-bar" id="quickPhraseBar"></div>
+                      <div class="quick-log" id="roomQuickLog"></div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -420,78 +490,45 @@
           <div class="view-inner">
             <div class="view-header">
               <div>
-                <h2 class="view-title" data-i18n="modsTitle">模组中心与创作工坊</h2>
-                <p class="view-sub" data-i18n="modsSub">所有扩展纯内存加载，绝不修改原版 ROM · 在左侧工坊导出后切回大厅自动热刷新</p>
+                <h2 class="view-title" data-i18n="modsTitle">模组中心</h2>
+                <p class="view-sub" data-i18n="modsSub">管理本地 HD 高清包、角色/地图 Mod 与社区订阅源 · 所有扩展纯内存加载，绝不修改原版 ROM</p>
               </div>
               <div class="view-header-actions">
                 <button class="btn-secondary" id="btnImportMod" data-i18n="btnImportMod">+ 导入本地 Mod / 资源包</button>
-                <button class="btn-ghost" id="btnRefreshMods">↻ 刷新扫描</button>
+                <button class="btn-ghost" id="btnRefreshMods" data-i18n="btnRefreshMods">↻ 刷新扫描</button>
                 <button class="btn-ghost" id="btnOpenModDir" data-i18n="btnOpenDir">📂 打开目录</button>
               </div>
             </div>
 
-            <div class="studios-strip">
-              <div class="studio-card" role="button" tabindex="0" data-open-studio="character">
-                <div class="studio-card-top">
-                  <div class="studio-badge" id="cardBadgeChar">CHARACTER STUDIO · 内置标签页</div>
-                  <div class="studio-name" data-i18n="studioChar">🎨 打开角色工坊</div>
-                  <div class="studio-desc" data-i18n="studioCharDesc">原创角色 / 68000 技能改写 / 181 判定框 / Z80 语音</div>
-                </div>
-                <div class="studio-card-foot">
-                  <button type="button" class="studio-prompt-btn" data-copy-studio-prompt="character" data-i18n="btnCopyPrompt">🤖 复制 Agent 提示词</button>
-                </div>
-              </div>
-              <div class="studio-card" role="button" tabindex="0" data-open-studio="hd">
-                <div class="studio-card-top">
-                  <div class="studio-badge" id="cardBadgeHd">HD PACK STUDIO · 内置标签页</div>
-                  <div class="studio-name" data-i18n="studioHd">✨ 打开高清工坊</div>
-                  <div class="studio-desc" data-i18n="studioHdDesc">L4 赛璐璐精灵重绘 / 2P-4P 配色 / 8舞台高清包</div>
-                </div>
-                <div class="studio-card-foot">
-                  <button type="button" class="studio-prompt-btn" data-copy-studio-prompt="hd" data-i18n="btnCopyPrompt">🤖 复制 Agent 提示词</button>
-                </div>
-              </div>
-              <div class="studio-card" role="button" tabindex="0" data-open-studio="stage">
-                <div class="studio-card-top">
-                  <div class="studio-badge" id="cardBadgeStage">STAGE STUDIO · 内置标签页</div>
-                  <div class="studio-name" data-i18n="studioStage">🏯 打开地图工坊</div>
-                  <div class="studio-desc" data-i18n="studioStageDesc">2048×1024 双层卷轴 / 60fps 天气 / 地形机关</div>
-                </div>
-                <div class="studio-card-foot">
-                  <button type="button" class="studio-prompt-btn" data-copy-studio-prompt="stage" data-i18n="btnCopyPrompt">🤖 复制 Agent 提示词</button>
-                </div>
-              </div>
-            </div>
-
             <div class="subtab-bar" id="modsSubtabs">
-              <button class="subtab active" data-modtab="hd">🎨 HD 高清包 <span class="cnt" id="cntHd">0</span></button>
-              <button class="subtab" data-modtab="char">⚡ 角色 Mod <span class="cnt" id="cntChar">0</span></button>
-              <button class="subtab" data-modtab="stage">🏯 地图 Mod <span class="cnt" id="cntStage">0</span></button>
-              <button class="subtab" data-modtab="subs" id="tabModsSubs">🌐 社区订阅 (多源 / 直链 / GB) <span class="cnt" id="cntSubs">0</span></button>
+              <button class="subtab active" data-modtab="hd"><span data-i18n="modTabHd">🎨 HD 高清包</span> <span class="cnt" id="cntHd">0</span></button>
+              <button class="subtab" data-modtab="char"><span data-i18n="modTabChar">⚡ 角色 Mod</span> <span class="cnt" id="cntChar">0</span></button>
+              <button class="subtab" data-modtab="stage"><span data-i18n="modTabStage">🏯 地图 Mod</span> <span class="cnt" id="cntStage">0</span></button>
+              <button class="subtab" data-modtab="subs" id="tabModsSubs"><span data-i18n="modTabSubs">🌐 社区订阅 (多源 / 直链 / GB)</span> <span class="cnt" id="cntSubs">0</span></button>
             </div>
 
             <div id="subsPanel" class="subs-panel hidden">
               <div id="subsToolbar" class="subs-toolbar">
-                <input id="inputSubUrl" class="sub-input" type="text" placeholder="输入社区 feed.json / 国内直链 (CNB 等) 或 GameBanana 链接..." />
-                <button class="btn-secondary" id="btnAddSub">+ 添加订阅源</button>
-                <button class="btn-ghost" id="btnFetchSubs">↻ 刷新列表</button>
-                <button type="button" class="btn-ghost subs-proxy-toggle" id="btnToggleSubProxy" title="配置可选的本地 HTTP 代理（用于海外源加速）">🌐 代理: 默认</button>
+                <input id="inputSubUrl" class="sub-input" type="text" data-i18n-placeholder="subUrlPh" placeholder="输入社区 feed.json / 国内直链 (CNB 等) 或 GameBanana 链接..." />
+                <button class="btn-secondary" id="btnAddSub" data-i18n="subBtnAdd">+ 添加订阅源</button>
+                <button class="btn-ghost" id="btnFetchSubs" data-i18n="subBtnFetch">↻ 刷新列表</button>
+                <button type="button" class="btn-ghost subs-proxy-toggle" id="btnToggleSubProxy" data-i18n="subProxyDefault" data-i18n-title="subProxyTitle" title="配置可选的本地 HTTP 代理（用于海外源加速）">🌐 代理: 默认</button>
               </div>
               <div id="subsProxyRow" class="subs-proxy-row hidden">
-                <span class="subs-sources-lbl" id="subsProxyLbl">HTTP 代理</span>
-                <input id="inputSubProxy" class="sub-input sub-proxy-input" type="text" placeholder="留空跟随系统代理，如 http://127.0.0.1:7890" />
-                <button type="button" class="btn-secondary" id="btnSaveSubProxy">保存</button>
-                <button type="button" class="btn-ghost" id="btnClearSubProxy">清空(直连)</button>
-                <span class="subs-proxy-hint" id="subsProxyHint">内置 Range 断点续传与多镜像回退；大文件慢时也可点「🌐 浏览器下」后右上角本地导入</span>
+                <span class="subs-sources-lbl" id="subsProxyLbl" data-i18n="subProxyLbl">HTTP 代理</span>
+                <input id="inputSubProxy" class="sub-input sub-proxy-input" type="text" data-i18n-placeholder="subProxyPh" placeholder="留空跟随系统代理，如 http://127.0.0.1:7890" />
+                <button type="button" class="btn-secondary" id="btnSaveSubProxy" data-i18n="subProxySave">保存</button>
+                <button type="button" class="btn-ghost" id="btnClearSubProxy" data-i18n="subProxyClear">清空(直连)</button>
+                <span class="subs-proxy-hint" id="subsProxyHint" data-i18n="subProxyHint">内置 Range 断点续传与多镜像回退；大文件慢时也可点「🌐 浏览器下」后右上角本地导入</span>
               </div>
               <div class="subs-sources-row" id="subsSourcesRow">
-                <span class="subs-sources-lbl" id="subsSourcesLbl">已订阅源 (0)</span>
+                <span class="subs-sources-lbl" id="subsSourcesLbl" data-i18n="subSourcesZero">已订阅源 (0)</span>
                 <div class="subs-chips" id="subsSourcesList"></div>
               </div>
             </div>
 
             <div id="subsFeedHeader" class="subs-feed-head hidden">
-              <div class="subs-feed-title" id="subsFeedTitle">📦 社区可安装 Mod</div>
+              <div class="subs-feed-title" id="subsFeedTitle" data-i18n="subFeedTitle">📦 社区可安装 Mod</div>
               <div class="subs-feed-meta" id="subsFeedMeta"></div>
             </div>
 
@@ -500,20 +537,20 @@
             <div id="dlProgressBar" class="dl-bar hidden">
               <div class="dl-bar-main">
                 <div class="dl-bar-top">
-                  <span id="dlText">正在下载...</span>
+                  <span id="dlText" data-i18n="dlTextDefault">正在下载...</span>
                   <span id="dlMeta" class="dl-meta"></span>
                 </div>
                 <div class="dl-track"><div id="dlFill" class="dl-fill" style="width:0%"></div></div>
               </div>
-              <button class="btn-ghost" id="btnCancelDl">取消</button>
+              <button class="btn-ghost" id="btnCancelDl" data-i18n="dlCancelBtn">取消</button>
             </div>
 
             <div id="dlErrorBar" class="dl-err-bar hidden">
               <div class="dl-err-msg" id="dlErrText"></div>
               <div class="dl-err-actions">
-                <button type="button" class="btn-secondary" id="btnRetryDl">↻ 断点重试</button>
-                <button type="button" class="btn-ghost" id="btnBrowserDl">🌐 浏览器下载</button>
-                <button type="button" class="sub-chip-icon" id="btnDismissDlErr" title="关闭提示">✕</button>
+                <button type="button" class="btn-secondary" id="btnRetryDl" data-i18n="dlRetryBtn">↻ 断点重试</button>
+                <button type="button" class="btn-ghost" id="btnBrowserDl" data-i18n="dlBrowserBtn">🌐 浏览器下载</button>
+                <button type="button" class="sub-chip-icon" id="btnDismissDlErr" data-i18n-title="dlDismissTitle" title="关闭提示">✕</button>
               </div>
             </div>
 
@@ -530,10 +567,10 @@
                 <p class="view-sub" data-i18n="ctrlSub">内置 SEGA Team Player 4P 分线模拟 · 双键盘 + 4 手柄物理隔离 · 点击下方按键可实时改键（支持真手柄按键捕获）</p>
               </div>
               <div class="view-header-actions">
-                <button class="btn-ghost" id="btnPresetWasd">WASD 推荐</button>
-                <button class="btn-ghost" id="btnPresetArrows">方向键街机</button>
-                <button class="btn-ghost" id="btnPresetKb2Num">2P 小键盘</button>
-                <button class="btn-ghost" id="btnPresetPadDef">手柄默认</button>
+                <button class="btn-ghost" id="btnPresetWasd" data-i18n="presetWasd">WASD 推荐</button>
+                <button class="btn-ghost" id="btnPresetArrows" data-i18n="presetArrows">方向键街机</button>
+                <button class="btn-ghost" id="btnPresetKb2Num" data-i18n="presetKb2Num">2P 小键盘</button>
+                <button class="btn-ghost" id="btnPresetPadDef" data-i18n="presetPadDef">手柄默认</button>
               </div>
             </div>
 
@@ -542,32 +579,32 @@
             <div class="ctrl-layout">
               <div class="ctrl-card">
                 <div class="card-h">
-                  <span>实时物理输入设备</span>
+                  <span data-i18n="ctrlLiveDevices">实时物理输入设备</span>
                   <span class="tag-green" id="padCountTag">2 键盘就绪</span>
                 </div>
                 <div class="device-list" id="deviceList"></div>
 
                 <div class="card-h" style="margin-top:16px;">
-                  <span>1994 原版 6 键出招逻辑速查</span>
+                  <span data-i18n="ctrlLegendTitle">1994 原版 6 键出招逻辑速查</span>
                 </div>
                 <div class="md-legend">
-                  <div><kbd>A</kbd> 轻攻 / 必杀组合</div>
-                  <div><kbd>B</kbd> 重攻 / 长按聚气 (SP)</div>
-                  <div><kbd>C</kbd> 灵气防御 (长按)</div>
-                  <div><kbd>X</kbd> 后撤闪避</div>
-                  <div><kbd>Y</kbd> 前/后双线换线</div>
-                  <div><kbd>Z</kbd> 前冲突进</div>
+                  <div data-i18n-html="ctrlLegA"><kbd>A</kbd> 轻攻 / 必杀组合</div>
+                  <div data-i18n-html="ctrlLegB"><kbd>B</kbd> 重攻 / 长按聚气 (SP)</div>
+                  <div data-i18n-html="ctrlLegC"><kbd>C</kbd> 灵气防御 (长按)</div>
+                  <div data-i18n-html="ctrlLegX"><kbd>X</kbd> 后撤闪避</div>
+                  <div data-i18n-html="ctrlLegY"><kbd>Y</kbd> 前/后双线换线</div>
+                  <div data-i18n-html="ctrlLegZ"><kbd>Z</kbd> 前冲突进</div>
                 </div>
               </div>
 
               <div class="ctrl-card ctrl-mapper-card">
                 <div class="card-h">
                   <div class="mapper-tabs">
-                    <button class="m-tab active" data-target="kb1">⌨️ 键盘 1 (1P)</button>
-                    <button class="m-tab" data-target="kb2">⌨️ 键盘 2 (2P)</button>
-                    <button class="m-tab" data-target="pad">🎮 手柄通用映射</button>
+                    <button class="m-tab active" data-target="kb1" data-i18n="ctrlTabKb1">⌨️ 键盘 1 (1P)</button>
+                    <button class="m-tab" data-target="kb2" data-i18n="ctrlTabKb2">⌨️ 键盘 2 (2P)</button>
+                    <button class="m-tab" data-target="pad" data-i18n="ctrlTabPad">🎮 手柄通用映射</button>
                   </div>
-                  <span class="rebind-hint" id="rebindHint">点击任意按键开始监听</span>
+                  <span class="rebind-hint" id="rebindHint" data-i18n="ctrlRebindIdle">点击任意按键开始监听</span>
                 </div>
 
                 <div class="md-pad-visual">
@@ -589,19 +626,19 @@
 
                   <div class="md-face">
                     <div class="face-row top-row">
-                      <button class="pad-key btn-sm" data-act="X"><span class="pk-role">X 后撤</span><span class="pk-val"></span></button>
-                      <button class="pad-key btn-sm" data-act="Y"><span class="pk-role">Y 换线</span><span class="pk-val"></span></button>
-                      <button class="pad-key btn-sm" data-act="Z"><span class="pk-role">Z 前冲</span><span class="pk-val"></span></button>
+                      <button class="pad-key btn-sm" data-act="X"><span class="pk-role" data-i18n="ctrlKeyX">X 后撤</span><span class="pk-val"></span></button>
+                      <button class="pad-key btn-sm" data-act="Y"><span class="pk-role" data-i18n="ctrlKeyY">Y 换线</span><span class="pk-val"></span></button>
+                      <button class="pad-key btn-sm" data-act="Z"><span class="pk-role" data-i18n="ctrlKeyZ">Z 前冲</span><span class="pk-val"></span></button>
                     </div>
                     <div class="face-row bot-row">
-                      <button class="pad-key btn-lg" data-act="A"><span class="pk-role">A 轻攻</span><span class="pk-val"></span></button>
-                      <button class="pad-key btn-lg" data-act="B"><span class="pk-role">B 重/聚气</span><span class="pk-val"></span></button>
-                      <button class="pad-key btn-lg" data-act="C"><span class="pk-role">C 防御</span><span class="pk-val"></span></button>
+                      <button class="pad-key btn-lg" data-act="A"><span class="pk-role" data-i18n="ctrlKeyA">A 轻攻</span><span class="pk-val"></span></button>
+                      <button class="pad-key btn-lg" data-act="B"><span class="pk-role" data-i18n="ctrlKeyB">B 重/聚气</span><span class="pk-val"></span></button>
+                      <button class="pad-key btn-lg" data-act="C"><span class="pk-role" data-i18n="ctrlKeyC">C 防御</span><span class="pk-val"></span></button>
                     </div>
                   </div>
                 </div>
 
-                <div class="ime-tip">
+                <div class="ime-tip" data-i18n="ctrlImeTip">
                   ⚠ 键盘游玩请切换至英文输入法；改键结果会实时写入 user_settings.json 并同步生效于所有模式。
                 </div>
               </div>
@@ -619,11 +656,11 @@
               </div>
               <div class="view-header-actions">
                 <div class="rep-filters">
-                  <button class="rf-btn active" data-rf="all" id="rfAllBtn">全部</button>
-                  <button class="rf-btn" data-rf="star">★ 已收藏</button>
+                  <button class="rf-btn active" data-rf="all" id="rfAllBtn" data-i18n="repFltAll">全部</button>
+                  <button class="rf-btn" data-rf="star" data-i18n="repFltStar">★ 已收藏</button>
                 </div>
-                <button class="btn-ghost" id="btnRefreshReplays">↻ 刷新</button>
-                <button class="btn-ghost" id="btnOpenRepDir">📂 打开录像目录</button>
+                <button class="btn-ghost" id="btnRefreshReplays" data-i18n="repBtnRefresh">↻ 刷新</button>
+                <button class="btn-ghost" id="btnOpenRepDir" data-i18n="repBtnOpenDir">📂 打开录像目录</button>
               </div>
             </div>
             <div class="replay-list" id="replayList"></div>
@@ -645,11 +682,11 @@
             <div class="settings-grid">
               <div class="set-card set-card-wide">
                 <div class="card-h">
-                  <span>画面渲染效果预览 (OpenGL 3.3 · 局中按 F1 随时切换)</span>
+                  <span data-i18n="setPreviewTitle">画面渲染效果预览 (OpenGL 3.3 · 局中按 F1 随时切换)</span>
                   <div class="render-pills" id="renderPills">
-                    <button class="rp-btn active" data-render="l4">L4 赛璐璐高清</button>
-                    <button class="rp-btn" data-render="crt">CRT 显像管滤镜</button>
-                    <button class="rp-btn" data-render="raw">1994 原版像素</button>
+                    <button class="rp-btn active" data-render="l4" data-i18n="setPillL4">L4 赛璐璐高清</button>
+                    <button class="rp-btn" data-render="crt" data-i18n="setPillCrt">CRT 显像管滤镜</button>
+                    <button class="rp-btn" data-render="raw" data-i18n="setPillRaw">1994 原版像素</button>
                   </div>
                 </div>
                 <div class="render-preview-box" id="renderPreviewBox">
@@ -657,49 +694,59 @@
                   <div class="rp-layer rp-a" id="rpLayerA"></div>
                   <div class="rp-crt-mask hidden" id="rpCrtMask"></div>
                   <div class="rp-empty hidden" id="rpEmpty">
-                    <span id="rpEmptyText">当前未启用高清扩展包，默认呈现 1994 原版 ROM 素材</span>
-                    <button class="btn-secondary" id="btnRpGoMods">前往模组中心启用高清包</button>
+                    <span id="rpEmptyText" data-i18n="setEmptyNoStageHd">当前未启用高清扩展包，默认呈现 1994 原版 ROM 素材</span>
+                    <button class="btn-secondary" id="btnRpGoMods" data-i18n="setRpGoMods">前往模组中心启用高清包</button>
                   </div>
-                  <div class="render-caption" id="renderCaption">
+                  <div class="render-caption" id="renderCaption" data-i18n="setCapRaw">
                     1994 Sega Mega Drive 原生双层像素输出（直接从您自备的正版 ROM 实时解码）
                   </div>
                 </div>
                 <div class="zoom-row">
-                  <span>窗口缩放倍率</span>
+                  <span data-i18n="setZoomLabel">窗口缩放倍率</span>
                   <div class="seg-btns" id="zoomBtns">
                     <button class="seg-btn" data-zoom="2">2× (640×448)</button>
                     <button class="seg-btn" data-zoom="3">3× (960×672)</button>
-                    <button class="seg-btn" data-zoom="4">4× (1280×896 · 推荐)</button>
+                    <button class="seg-btn" data-zoom="4" data-i18n="setZoom4Rec">4× (1280×896 · 推荐)</button>
                   </div>
                 </div>
               </div>
 
               <div class="set-card">
-                <div class="card-h"><span>高级兼容与调试开关</span></div>
+                <div class="card-h"><span data-i18n="setAdvTitle">高级兼容与调试开关</span></div>
                 <div class="set-rows">
                   <label class="set-row">
                     <div>
-                      <div class="sr-title">显示判定框 (Debug Hitboxes)</div>
-                      <div class="sr-desc">实战叠加 68000 实时攻击框/受击框/投技范围</div>
+                      <div class="sr-title" data-i18n="setHitboxTitle">显示判定框 (Debug Hitboxes)</div>
+                      <div class="sr-desc" data-i18n="setHitboxDesc">实战叠加 68000 实时攻击框/受击框/投技范围</div>
                     </div>
                     <input type="checkbox" id="swHitboxes" class="ios-sw" />
                   </label>
                   <label class="set-row">
                     <div>
-                      <div class="sr-title">默认从 1994 原版标题菜单启动 (Vanilla Menu Lobby)</div>
-                      <div class="sr-desc">默认跳过 1 秒直进，从原版菜单自由体验连战/锦标赛/2v2/训练；全程保留 L4 高清皮肤与 AI 自动托管（顶部 OSD 提示，F11 切原版 CPU，F5 速重开）</div>
+                      <div class="sr-title" data-i18n="setVanillaMenuTitle">默认从 1994 原版标题菜单启动 (Vanilla Menu Lobby)</div>
+                      <div class="sr-desc" data-i18n="setVanillaMenuDesc">默认跳过 1 秒直进，从原版菜单自由体验连战/锦标赛/2v2/训练；全程保留 L4 高清皮肤与 AI 自动托管（顶部 OSD 提示，F11 切原版 CPU，F5 速重开）</div>
                     </div>
                     <input type="checkbox" id="swCompatManual" class="ios-sw" />
                   </label>
                   <div class="set-row">
                     <div>
-                      <div class="sr-title">联机回滚输入延迟 (Online Input Delay)</div>
-                      <div class="sr-desc">公网联机默认缓冲帧数（2 帧兼顾手感与极低回滚；局域网默认 1 帧）</div>
+                      <div class="sr-title" data-i18n="setNetDelayTitle">联机回滚输入延迟 (Online Input Delay)</div>
+                      <div class="sr-desc" data-i18n="setNetDelayDesc">公网联机默认缓冲帧数（2 帧兼顾手感与极低回滚；局域网默认 1 帧）</div>
                     </div>
                     <div class="seg-btns" id="netDelayBtns">
-                      <button class="seg-btn" data-nd="1">1 帧</button>
-                      <button class="seg-btn" data-nd="2">2 帧 (推荐)</button>
-                      <button class="seg-btn" data-nd="3">3 帧</button>
+                      <button class="seg-btn" data-nd="1" data-i18n="setNd1">1 帧</button>
+                      <button class="seg-btn" data-nd="2" data-i18n="setNd2">2 帧 (推荐)</button>
+                      <button class="seg-btn" data-nd="3" data-i18n="setNd3">3 帧</button>
+                    </div>
+                  </div>
+                  <div class="set-row set-row-static hidden" id="shortcutSetRow">
+                    <div>
+                      <div class="sr-title" id="srShortcutTitle" data-i18n="scSetTitle">带图标启动快捷方式 (YYH-AI 3.0)</div>
+                      <div class="sr-desc" id="srShortcutDesc" data-i18n="scSetDesc">绿色包根目录已自动生成「YYH-AI 3.0」带图标快捷方式（直启无黑框）；可一键发送到桌面，或右键任务栏图标固定。</div>
+                    </div>
+                    <div class="sr-actions">
+                      <button type="button" class="btn-secondary btn-xs" id="btnSetDesktopShortcut" data-i18n="scBtnCreate">📌 创建桌面快捷方式</button>
+                      <button type="button" class="btn-ghost btn-xs" id="btnSetRevealRootShortcut" data-i18n="scBtnReveal">📂 定位目录快捷方式</button>
                     </div>
                   </div>
                 </div>
@@ -707,7 +754,7 @@
 
               <div class="set-card">
                 <div class="card-h">
-                  <span>完整操作与机制手册</span>
+                  <span data-i18n="setGuideTitle">完整操作与机制手册</span>
                   <div class="help-pills" id="helpSectionTabs"></div>
                 </div>
                 <div class="help-content" id="helpContent"></div>
@@ -720,8 +767,8 @@
         <section id="view-studio-host" class="view">
           <div class="studio-loading" id="studioLoadingOverlay">
             <div class="sl-spinner"></div>
-            <div class="sl-title" id="slTitle">正在懒启动工坊本地引擎...</div>
-            <div class="sl-sub" id="slSub">独立渲染进程隔离 · 切回实战大厅自动保留当前编辑状态</div>
+            <div class="sl-title" id="slTitle" data-i18n="stLoadingTitle">正在懒启动工坊本地引擎...</div>
+            <div class="sl-sub" id="slSub" data-i18n="stLoadingSub">独立渲染进程隔离 · 切回实战大厅自动保留当前编辑状态</div>
           </div>
         </section>
 
@@ -734,22 +781,22 @@
       <div class="dock-status">
         <span class="status-orb warming" id="statusOrb"></span>
         <div class="status-text-wrap">
-          <div class="status-main" id="statusMain">正在连接本地 Python 引擎...</div>
-          <div class="status-sub" id="statusSub">初始化配置中</div>
+          <div class="status-main" id="statusMain" data-i18n="dockConnecting">正在连接本地 Python 引擎...</div>
+          <div class="status-sub" id="statusSub" data-i18n="dockInitCfg">初始化配置中</div>
         </div>
       </div>
 
       <div class="dock-right">
         <div class="hotkey-strip">
-          <span><kbd>F1</kbd> 切画质</span>
-          <span><kbd>F5</kbd> 重开</span>
-          <span><kbd>F9</kbd> 换将</span>
-          <span><kbd>F11</kbd> 接管AI</span>
+          <span data-i18n-html="hkF1"><kbd>F1</kbd> 切画质</span>
+          <span data-i18n-html="hkF5"><kbd>F5</kbd> 重开</span>
+          <span data-i18n-html="hkF9"><kbd>F9</kbd> 换将</span>
+          <span data-i18n-html="hkF11"><kbd>F11</kbd> 接管AI</span>
         </div>
 
-        <button id="btnStopBattle" class="btn-stop" disabled>■ 结束对局</button>
+        <button id="btnStopBattle" class="btn-stop" disabled data-i18n="btnStopBattle">■ 结束对局</button>
 
-        <button id="btnStartVanilla" class="btn-vanilla" data-i18n="startVanilla" title="从 1994 原版标题菜单启动（全程保留 L4 高清皮肤包、Mod 与 AI 自动托管）">🕹 原版菜单</button>
+        <button id="btnStartVanilla" class="btn-vanilla" data-i18n="startVanilla" data-i18n-title="startVanillaTitle" title="从 1994 原版标题菜单启动（全程保留 L4 高清皮肤包、Mod 与 AI 自动托管）">🕹 原版菜单</button>
 
         <button id="btnStartBattle" class="btn-fight">
           <span class="fight-shine"></span>
@@ -769,13 +816,13 @@
     <div class="char-modal">
       <div class="cm-header">
         <div class="cm-title-wrap">
-          <span class="cm-seat-pill" id="cmSeatPill">1P 蓝方</span>
-          <h3 class="cm-title">选择参战斗士 <small>SELECT FIGHTER</small></h3>
+          <span class="cm-seat-pill" id="cmSeatPill" data-i18n="cmSeatDefault">1P 蓝方</span>
+          <h3 class="cm-title" data-i18n-html="cmTitleHtml">选择参战斗士 <small>SELECT FIGHTER</small></h3>
         </div>
         <div class="cm-filters" id="cmFilters">
-          <button class="cm-flt active" data-flt="all">全部</button>
-          <button class="cm-flt" data-flt="vanilla">1994 原版</button>
-          <button class="cm-flt" data-flt="mod">角色 / 技能 Mod</button>
+          <button class="cm-flt active" data-flt="all" data-i18n="cmFltAll">全部</button>
+          <button class="cm-flt" data-flt="vanilla" data-i18n="cmFltVanilla">1994 原版</button>
+          <button class="cm-flt" data-flt="mod" data-i18n="cmFltMod">角色 / 技能 Mod</button>
         </div>
         <button class="cm-close" id="cmClose">✕</button>
       </div>
@@ -806,37 +853,37 @@
       <div class="cm-header">
         <div class="cm-title-wrap">
           <span class="cm-seat-pill upd-pill-tag">Ed25519</span>
-          <h3 class="cm-title" id="updModalTitle">在线增量更新中心 <small>AUTO UPDATER</small></h3>
+          <h3 class="cm-title" id="updModalTitle" data-i18n-html="updModalTitleHtml">在线增量更新中心 <small>AUTO UPDATER</small></h3>
         </div>
         <button class="cm-close" id="updClose">✕</button>
       </div>
       <div class="upd-body">
         <div class="upd-summary-row">
           <div class="upd-ver-box">
-            <span class="upd-lbl" id="updLblCurrent">当前版本</span>
-            <strong class="upd-ver-val" id="updCurVer">v3.1.1</strong>
+            <span class="upd-lbl" id="updLblCurrent" data-i18n="updLblCurrent">当前版本</span>
+            <strong class="upd-ver-val" id="updCurVer">v3.2.0</strong>
           </div>
           <div class="upd-arrow">→</div>
           <div class="upd-ver-box">
-            <span class="upd-lbl" id="updLblLatest">线上最新</span>
+            <span class="upd-lbl" id="updLblLatest" data-i18n="updLblLatest">线上最新</span>
             <strong class="upd-ver-val accent" id="updTgtVer">—</strong>
           </div>
           <div class="upd-meta-pills">
-            <span class="upd-chip" id="updSigChip">🔒 RFC 8032 Ed25519 离线签名验证</span>
-            <span class="upd-chip muted" id="updSizeChip">按需增量下载 · 保护 ROM / 存档 / Mod</span>
+            <span class="upd-chip" id="updSigChip" data-i18n="updSigDefault">🔒 RFC 8032 Ed25519 离线签名验证</span>
+            <span class="upd-chip muted" id="updSizeChip" data-i18n="updSizeDefault">按需增量下载 · 保护 ROM / 存档 / Mod</span>
           </div>
         </div>
 
-        <div class="upd-status-banner" id="updStatusBanner">点击下方「检查更新」连接 updates.yyh-ai.com（自动容灾 GitHub Releases）。</div>
+        <div class="upd-status-banner" id="updStatusBanner" data-i18n="updStatusIdle">点击下方「检查更新」连接 updates.yyh-ai.com（自动容灾 GitHub Releases）。</div>
 
         <div class="upd-notes-box hidden" id="updNotesBox">
-          <div class="upd-notes-hdr" id="updNotesHdr">更新日志</div>
+          <div class="upd-notes-hdr" id="updNotesHdr" data-i18n="updNotesHdrDefault">更新日志</div>
           <ul class="upd-notes-list" id="updNotesList"></ul>
         </div>
 
         <div class="upd-progress-wrap hidden" id="updProgWrap">
           <div class="upd-prog-top">
-            <span id="updProgText">正在下载增量包...</span>
+            <span id="updProgText" data-i18n="updProgDefault">正在下载增量包...</span>
             <span id="updProgPct">0%</span>
           </div>
           <div class="upd-prog-track"><div class="upd-prog-fill" id="updProgFill" style="width:0%"></div></div>
@@ -845,29 +892,97 @@
         <div class="upd-settings-row">
           <label class="upd-check-lbl">
             <input type="checkbox" id="updAutoCheck" checked />
-            <span id="updAutoCheckLbl">启动及每 30 分钟后台静默检查更新（离线零打扰）</span>
+            <span id="updAutoCheckLbl" data-i18n="updAutoCheckLbl">启动及每 30 分钟后台静默检查更新（离线零打扰）</span>
           </label>
           <div class="upd-mirror-row">
-            <input type="text" id="updCustomMirror" class="upd-mirror-inp" placeholder="自定义镜像源 URL（留空默认 https://updates.yyh-ai.com → GitHub）" />
-            <button class="btn-mini" id="updSaveSettings">保存</button>
+            <input type="text" id="updCustomMirror" class="upd-mirror-inp" data-i18n-placeholder="updMirrorPh" placeholder="自定义镜像源 URL（留空默认 https://updates.yyh-ai.com → GitHub）" />
+            <button class="btn-mini" id="updSaveSettings" data-i18n="updSaveSettings">保存</button>
           </div>
         </div>
 
         <div class="upd-actions">
-          <button class="btn-mini" id="updBtnCheck">🔄 重新检查</button>
-          <button class="btn-mini" id="updBtnOpenWeb">🌐 官网下载页</button>
+          <button class="btn-mini" id="updBtnCheck" data-i18n="updBtnCheck">🔄 重新检查</button>
+          <button class="btn-mini" id="updBtnOpenWeb" data-i18n="updBtnOpenWeb">🌐 官网下载页</button>
           <div class="upd-actions-right">
-            <button class="btn-mini danger hidden" id="updBtnCancel">取消下载</button>
-            <button class="btn-upd-primary hidden" id="updBtnInstall">⬇ 立即增量更新</button>
-            <button class="btn-upd-primary green hidden" id="updBtnRestart">🚀 立即重启生效</button>
+            <button class="btn-mini danger hidden" id="updBtnCancel" data-i18n="updBtnCancel">取消下载</button>
+            <button class="btn-upd-primary hidden" id="updBtnInstall" data-i18n="updBtnInstall">⬇ 立即增量更新</button>
+            <button class="btn-upd-primary green hidden" id="updBtnRestart" data-i18n="updBtnRestart">🚀 立即重启生效</button>
           </div>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- MODAL: HOST CURATED ROOM MOD POOL (Minimal Opt-in Mod Sharing) -->
+  <div id="roomModPoolModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="rmp-modal">
+      <div class="cm-header">
+        <div class="cm-title-wrap">
+          <span class="cm-seat-pill upd-pill-tag" data-i18n="rmpTag">最小化同步</span>
+          <h3 class="cm-title" data-i18n-html="rmpTitleHtml">房间精选模组池 <small>CURATED ROOM MOD POOL</small></h3>
+        </div>
+        <button class="cm-close" id="rmpClose">✕</button>
+      </div>
+      <div class="rmp-body">
+        <div class="rmp-desc" data-i18n="rmpDesc">勾选允许房内玩家选用的模组（或直接在座位/舞台里点选即自动挂载）。房客只会下载本局实际选上场的模组，池中未上场的模组占 0 字节流量。</div>
+        <div class="rmp-toolbar">
+          <div class="mini-seg" id="rmpTabs">
+            <button type="button" class="mini-seg-btn active" data-rmptab="all" data-i18n="rmpTabAll">全部</button>
+            <button type="button" class="mini-seg-btn" data-rmptab="char" data-i18n="rmpTabChar">⚡ 角色 Mod</button>
+            <button type="button" class="mini-seg-btn" data-rmptab="stage" data-i18n="rmpTabStage">🏯 地图 Mod</button>
+          </div>
+          <input type="text" id="rmpSearch" class="oc-input rmp-search" data-i18n-placeholder="rmpSearchPh" placeholder="搜索本地模组名称..." />
+        </div>
+        <div class="rmp-list" id="rmpList"></div>
+        <div class="rmp-footer">
+          <span class="rmp-summary" id="rmpSummary">—</span>
+          <div class="rmp-footer-actions">
+            <button type="button" class="btn-ghost btn-xs" id="rmpBtnClear" data-i18n="rmpBtnClear">清空可选池</button>
+            <button type="button" class="btn-ghost" id="rmpBtnCancel" data-i18n="dlCancelBtn">取消</button>
+            <button type="button" class="btn-ranked-go" id="rmpBtnSave" data-i18n="rmpBtnSave">✓ 保存模组池</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PASSWORD PROMPT FOR PRIVATE ROOM -->
+  <div id="roomPwdModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="rpwd-modal">
+      <div class="cm-header">
+        <div class="cm-title-wrap">
+          <span class="cm-seat-pill">🔒</span>
+          <h3 class="cm-title" id="rpwdRoomName" data-i18n="rpwdTitle">输入房间密码</h3>
+        </div>
+        <button class="cm-close" id="rpwdClose">✕</button>
+      </div>
+      <div class="rpwd-body">
+        <input type="password" id="rpwdInput" class="oc-input" data-i18n-placeholder="roomPwdPh" placeholder="请输入房间密码" maxlength="16" />
+        <div class="rpwd-actions">
+          <button type="button" class="btn-ghost" id="rpwdBtnCancel" data-i18n="dlCancelBtn">取消</button>
+          <button type="button" class="btn-ranked-go" id="rpwdBtnConfirm" data-i18n="roomBtnJoin">加入</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- NON-INTRUSIVE FIRST-RUN DESKTOP SHORTCUT PROMPT (Strategy A) -->
+  <div id="shortcutPrompt" class="shortcut-prompt hidden" role="status" aria-live="polite">
+    <img id="spIcon" class="sp-icon" alt="YYH-AI 3.0" />
+    <div class="sp-body">
+      <div class="sp-title" id="spTitle" data-i18n="spTitle">创建「YYH-AI 3.0」带图标桌面快捷方式？</div>
+      <div class="sp-desc" id="spDesc" data-i18n="spDesc">解压目录内已自动生成带图标快捷方式（直启无黑框 .bat），是否同步发送到桌面？</div>
+      <div class="sp-actions">
+        <button type="button" class="btn-sp-primary" id="btnSpCreate" data-i18n="spCreate">📌 一键创建到桌面</button>
+        <button type="button" class="btn-sp-dismiss" id="btnSpDismiss" data-i18n="spDismiss">暂不</button>
+      </div>
+    </div>
+    <button type="button" class="sp-close" id="btnSpClose" data-i18n-title="spCloseTitle" title="关闭">✕</button>
+  </div>
+
   <div id="toastStack" class="toast-stack"></div>
 
+  <script defer src="i18n.js"></script>
   <script defer src="app.js"></script>
 </body>
 </html>

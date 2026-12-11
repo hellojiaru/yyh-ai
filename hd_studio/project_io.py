@@ -71,7 +71,11 @@ from .yl42 import (
     trim_transparent_bbox,
 )
 
-HD_DLL = REPO_DIR / "hd_client" / "bin" / "yyh_hd.dll"
+try:
+    from scripts.platform_runtime import resolve_hd_client_lib as _resolve_hd_lib
+    HD_DLL = _resolve_hd_lib(REPO_DIR)
+except Exception:
+    HD_DLL = REPO_DIR / "hd_client" / "bin" / ("yyh_hd.dll" if sys.platform == "win32" else ("libyyh_hd.dylib" if sys.platform == "darwin" else "libyyh_hd.so"))
 USER_SETTINGS_PATH = REPO_DIR / "user_settings.json"
 
 

@@ -31,8 +31,14 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
-HD_DLL = ROOT / "hd_client" / "bin" / "yyh_hd.dll"
-CORE_DLL = ROOT / "hd_client" / "bin" / "genesis_plus_gx_hd.dll"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+from platform_runtime import resolve_gpgx_core_lib, resolve_hd_client_lib, resolve_host_python  # noqa: E402
+
+HD_DLL = resolve_hd_client_lib(ROOT)
+CORE_DLL = resolve_gpgx_core_lib(ROOT)
 _FILE_SHA_CACHE: dict[tuple[str, float, int], str] = {}
 
 # Direct subprocess entry point: `python scripts/netplay_client.py --run-net-dll <cfg_path>`
@@ -44,16 +50,12 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--run-net-dll":
     _lib.yyh_hd_run_net_cfg.restype = ctypes.c_int
     sys.exit(int(_lib.yyh_hd_run_net_cfg(sys.argv[2].encode("utf-8"))))
 
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
 import updater_crypto as uc  # noqa: E402
 from online_server.name_policy import derive_player_nickname  # noqa: E402
 
 LOGIN_SIGN_DOMAIN = b"YYH-ONLINE-LOGIN-V1\n"
 DEFAULT_KEY_FILE = ROOT / "online_server" / "data" / "client_identity.json"
-DEFAULT_CLIENT_VERSION = "3.1.1"
+DEFAULT_CLIENT_VERSION = "3.2.0"
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -136,12 +138,17 @@ class NetplayClient:
     def __init__(
         self,
         server_url: str = "https://lobby.yyh-ai.com",
-        identity_path: Path = DEFAULT_KEY_FILE,
+        identity_path: Path | None = None,
         client_version: str = DEFAULT_CLIENT_VERSION,
+        lang: str = "zh",
     ) -> None:
         self.server_url = server_url.rstrip("/")
+        if identity_path is None:
+            env_id = str(os.environ.get("YYH_ONLINE_IDENTITY") or "").strip()
+            identity_path = Path(env_id) if env_id else DEFAULT_KEY_FILE
         self.identity_path = identity_path
         self.client_version = str(client_version or DEFAULT_CLIENT_VERSION).strip()
+        self.lang = "en" if str(lang).lower().startswith("en") else "zh"
         self.identity = load_or_create_identity(identity_path)
         self.session_token: str = ""
         self.player: dict[str, Any] | None = None
@@ -179,6 +186,7 @@ class NetplayClient:
         headers = {
             "Accept": "application/json",
             "Accept-Encoding": "gzip",
+            "Accept-Language": "en-US,en;q=0.9" if self.lang == "en" else "zh-CN,zh;q=0.9",
             "Connection": "keep-alive",
             "User-Agent": f"YYH-AI-NetClient/1.2 (v{self.client_version})",
             "X-Client-Version": self.client_version,
@@ -248,11 +256,26 @@ class NetplayClient:
                 self._drop_conn(key)
                 if reused and attempt == 0:
                     continue
-                return {"ok": False, "error": f"无法连接联机服务器 ({self.server_url}): {e}", "network_error": True}
+                msg = (
+                    f"Cannot reach online server ({self.server_url}): {e}"
+                    if self.lang == "en"
+                    else f"无法连接联机服务器 ({self.server_url}): {e}"
+                )
+                return {"ok": False, "error": msg, "network_error": True}
             except Exception as e:
                 self._drop_conn(key)
-                return {"ok": False, "error": f"无法连接联机服务器 ({self.server_url}): {e}", "network_error": True}
-        return {"ok": False, "error": f"无法连接联机服务器 ({self.server_url})", "network_error": True}
+                msg = (
+                    f"Cannot reach online server ({self.server_url}): {e}"
+                    if self.lang == "en"
+                    else f"无法连接联机服务器 ({self.server_url}): {e}"
+                )
+                return {"ok": False, "error": msg, "network_error": True}
+        msg = (
+            f"Cannot reach online server ({self.server_url})"
+            if self.lang == "en"
+            else f"无法连接联机服务器 ({self.server_url})"
+        )
+        return {"ok": False, "error": msg, "network_error": True}
 
     def _http_auth(self, method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 8.0) -> dict[str, Any]:
         """Authenticated request: auto-logs in if token empty and retries ONCE strictly on HTTP 401."""
@@ -272,6 +295,36 @@ class NetplayClient:
                         return res
             res = self._http(method, path, body, timeout=timeout)
         return res
+
+    def _http_bytes(self, path: str, timeout: float = 45.0) -> tuple[bool, bytes, str]:
+        """Authenticated binary GET for ephemeral room mod downloads."""
+        if not self.session_token:
+            with self._auth_lock:
+                if not self.session_token:
+                    lres = self.login()
+                    if not lres.get("ok"):
+                        return False, b"", str(lres.get("error") or "Auth failed")
+        url = f"{self.server_url}{path}"
+        headers = {
+            "Accept": "application/octet-stream",
+            "User-Agent": f"YYH-AI-NetClient/1.2 (v{self.client_version})",
+            "X-Client-Version": self.client_version,
+            "X-Session-Token": self.session_token,
+        }
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self._ssl_ctx if url.startswith("https://") else None) as resp:
+                data = resp.read()
+                return True, data, ""
+        except urllib.error.HTTPError as he:
+            try:
+                raw = he.read().decode("utf-8", errors="replace")
+                obj = json.loads(raw)
+                return False, b"", str(obj.get("error") or f"HTTP {he.code}")
+            except Exception:
+                return False, b"", f"HTTP {he.code}"
+        except Exception as exc:
+            return False, b"", str(exc)
 
     def server_status(self, timeout: float = 6.0) -> dict[str, Any]:
         return self._http("GET", "/api/net/status", timeout=timeout)
@@ -334,6 +387,44 @@ class NetplayClient:
     def start_room(self) -> dict[str, Any]:
         return self._http_auth("POST", "/api/net/rooms/start", {})
 
+    def request_room_mod(self, sha256: str) -> dict[str, Any]:
+        return self._http_auth("POST", "/api/net/rooms/mods/request", {"sha256": sha256}, timeout=12.0)
+
+    def upload_room_mod_chunk(
+        self,
+        *,
+        sha256: str,
+        chunk_index: int,
+        total_chunks: int,
+        total_bytes: int,
+        data_b64: str,
+    ) -> dict[str, Any]:
+        return self._http_auth(
+            "POST",
+            "/api/net/rooms/mods/upload_chunk",
+            {
+                "sha256": sha256,
+                "chunk_index": int(chunk_index),
+                "total_chunks": int(total_chunks),
+                "total_bytes": int(total_bytes),
+                "data_b64": data_b64,
+            },
+            timeout=25.0,
+        )
+
+    def room_mod_status(self, room_id: str, sha256: str) -> dict[str, Any]:
+        return self._http_auth(
+            "GET",
+            f"/api/net/rooms/mods/status/{urllib.parse.quote(room_id)}/{urllib.parse.quote(sha256)}",
+            timeout=10.0,
+        )
+
+    def download_room_mod(self, room_id: str, sha256: str, timeout: float = 45.0) -> tuple[bool, bytes, str]:
+        return self._http_bytes(
+            f"/api/net/rooms/mods/download/{urllib.parse.quote(room_id)}/{urllib.parse.quote(sha256)}",
+            timeout=timeout,
+        )
+
     def queue_ranked(self, **kwargs: Any) -> dict[str, Any]:
         return self._http_auth("POST", "/api/net/ranked/queue", kwargs)
 
@@ -368,15 +459,21 @@ def write_netplay_cfg(
     hd_packs: list[str] | None = None,
     mod_patch_path: Path | None = None,
     stage_mod_dir: Path | None = None,
+    mod_names: dict[int, str] | None = None,
+    mod_ids: dict[int, str] | None = None,
     custom_kb: dict[str, str] | None = None,
     custom_pad: dict[str, list[str]] | None = None,
     live_keys_file: Path | None = None,
     sound_on: bool = True,
     zoom: int = 4,
+    render_mode: int = 0,
+    lang: str = "zh",
     chromeless: bool = False,
     auto_script: str = "none",
     ai_port: int = 0,
     rom_cpu_diff: int = -1,
+    rom_cpu_mask: int | None = None,
+    local_ai_mask: int | None = None,
     pace_60hz: bool = False,
     max_frames: int = 0,
     sim_rtt_ms: int = 0,
@@ -449,7 +546,9 @@ def write_netplay_cfg(
         f"relay_ip={resolved_relay_ip}",
         f"relay_port={relay_port}",
         f"zoom={zoom}",
+        f"render_mode={int(render_mode) if int(render_mode) in (0, 1, 2) else 0}",
         f"sound={1 if sound_on else 0}",
+        f"lang={'en' if str(lang).lower().startswith('en') else 'zh'}",
         f"chromeless={1 if chromeless else 0}",
         f"auto_script={auto_script}",
         f"pace_60hz={1 if pace_60hz else 0}",
@@ -467,19 +566,56 @@ def write_netplay_cfg(
             nick = str(pl.get("nickname") or f"P{s+1}").replace("\n", " ").replace("=", "")
             lines.append(f"p{s}_name={nick}")
 
+    eff_rom_cpu_mask = int(match.get("rom_cpu_mask", 0)) if rom_cpu_mask is None else int(rom_cpu_mask)
+    eff_local_ai_mask = int(match.get("local_ai_mask", 0)) if local_ai_mask is None else int(local_ai_mask)
+    eff_rom_cpu_diff = int(rom_cpu_diff)
+    if eff_rom_cpu_diff < 0 and match.get("rom_cpu_diff") is not None:
+        eff_rom_cpu_diff = int(match["rom_cpu_diff"])
+
     if hd_packs:
         lines.append("hd_packs=" + ";".join(str(p) for p in hd_packs))
     if eff_transport == "local_ai":
-        lines.append(f"rom_cpu_diff={int(rom_cpu_diff)}")
-        if int(rom_cpu_diff) < 0 and ai_port > 0:
+        if eff_rom_cpu_mask > 0:
+            lines.append(f"rom_cpu_mask={eff_rom_cpu_mask}")
+        if eff_local_ai_mask > 0:
+            lines.append(f"local_ai_mask={eff_local_ai_mask}")
+        lines.append(f"rom_cpu_diff={eff_rom_cpu_diff}")
+        if ai_port > 0 and (eff_local_ai_mask > 0 or eff_rom_cpu_diff < 0):
             lines.append(f"ai_port={int(ai_port)}")
+        if not match.get("ranked"):
+            if mod_patch_path and mod_patch_path.is_file():
+                lines.append(f"mod_patch={mod_patch_path.resolve()}")
+            if stage_mod_dir and stage_mod_dir.is_dir():
+                lines.append(f"stage_mod_dir={stage_mod_dir.resolve()}")
+            if mod_names:
+                for ms, mnm in sorted(mod_names.items()):
+                    if 1 <= int(ms) <= 11 and mnm:
+                        lines.append(f"mod_name_{int(ms)}={str(mnm).replace(chr(10), ' ')}")
+            if mod_ids:
+                for ms, mid in sorted(mod_ids.items()):
+                    if 1 <= int(ms) <= 11 and mid:
+                        lines.append(f"mod_id_{int(ms)}={str(mid).replace(chr(10), ' ')}")
     elif not match.get("ranked"):
+        if eff_rom_cpu_mask > 0:
+            lines.append(f"rom_cpu_mask={eff_rom_cpu_mask}")
+        if eff_rom_cpu_diff >= 0 and eff_rom_cpu_mask > 0:
+            lines.append(f"rom_cpu_diff={eff_rom_cpu_diff}")
+        if eff_local_ai_mask > 0:
+            lines.append(f"local_ai_mask={eff_local_ai_mask}")
         if ai_port > 0:
             lines.append(f"ai_port={int(ai_port)}")
         if mod_patch_path and mod_patch_path.is_file():
             lines.append(f"mod_patch={mod_patch_path.resolve()}")
         if stage_mod_dir and stage_mod_dir.is_dir():
             lines.append(f"stage_mod_dir={stage_mod_dir.resolve()}")
+        if mod_names:
+            for ms, mnm in sorted(mod_names.items()):
+                if 1 <= int(ms) <= 11 and mnm:
+                    lines.append(f"mod_name_{int(ms)}={str(mnm).replace(chr(10), ' ')}")
+        if mod_ids:
+            for ms, mid in sorted(mod_ids.items()):
+                if 1 <= int(ms) <= 11 and mid:
+                    lines.append(f"mod_id_{int(ms)}={str(mid).replace(chr(10), ' ')}")
 
     if live_keys_file is not None:
         lines.append(f"live_keys_file={live_keys_file.resolve()}")
@@ -502,8 +638,8 @@ def spawn_netplay_process(
     headless: bool = False,
     log_path: Path | None = None,
 ) -> subprocess.Popen[bytes]:
-    """Launch yyh_hd.dll in an isolated Python child process (pure-DLL zero-EXE)."""
-    exe = python_exe or sys.executable
+    """Launch yyh_hd shared library in an isolated Python child process (pure-lib zero-EXE)."""
+    exe = python_exe or resolve_host_python()
     env = os.environ.copy()
     if headless:
         env["YYH_HEADLESS"] = "1"

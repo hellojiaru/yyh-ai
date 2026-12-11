@@ -1,28 +1,28 @@
 <div align="center">
 
-# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.0.6`)
+# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.2.0`)
 
 **An unofficial, non-commercial, source-available desktop platform for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (*Sunset Fighters*) — featuring V3.0 In-Round Adaptive RL AI, Live 60fps GGPO Rollback Netplay, Procedural HD-2D OpenGL 3.3, and 3 Embedded AI Mod Studios.**
 
 *All 11 Fighters · V3.0 "Three-Strikes" Adaptive 4-Tier Clean AI (`4f/8f/12f/16f`) · Public 60fps Rollback Lobby (`lobby.yyh-ai.com`) · Unified Electron 3.0 Client · Character / HD / Stage Studios + `.agents/skills` · 1994 Vanilla Menu AI Takeover · Ed25519 Signed Delta Updater · Pure CPU*
 
 [![Official Site](https://img.shields.io/badge/Official%20Site-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
-[![Release](https://img.shields.io/badge/Release-v3.0.6-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v3.2.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![Rollback Netplay](https://img.shields.io/badge/Netplay-60fps%20GGPO%20Live-10b981.svg)](#-live-60fps-ggpo-rollback-netplay-lobbyyyh-aicom)
 [![Renderer](https://img.shields.io/badge/Renderer-OpenGL%203.3%20HD--2D%201.09ms-ec4899.svg)](#-procedural-hd-2d-engine-opengl-33--zero-external-assets)
 [![CPU Only](https://img.shields.io/badge/AI%20Inference-CPU%20~0.33ms%20%40%2060fps-22c55e.svg)](#-ai-roster-verified-v30-benchmarks--fair-play)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6.svg)](#-3-step-quick-start-no-python-no-gpu-required)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-0078D6.svg)](#-3-step-quick-start-no-python-no-gpu-required)
 [![ROM Support](https://img.shields.io/badge/ROM-JP%20%7C%20Brazil%20%7C%20CN%20Verified-f59e0b.svg)](#-rom-compatibility-no-rom-included)
 [![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![QQ Group](https://img.shields.io/badge/QQ%20Group-958687155-12B7F5.svg)](#-credits--contact)
 
-**English** · [**简体中文**](README_CN.md) · [**Official Site (`yyh-ai.com`)**](https://yyh-ai.com) · [**Direct Download (`v3.0.6`)**](https://updates.yyh-ai.com/releases/v3.0.6/YYH-AI-v3.0.6-Windows-x64.zip) · [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**Rollback Netplay**](#-live-60fps-ggpo-rollback-netplay-lobbyyyh-aicom) · [**3 Mod Studios**](#-unified-mods-hub--3-embedded-ai-mod-studios) · [**Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Hall of Fame**](#-human-challenger-hall-of-fame)
+**English** · [**简体中文**](README_CN.md) · [**Official Site (`yyh-ai.com`)**](https://yyh-ai.com) · [**Windows x64 (`v3.2.0`)**](https://updates.yyh-ai.com/releases/v3.2.0/YYH-AI-v3.2.0-Windows-x64.zip) · [**macOS Apple Silicon (`v3.2.0`)**](https://updates.yyh-ai.com/releases/v3.2.0/YYH-AI-v3.2.0-macOS-arm64.zip) · [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**Rollback Netplay**](#-live-60fps-ggpo-rollback-netplay-lobbyyyh-aicom) · [**3 Mod Studios**](#-unified-mods-hub--3-embedded-ai-mod-studios) · [**Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Hall of Fame**](#-human-challenger-hall-of-fame)
 
 <br>
 
 ![YYH-AI 3.0 Unified Electron Desktop Client (English UI)](docs/images/launcher_en_screenshot.png)
 
-*▲ **YYH-AI 3.0 Unified Desktop Client (`v3.0.6`, live `中文 | EN` toggle)**: authentic 1994 portraits & 8 dual-plane stages decoded directly from your local ROM (zero bundled IP art, instant HD pack hot-swap), **4 flexible match modes** (`1v1 / 2v2 / 1v3 / 4P FFA`) with independent per-seat Human / AI / ROM CPU assignment, **`🕹 Vanilla Menu` AI takeover**, **Public 60fps Rollback Netplay**, **3 lazy-loaded Mod Studios**, and **Ed25519 incremental auto-updates**.*
+*▲ **YYH-AI 3.2 Unified Desktop Client (`v3.2.0` · Windows x64 & macOS Apple Silicon · live `中文 | EN` toggle)**: authentic 1994 portraits & 8 dual-plane stages decoded directly from your local ROM (zero bundled IP art, instant HD pack hot-swap), **4 flexible match modes** (`1v1 / 2v2 / 1v3 / 4P FFA`) with independent per-seat Human / AI / ROM CPU assignment, **`🕹 Vanilla Menu` AI takeover**, **Public 60fps Rollback Netplay**, **3 lazy-loaded Mod Studios**, and **Ed25519 incremental auto-updates**.*
 
 </div>
 
@@ -30,14 +30,15 @@
 
 ---
 
-## ✨ What's New in 3.0 (`v3.0.6` Latest)
+## ✨ What's New in 3.2 (`v3.2.0` Latest)
 
 > **Live Public Infrastructure**: Official Site **[yyh-ai.com](https://yyh-ai.com)** · Public Rollback Lobby **`https://lobby.yyh-ai.com`** (`relay-hk.yyh-ai.com:19991`) · Ed25519 Delta Update CDN **`https://updates.yyh-ai.com`**
 >
-> **`v3.0.6` Stability & Netplay Overhaul** (cumulative over `v3.0.0`–`v3.0.5`; existing `v3.0.x` users upgrade in-app via a **`3.09 MB`** Ed25519-verified delta patch):
-> - **Bulletproof Public Netplay & Auto-Launch**: Upgraded `scripts/netplay_client.py` to persistent HTTP/1.1 Keep-Alive + Gzip (`60%–70%` lower polling RTT), moved leaderboard/match-history refreshes to a 15s single-flight background worker, eliminated transient-timeout re-login storms, fixed Ranked P0 & Custom-Room Guest auto-launch stalls and `Unauthorized` room-join errors, and added 18s ghost-queue eviction + UDP relay HELLO replay.
-> - **1-Click Community Mod Subscriptions & Clean Launchers**: Fixed GameBanana/feed 1-click download & install with live `job_id` MB progress bars, MD5/SHA-256 verification, and auto-enabling across all 3 mod types (`hd_pack` / `char_mod` / `stage_mod`); purged 6,600+ lines of legacy Tkinter code and standardized on 2 pure-ASCII CRLF launchers (`Launch_YYH_AI.bat` & `运行启动器.bat`).
-> - **Bit-Exact Rollback & Faster OTA Checks**: Bit-exact 6-button `gamepad[]`/`teamplayer[]`/YM2612 rollback persistence in `genesis_plus_gx_hd.dll` (`5,254/5,254` frames bit-exact), 2.5s visual disconnect/desync notice banner, and 5-minute/30-minute real-time `no-cache` update checks.
+> **`v3.2.0` Dual-Platform Milestone (Windows x64 + macOS Apple Silicon)** (existing `v3.0.x`/`v3.1.x` users upgrade in-app via Ed25519 delta OTA):
+> - **Native macOS Apple Silicon (`arm64`) Support**: Ships native ARM64 `libgenesis_plus_gx_hd.dylib`, `libyyh_hd.dylib`, `libSDL2.dylib`, and a self-contained relocatable Python 3.12 + ONNX Runtime bundle (zero Homebrew/Xcode CLT required; run `xattr -cr <folder>` once if macOS Gatekeeper flags the extracted zip, then launch `Launch_YYH_AI_macOS.command`). Bit-exact 64-bit WRAM determinism verified cross-platform between Windows x64 and macOS ARM64.
+> - **BizHawk Completely Removed — Unified Native OpenGL 3.3 Engine**: Dropped the 45 MB legacy BizHawk dependency; HD-2D, Sony PVM CRT, and 1994 Raw Pixel modes all run natively on the pure DLL/dylib core, shrinking the Windows portable archive while adding native Windows icon shortcut management.
+> - **Custom Room Multi-AI & Minimal Mod Sync + Full Bilingual i18n + `YS42` Skins**: Flexible `1v1 / 2v2 / 1v3 / FFA` online rooms with multi-seat neural AI & 1994 ROM CPU mixing, on-demand minimal chunked Mod sync, complete Chinese/English localization across the launcher and all 3 Mod Studios, and `YS42` native-pixel character skin overlays.
+> - **Netplay Early-Quit & Background-Throttle Fixes**: Eliminated infinite freezes when an opponent quits mid-match (`NET_MSG_BYE` 1.2–1.5s graceful exit with bilingual `OPPONENT LEFT` banner), filtered duplicate relay-replayed `HELLO_ACK` liveness resets, added 2.5s double-tap `ESC` exit confirmation in live netplay, and disabled Electron background throttling + added backend auto-launch watchdog for instant background match launches.
 
 `v3.0` is a complete generational leap across AI, UI, netplay, modding, and distribution:
 

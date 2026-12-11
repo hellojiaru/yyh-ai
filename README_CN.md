@@ -1,28 +1,28 @@
 <div align="center">
 
-# 幽游白书 · 魔强统一战 — 强化学习 AI · 公网回滚联机 · 三大创作工坊 (`yyh-ai v3.0.6`)
+# 幽游白书 · 魔强统一战 — 强化学习 AI · 公网回滚联机 · 三大创作工坊 (`yyh-ai v3.2.0`)
 
 **面向 1994 世嘉 MD 经典神作《幽游白书：魔强统一战》（*Sunset Fighters*）的非官方免费开源增强平台 —— 集 V3.0 单局自适应强化学习 AI、公网 60fps GGPO 回滚联机大厅、Electron 3.0 统一桌面端、零素材 OpenGL 3.3 高清引擎与三大 AI 创作工坊于一体**
 
 *全 11 角色 · V3.0「事不过三」单局自适应四档纯净 AI (`4f/8f/12f/16f`) · 公网 60fps 回滚联机 (`lobby.yyh-ai.com`) · 角色/高清/地图三大内置工坊 + `.agents/skills` · 原版菜单自动 AI 托管 · Ed25519 签名在线增量热更 · 纯 CPU 零显卡*
 
 [![Official Site](https://img.shields.io/badge/官方网站-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
-[![Release](https://img.shields.io/badge/最新版本-v3.0.6-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Release](https://img.shields.io/badge/最新版本-v3.2.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![Rollback Netplay](https://img.shields.io/badge/公网联机-60fps%20GGPO%20已上线-10b981.svg)](#-公网-60fps-ggpo-回滚联机大厅lobbyyyh-aicom)
 [![Renderer](https://img.shields.io/badge/高清引擎-OpenGL%203.3%20HD--2D%201.09ms-ec4899.svg)](#-零素材程序化高清-hd-2d-引擎opengl-33)
 [![CPU Only](https://img.shields.io/badge/AI%20推理-纯%20CPU%20~0.33ms%20%40%2060fps-22c55e.svg)](#-ai-阵容v30-硬核实测战绩与防作弊边界)
-[![Platform](https://img.shields.io/badge/系统支持-Windows%2010%2F11%20x64-0078D6.svg)](#-三步开打无需-python无需独立显卡)
+[![Platform](https://img.shields.io/badge/系统支持-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-0078D6.svg)](#-三步开打无需-python无需独立显卡)
 [![ROM Support](https://img.shields.io/badge/ROM%20适配-日版%20%7C%20巴西官方%20%7C%20简中-f59e0b.svg)](#-关于游戏-rom原生满分适配日版巴西官方版与简体中文版)
 [![License](https://img.shields.io/badge/开源协议-非商业源码开放%20v1.0-orange.svg)](LICENSE)
 [![QQ Group](https://img.shields.io/badge/QQ%E4%BA%A4%E6%B5%81%E7%BE%A4-958687155-12B7F5.svg)](#-致谢与联系)
 
-[**English**](README.md) · **简体中文** · [**官方网站 (`yyh-ai.com`)**](https://yyh-ai.com) · [**官网高速直连 (`v3.0.6`)**](https://updates.yyh-ai.com/releases/v3.0.6/YYH-AI-v3.0.6-Windows-x64.zip) · [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**公网回滚联机**](#-公网-60fps-ggpo-回滚联机大厅lobbyyyh-aicom) · [**三大创作工坊**](#-统一模组中心与三大内置-ai-创作工坊) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**B 站主页**](https://space.bilibili.com/1650370)
+[**English**](README.md) · **简体中文** · [**官方网站 (`yyh-ai.com`)**](https://yyh-ai.com) · [**Windows 绿色版 (`v3.2.0`)**](https://updates.yyh-ai.com/releases/v3.2.0/YYH-AI-v3.2.0-Windows-x64.zip) · [**macOS Apple Silicon (`v3.2.0`)**](https://updates.yyh-ai.com/releases/v3.2.0/YYH-AI-v3.2.0-macOS-arm64.zip) · [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**公网回滚联机**](#-公网-60fps-ggpo-回滚联机大厅lobbyyyh-aicom) · [**三大创作工坊**](#-统一模组中心与三大内置-ai-创作工坊) · [**实战视频**](#-精彩实战视频演示60fps-原版音效) · [**人类名人堂**](#-全网人类高手踢馆名人堂hall-of-fame) · [**B 站主页**](https://space.bilibili.com/1650370)
 
 <br>
 
 ![YYH-AI 3.0 Electron 统一桌面客户端（中文实战大厅）](docs/images/launcher_screenshot.png)
 
-*▲ **YYH-AI 3.0 统一桌面客户端（`v3.0.6` · 右上角 `中文 | EN` 实时切换）**：零版权素材实时解码本地 1994 原版 11 人头像与 8 大双层舞台（开启外置高清包免重启热切）、**四大自由编排模式**（`1v1 / 2v2 / 1v3 / 4人混战` + 任意席位人类/AI/原版电脑混搭）、**「🕹 原版菜单」AI 自动托管**、**公网 60fps 回滚联机**、左侧栏**三大独立创作工坊**与 **Ed25519 在线增量热更**。*
+*▲ **YYH-AI 3.2 统一桌面客户端（`v3.2.0` · Windows x64 / macOS Apple Silicon · 右上角 `中文 | EN` 实时切换）**：零版权素材实时解码本地 1994 原版 11 人头像与 8 大双层舞台（开启外置高清包免重启热切）、**四大自由编排模式**（`1v1 / 2v2 / 1v3 / 4人混战` + 任意席位人类/AI/原版电脑混搭）、**「🕹 原版菜单」AI 自动托管**、**公网 60fps 回滚联机**、左侧栏**三大独立创作工坊**与 **Ed25519 在线增量热更**。*
 
 </div>
 
@@ -30,14 +30,15 @@
 
 ---
 
-## ✨ 3.0 里程碑全景（当前最新 `v3.0.6`）
+## ✨ 3.2 里程碑全景（当前最新 `v3.2.0`）
 
 > **公网基础设施已全面上线**：官方网站 **[https://yyh-ai.com](https://yyh-ai.com)**（国内免梯）· 公网联机大厅 **`https://lobby.yyh-ai.com`**（香港 BGP 中继 `relay-hk.yyh-ai.com:19991`）· Ed25519 增量热更源 **`https://updates.yyh-ai.com`**
 >
-> **`v3.0.6` 公网联机全链路根治与体验升级版**（完整包含 `v3.0.1`–`v3.0.5` 全部修复；`v3.0.0`–`v3.0.5` 老玩家点客户端顶栏版本号即可 **`3.09 MB`** 一键增量热更）：
-> - **根治公网联机死锁与进房异常**：升级 `scripts/netplay_client.py` 为 HTTP/1.1 Keep-Alive 持久连接池 + Gzip（单次查询 RTT 降 60%–70%），剥离重排行榜查询至 15 秒单飞异步后台，彻底根治天梯先手（P0）与好友房客机未自动拉起窗口、邀请码进房 `Unauthorized` 与列表短暂归零问题，并补齐 18 秒防幽灵队列与 UDP 中继 HELLO 重放。
-> - **社区订阅一键安装 & 极简双入口**：修复 GameBanana 等社区订阅源一键下载安装（支持 `job_id` 实时 MB 进度条、MD5/SHA-256 校验与三类 Mod 自动启用），彻底清除 `6,600+` 行旧版 Tkinter 代码，根目录仅保留纯 ASCII + 严格 CRLF 双入口 **`运行启动器.bat`** 与 **`Launch_YYH_AI.bat`**。
-> - **零偏移回滚与 0 秒可见热更**：`genesis_plus_gx_hd.dll` 实现 6 键手柄/分插器/YM2612 回滚状态机 `5,254/5,254` 帧零偏移持久化与 2.5 秒掉线画面提示；在线热更静默检查升级为 5 分钟启动冷却 + 30 分钟运行期检查 + `no-cache` 防缓存。
+> **`v3.2.0` 全平台双端里程碑版（Windows x64 + macOS Apple Silicon）**（老用户点顶栏版本号即可一键 Ed25519 增量热更）：
+> - **首次原生登陆 macOS Apple Silicon（M1/M2/M3/M4）**：原生 ARM64 编译 `libgenesis_plus_gx_hd.dylib` + `libyyh_hd.dylib` + `libSDL2.dylib`，内置独立可重定位 Python 3.12 + ONNX Runtime 便携运行时，解压后双击 `Launch_YYH_AI_macOS.command` 即可开战（首次遇 Gatekeeper 拦截运行一次 `xattr -cr <目录>` 即可），并与 Windows x64 实现逐位一致的 64-bit WRAM 跨平台联机回滚。
+> - **全面移除 BizHawk，统一轻量化原生 OpenGL 3.3 引擎**：彻底下线 45 MB 体积的旧版 BizHawk 依赖，HD-2D / Sony PVM CRT / 1994 原版像素三种画面模式全部由自研纯 DLL/dylib 引擎直出；Windows 绿色包进一步瘦身，同时支持桌面/根目录原生图标快捷方式。
+> - **自定义联机房间大重构 & 最小化 Mod 同步**：支持任意 `1v1 / 2v2 / 1v3 / FFA` 多席位神经 AI + 1994 原版电脑混搭联机；客机按需分片拉取本局实际使用的角色/地图 Mod，零冗余传输；支持 `YS42` 原生像素皮肤覆盖层与全界面/三工坊中英双语 i18n。
+> - **联机稳定性根治（告别对手早退卡死 & 后台匹配卡顿）**：修复对手提前退出后无限冻结（1.2–1.5s 优雅收尾 + 双语横幅 `对手已退出对局`）、过滤旧中继重放的 `HELLO_ACK` 续命幽灵帧、联机对战新增 `ESC` 2.5s 双按防误退确认，并关闭 Electron 后台节流 + 后端看门狗确保窗口最小化也能秒拉起匹配对局。
 
 `v3.0` 是项目迄今最彻底的架构换代，全面重塑 AI、客户端、联机、Mod 生态与分发体验：
 

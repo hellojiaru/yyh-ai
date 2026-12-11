@@ -512,6 +512,10 @@ def render_kanji_nameplate_32x16(text: str) -> np.ndarray:
         r"C:\Windows\Fonts\simhei.ttf",
         r"C:\Windows\Fonts\msgothic.ttc",
         r"C:\Windows\Fonts\msyh.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     ]
     size = 13 if len(text) <= 2 else (10 if len(text) == 3 else 8)
     for fp in font_candidates:

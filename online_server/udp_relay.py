@@ -221,8 +221,14 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
         # (lets both sides start Direct P2P UDP hole punching within 1 RTT instead of waiting for heartbeat!)
         if (ep_changed or is_new_spec) and len(sess.seats) >= 2:
             push_ack = self._build_relay_ack(sess, 0)
+            pushed_addrs: set[tuple[str, int]] = set()
+            if not is_new_spec:
+                pushed_addrs.add(addr)
             for other_s, other_ep in list(sess.seats.items()):
                 if is_new_spec or other_s != sender_seat:
+                    if other_ep.addr in pushed_addrs:
+                        continue
+                    pushed_addrs.add(other_ep.addr)
                     self.transport.sendto(push_ack, other_ep.addr)
 
         # Direct P2P probe packets should never be relayed
@@ -240,9 +246,10 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
                 if is_new_spec and sess.input_history:
                     for hist_pkt in sess.input_history:
                         self.transport.sendto(hist_pkt, addr)
-            elif sender_seat < 4 and sess.cached_hellos:
+            elif sender_seat < 4 and sess.cached_hellos and (ep_changed or not sess.input_history):
                 for other_s, h_pkt in list(sess.cached_hellos.items()):
-                    if other_s != sender_seat:
+                    other_ep = sess.seats.get(other_s)
+                    if other_s != sender_seat and (other_ep is None or other_ep.addr != addr):
                         self.transport.sendto(h_pkt, addr)
                         self.total_packets_forwarded += 1
                         self.total_bytes_forwarded += len(h_pkt)
@@ -252,7 +259,8 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
         if sender_seat == 0xFF:
             return
 
-        # Forward to all other player seats in this session
+        # Forward to all other player seats in this session (dedup by endpoint so a Host driving
+        # multiple seats — e.g. local human + Host-hosted Neural AI seats — never gets echoed/duplicated!)
         fwd = bytearray(data)
         fwd[7] |= 0x02  # mark relay_forwarded
         fwd_bytes = bytes(fwd)
@@ -262,9 +270,11 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
         elif msg_type == NET_MSG_INPUT and len(sess.input_history) < 20000:
             sess.input_history.append(fwd_bytes)
 
+        sent_addrs: set[tuple[str, int]] = {addr}
         for other_seat, other_ep in list(sess.seats.items()):
-            if other_seat == sender_seat:
+            if other_seat == sender_seat or other_ep.addr in sent_addrs:
                 continue
+            sent_addrs.add(other_ep.addr)
             self.transport.sendto(fwd_bytes, other_ep.addr)
             self.total_packets_forwarded += 1
             self.total_bytes_forwarded += len(fwd_bytes)

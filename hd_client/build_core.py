@@ -2,10 +2,18 @@
 # Licensed under the YYH-AI Non-Commercial Source-Available License v1.0
 # See LICENSE in the repository root — Free for personal non-commercial use; commercial use,
 # third-party platform/lobby integration, and rebranded redistribution are prohibited.
-"""Build hooked genesis_plus_gx_hd.dll (Win64 MSVC 2022) with live VDP & M68K RAM export."""
+"""Build hooked Genesis Plus GX shared library with live VDP & M68K RAM export.
+
+- Windows x64 : MSVC 2022 -> hd_client/bin/genesis_plus_gx_hd.dll
+- macOS arm64 : Clang     -> hd_client/bin/libgenesis_plus_gx_hd.dylib (ad-hoc codesigned)
+- Linux       : cc/clang  -> hd_client/bin/libgenesis_plus_gx_hd.so
+"""
 from __future__ import annotations
 
+import concurrent.futures
+import os
 import pathlib
+import shutil
 import subprocess
 import sys
 
@@ -14,7 +22,7 @@ ROOT = HD_ROOT.parent
 GPGX = HD_ROOT / "third_party" / "Genesis-Plus-GX"
 HOOK = HD_ROOT / "core_hook" / "yyh_vdp_export.c"
 BUILD_DIR = HD_ROOT / "build_core"
-OUT_DLL = HD_ROOT / "bin" / "genesis_plus_gx_hd.dll"
+BIN_DIR = HD_ROOT / "bin"
 
 
 def find_vcvars64() -> pathlib.Path:
@@ -39,13 +47,7 @@ def find_vcvars64() -> pathlib.Path:
     raise FileNotFoundError("Visual Studio 2022 C++ Build Tools (vcvars64.bat) not found.")
 
 
-VCVARS = find_vcvars64()
-
-
-def main() -> None:
-    BUILD_DIR.mkdir(parents=True, exist_ok=True)
-    OUT_DLL.parent.mkdir(parents=True, exist_ok=True)
-
+def _collect_sources_and_includes() -> tuple[list[pathlib.Path], list[pathlib.Path]]:
     src_dirs = [
         GPGX / "core",
         GPGX / "core" / "z80",
@@ -113,6 +115,14 @@ def main() -> None:
         libretro_comm / "include",
         zlib_dir,
     ]
+    return sources, inc_dirs
+
+
+def _build_windows(sources: list[pathlib.Path], inc_dirs: list[pathlib.Path]) -> None:
+    out_dll = BIN_DIR / "genesis_plus_gx_hd.dll"
+    vcvars = find_vcvars64()
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
 
     defines = [
         "USE_16BPP_RENDERING",
@@ -134,21 +144,16 @@ def main() -> None:
         "NDEBUG",
     ]
 
-    # Write MSVC response file (@rsp) to compile all .c files in parallel (/MP) and link DLL in one clean batch!
-    # Wait: check for duplicate .c basenames across subdirs so /Fo doesn't collide!
     seen_names: dict[str, int] = {}
-    compile_cmds = []
-    objs = []
-    # Use pure-ASCII relative paths from hd_client/ so MSVC never trips over GBK/UTF-8 Chinese directory names!
+    objs: list[pathlib.Path] = []
     hd_root = ROOT / "hd_client"
     rel = lambda p: str(p.relative_to(hd_root))
 
     common_flags = ["/nologo", "/O2", "/MD", "/W0", "/TC"]
     common_flags += [f'/I"{rel(d)}"' for d in inc_dirs]
-    common_flags += [f'/D{df}' if not df.startswith('"') else f'/D{df}' for df in defines]
+    common_flags += [f'/D{df}' for df in defines]
     flags_str = " ".join(common_flags)
 
-    # Group unique-basename files into one fast /MP batch, and compile any basename collisions individually
     batch_files = []
     single_files = []
     for s in sources:
@@ -182,7 +187,7 @@ def main() -> None:
 
     rsp_link = BUILD_DIR / "link.rsp"
     rsp_link.write_text(
-        f'/nologo /DLL /OUT:"{rel(OUT_DLL)}" /IMPLIB:"{rel(BUILD_DIR / "genesis_plus_gx_hd.lib")}" '
+        f'/nologo /DLL /OUT:"{rel(out_dll)}" /IMPLIB:"{rel(BUILD_DIR / "genesis_plus_gx_hd.lib")}" '
         + " ".join(f'"{rel(o)}"' for o in objs)
         + " user32.lib kernel32.lib",
         encoding="ascii",
@@ -190,7 +195,7 @@ def main() -> None:
 
     bat_lines = [
         "@echo off",
-        f'call "{VCVARS}" >nul',
+        f'call "{vcvars}" >nul',
         f'cl @"{rel(rsp_compile)}" || exit /b 1',
     ]
     for s, obj, extra in single_files:
@@ -199,7 +204,7 @@ def main() -> None:
 
     bat = BUILD_DIR / "do_build.bat"
     bat.write_text("\r\n".join(bat_lines) + "\r\n", encoding="ascii")
-    print(f"Compiling {len(sources)} C files ({len(batch_files)} parallel + {len(single_files)} unique) -> {OUT_DLL.name} ...")
+    print(f"Compiling {len(sources)} C files ({len(batch_files)} parallel + {len(single_files)} unique) -> {out_dll.name} ...")
     res = subprocess.run(["cmd", "/c", rel(bat)], cwd=str(hd_root), capture_output=True, text=True)
     if res.stdout:
         print(res.stdout[-2000:])
@@ -207,7 +212,125 @@ def main() -> None:
         print(res.stderr[-2000:])
     if res.returncode != 0:
         sys.exit(res.returncode)
-    print(f"SUCCESS! Built {OUT_DLL} ({OUT_DLL.stat().st_size:,} bytes)")
+    print(f"SUCCESS! Built {out_dll} ({out_dll.stat().st_size:,} bytes)")
+
+
+def _build_posix(sources: list[pathlib.Path], inc_dirs: list[pathlib.Path]) -> None:
+    is_mac = (sys.platform == "darwin")
+    out_lib = BIN_DIR / ("libgenesis_plus_gx_hd.dylib" if is_mac else "libgenesis_plus_gx_hd.so")
+    obj_dir = BUILD_DIR / ("macos" if is_mac else "linux")
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    BIN_DIR.mkdir(parents=True, exist_ok=True)
+
+    cc = os.environ.get("CC") or (shutil.which("clang") if is_mac else (shutil.which("clang") or shutil.which("gcc") or "cc"))
+    if not cc:
+        raise FileNotFoundError("C compiler (clang / gcc) not found.")
+
+    defines = [
+        "USE_16BPP_RENDERING",
+        "FRONTEND_SUPPORTS_RGB565",
+        "LSB_FIRST",
+        "__LIBRETRO__",
+        "USE_LIBRETRO_VFS",
+        "USE_LIBTREMOR",
+        "HAVE_ZLIB",
+        "USE_PER_SOUND_CHANNELS_CONFIG",
+        "M68K_OVERCLOCK_SHIFT=20",
+        "Z80_OVERCLOCK_SHIFT=20",
+        "HAVE_YM3438_CORE",
+        "HAVE_OPLL_CORE",
+        "MAXROMSIZE=10485760",
+        "INLINE=static inline",
+        "NDEBUG",
+    ]
+    if is_mac:
+        defines.append("BYTE_ORDER=LITTLE_ENDIAN")
+    else:
+        defines.append("_GNU_SOURCE")
+
+    tremor_dir = GPGX / "core" / "sound" / "tremor"
+    inc_flags: list[str] = []
+    for d in inc_dirs:
+        # On case-insensitive macOS APFS, `-I.../tremor` shadows Apple SDK `<Block.h>` via `tremor/block.h`!
+        # `-iquote` resolves `#include "block.h"` inside tremor without hijacking `#include <Block.h>`.
+        if is_mac and d == tremor_dir:
+            inc_flags += ["-iquote", str(d)]
+        else:
+            inc_flags.append(f"-I{d}")
+
+    base_flags = [
+        cc, "-O2", "-fPIC", "-fno-strict-aliasing", "-w",
+        *inc_flags,
+        *(f"-D{df}" for df in defines),
+    ]
+    if is_mac:
+        arch = os.environ.get("YYH_MACOS_ARCH", "").strip()
+        if arch:
+            base_flags += ["-arch", arch]
+        min_ver = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "12.0")
+        base_flags += [f"-mmacosx-version-min={min_ver}"]
+
+    tasks: list[tuple[pathlib.Path, pathlib.Path, list[str]]] = []
+    objs: list[pathlib.Path] = []
+    for idx, s in enumerate(sources):
+        obj = obj_dir / f"{idx:03d}_{s.stem}.o"
+        extra: list[str] = []
+        if s == GPGX / "core" / "system.c":
+            extra.append("-Drender_line=yyh_wrap_render_line")
+        elif s == GPGX / "libretro" / "libretro.c":
+            extra += ["-Dstate_save=yyh_wrap_state_save", "-Dstate_load=yyh_wrap_state_load"]
+        tasks.append((s, obj, extra))
+        objs.append(obj)
+
+    def _compile_one(item: tuple[pathlib.Path, pathlib.Path, list[str]]) -> tuple[pathlib.Path, int, str]:
+        src, obj, extra = item
+        cmd = [*base_flags, *extra, "-c", str(src), "-o", str(obj)]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        return src, r.returncode, (r.stdout or "") + (r.stderr or "")
+
+    workers = max(2, min(os.cpu_count() or 4, 16))
+    print(f"Compiling {len(sources)} C files with {cc} ({workers} threads) -> {out_lib.name} ...")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        for src, rc, out in pool.map(_compile_one, tasks):
+            if rc != 0:
+                print(f"[ERROR] Failed compiling {src}:\n{out}", file=sys.stderr)
+                sys.exit(rc)
+
+    link_cmd = [cc]
+    if is_mac:
+        arch = os.environ.get("YYH_MACOS_ARCH", "").strip()
+        if arch:
+            link_cmd += ["-arch", arch]
+        min_ver = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "12.0")
+        link_cmd += [
+            f"-mmacosx-version-min={min_ver}",
+            "-dynamiclib",
+            f"-install_name", f"@loader_path/{out_lib.name}",
+            "-Wl,-undefined,error",
+        ]
+    else:
+        link_cmd += ["-shared"]
+
+    link_cmd += ["-o", str(out_lib), *(str(o) for o in objs), "-lm"]
+    res = subprocess.run(link_cmd, capture_output=True, text=True)
+    if res.stdout:
+        print(res.stdout[-2000:])
+    if res.stderr:
+        print(res.stderr[-2000:])
+    if res.returncode != 0:
+        sys.exit(res.returncode)
+
+    if is_mac and shutil.which("codesign"):
+        subprocess.run(["codesign", "--force", "--sign", "-", str(out_lib)], check=True)
+    print(f"SUCCESS! Built {out_lib} ({out_lib.stat().st_size:,} bytes)")
+
+
+def main() -> None:
+    sources, inc_dirs = _collect_sources_and_includes()
+    if sys.platform == "win32":
+        _build_windows(sources, inc_dirs)
+    else:
+        _build_posix(sources, inc_dirs)
 
 
 if __name__ == "__main__":

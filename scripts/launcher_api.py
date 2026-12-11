@@ -10,12 +10,16 @@ background daemon threads on demand.
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import copy
+import hashlib
 import io
 import json
+import math
 import mimetypes
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -41,7 +45,8 @@ import play_vs_ai as pva  # noqa: E402
 import netplay_client as npc  # noqa: E402
 import vanilla_rom_assets as vra  # noqa: E402
 from launcher_help import _build_help_sections  # noqa: E402
-from multi_ai_runtime import resolve_brain_ckpt_and_params  # noqa: E402
+from multi_ai_runtime import MultiSeatAIRuntime, resolve_brain_ckpt_and_params  # noqa: E402
+from platform_runtime import platform_tag  # noqa: E402
 from multiplayer_config import (  # noqa: E402
     BRAIN_CATALOG,
     BRAIN_DESC_PILL,
@@ -58,6 +63,7 @@ from multiplayer_config import (  # noqa: E402
     brain_supports_style,
     default_seats_for_mode,
     find_kb_collisions,
+    resolve_seat_devices,
 )
 
 
@@ -173,14 +179,38 @@ class UnifiedLauncherController:
         self.online_client: npc.NetplayClient = npc.NetplayClient(
             server_url=self.online_server_url,
             client_version=pva.LAUNCHER_VERSION,
+            lang=str(self.settings.get("lang") or "zh"),
         )
         self.local_online_proc: subprocess.Popen[bytes] | None = None
         self.netplay_proc: subprocess.Popen[bytes] | None = None
         self._net_live_keys_path: Path | None = None
         self._ranked_ai_model: Any = None
         self._ranked_ai_srv: Any = None
+        self._room_ai_srv: Any = None
         self._launched_match_ids: set[str] = set()
         self._session_waiting_for_match: bool = False
+        self.room_mod_cache_dir: Path = ROOT / "cache" / "room_mods"
+        self._room_mod_cache_rev: int = 1
+        self._mod_index_cache: dict[str, Any] = {"rev": (-1, -1), "by_sha": {}, "host_catalog": []}
+        self._mod_thumb_cache: dict[str, str] = {}
+        self._room_upload_lock = threading.Lock()
+        self._room_upload_jobs: dict[str, dict[str, Any]] = {}
+        self._room_sync_report_lock = threading.Lock()
+        self._room_last_synced_report: tuple[str, tuple[str, ...]] = ("", ())
+        self.room_mod_sync: dict[str, Any] = {
+            "active": False,
+            "cancel": False,
+            "room_id": "",
+            "total_count": 0,
+            "done_count": 0,
+            "current_name": "",
+            "current_sha": "",
+            "current_pct": 0.0,
+            "got_bytes": 0,
+            "total_bytes": 0,
+            "stage": "idle",
+            "error": "",
+        }
         self._online_pool = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="yyh-online")
         self._slow_refresh_lock = threading.Lock()
         self._slow_refresh_running: bool = False
@@ -235,6 +265,7 @@ class UnifiedLauncherController:
             self.update_state["releases_url"] = str(upd_mod.RELEASES_PAGE_URL)
 
         self._start_background_warmup()
+        self._start_online_waiter_watchdog()
         self._maybe_start_silent_update_check()
 
     def _bump_asset_rev(self) -> int:
@@ -462,6 +493,13 @@ class UnifiedLauncherController:
                 pass
         return pushed
 
+    def _is_en(self, lang: str | None = None) -> bool:
+        lg = str(lang or self.settings.get("lang") or "zh").lower()
+        return lg.startswith("en")
+
+    def _tr(self, zh: str, en: str, lang: str | None = None) -> str:
+        return en if self._is_en(lang) else zh
+
     def save_settings_patch(self, patch: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         with self.lock:
             visual_keys = {"hd_renderer", "enabled_hd_packs", "hd_pack_order", "disabled_char_mods", "disabled_stage_mods"}
@@ -486,6 +524,8 @@ class UnifiedLauncherController:
                     if k in control_keys and self.settings.get(k) != v:
                         controls_changed = True
                     self.settings[k] = v
+                    if k == "lang" and self.online_client is not None:
+                        self.online_client.lang = "en" if str(v).lower().startswith("en") else "zh"
 
             # Electron 3.0 edits unified custom_pad (no per-pad override UI). When custom_pad changes,
             # clear any stale legacy v2.x custom_pad_overrides so pad0_* cannot silently shadow user edits!
@@ -787,6 +827,9 @@ class UnifiedLauncherController:
                 "pad_token_labels_en": dict(pva.PAD_TOKEN_LABELS_EN),
             },
             "help_sections": _build_help_sections(pva.LAUNCHER_VERSION, pva.LAUNCHER_BUILD_DATE),
+            "platform": sys.platform,
+            "platform_tag": platform_tag(),
+            "bizhawk_available": bool(sys.platform == "win32" and pva.EMULATOR.is_file()),
             "studios": self.get_studios_status(),
             "update": self.get_update_status_payload(),
             "dirs": {
@@ -799,14 +842,21 @@ class UnifiedLauncherController:
         }
 
     # ---- Battle Lifecycle ---------------------------------------------------
-    def start_battle(self, compat_manual_override: bool | None = None) -> dict[str, Any]:
+    def start_battle(
+        self,
+        compat_manual_override: bool | None = None,
+        client_pads: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         with self.lock:
             if self.battle_session is not None and self.battle_state.get("running"):
-                return {"ok": False, "error": "已有正在运行的实战对局"}
+                return {"ok": False, "error": self._tr("已有正在运行的实战对局", "A battle session is already running.")}
             self.rom_info = pva.resolve_saved_rom(self.settings)
             info = self.rom_info
             if not info:
-                return {"ok": False, "error": "尚未导入 ROM，请先点击顶部状态栏选择您的《幽游白书：魔强统一战》ROM 文件。"}
+                return {"ok": False, "error": self._tr(
+                    "尚未导入 ROM，请先点击顶部状态栏选择您的《幽游白书：魔强统一战》ROM 文件。",
+                    "No ROM loaded yet. Please click the top bar to select your official Yu Yu Hakusho: Makyou Toitsusen ROM.",
+                )}
 
             cur_mode = str(self.settings.get("mode", "1v1"))
             raw_mode_roster = self.settings.get("roster_by_mode", {}).get(cur_mode, {})
@@ -822,9 +872,22 @@ class UnifiedLauncherController:
                 for sl in active_slots
             )
             if uses_any_char_mod and str(info.get("crc32") or "").upper() not in pva.VERIFIED_ROMS:
-                return {"ok": False, "error": "角色 Mod 仅支持日版官方原版 ROM（CRC32: 71CEAC6F），请先更换标准日版 ROM。"}
+                return {"ok": False, "error": self._tr(
+                    "角色 Mod 仅支持日版官方原版 ROM（CRC32: 71CEAC6F），请先更换标准日版 ROM。",
+                    "Character Mods require a verified official ROM (JP 71CEAC6F recommended). Please switch ROM first.",
+                )}
 
             fresh_pads = self.pad_poller.poll_all(self.settings.get("lang", "zh"))
+            if isinstance(client_pads, dict) and sys.platform != "win32":
+                for idx in range(4):
+                    cp = client_pads.get(str(idx)) or client_pads.get(idx)
+                    if isinstance(cp, dict) and cp.get("connected") and not fresh_pads.get(idx, {}).get("connected"):
+                        fresh_pads[idx] = {
+                            "connected": True,
+                            "kind": str(cp.get("kind") or "webgamepad"),
+                            "name": str(cp.get("name") or f"Gamepad #{idx + 1}"),
+                            "pressed": list(cp.get("pressed") or []),
+                        }
             self.last_pads = fresh_pads
 
             first_ckpt = ROOT / "models" / "v50_crowd.onnx"
@@ -842,7 +905,7 @@ class UnifiedLauncherController:
                             first_badge = bg
                             first_preset_key = sc.brain if sc.brain in pva.PRESET_MAP else "v22_pro"
                     except Exception as exc:
-                        return {"ok": False, "error": f"缺少 AI 模型文件：{exc}"}
+                        return {"ok": False, "error": self._tr(f"缺少 AI 模型文件：{exc}", f"Missing AI model file: {exc}")}
 
             self.stop_replay_viewer()
             pva.save_user_settings(self.settings)
@@ -872,7 +935,7 @@ class UnifiedLauncherController:
             self.battle_state = {
                 "running": True,
                 "state": "launching",
-                "text": "正在启动战斗引擎与渲染窗口...",
+                "text": self._tr("正在启动战斗引擎与渲染窗口...", "Launching battle engine & renderer window..."),
                 "ts": time.time(),
             }
             sess = pva.LiveBattleSession(
@@ -897,7 +960,7 @@ class UnifiedLauncherController:
                 roster_seats=cur_seats,
                 zoom=int(self.settings.get("zoom", 4)),
                 sound_on=bool(self.settings.get("sound_on", True)),
-                hd_renderer=bool(self.settings.get("hd_renderer", True)) and pva._has_hd_client(),
+                hd_renderer=bool(self.settings.get("hd_renderer", True)),
                 hd_pack_dirs=hd_dirs,
                 char_mod_path=None,
                 compat_manual=(
@@ -927,7 +990,7 @@ class UnifiedLauncherController:
             self.battle_state = {
                 "running": False,
                 "state": "stopped",
-                "text": "对局已结束",
+                "text": self._tr("对局已结束", "Match stopped"),
                 "ts": time.time(),
             }
             return {"ok": True, "battle": self.battle_state}
@@ -951,13 +1014,13 @@ class UnifiedLauncherController:
             except Exception:
                 pass
 
-    def list_replays_payload(self, limit: int = 80) -> list[dict[str, Any]]:
-        lang = self.settings.get("lang", "zh")
+    def list_replays_payload(self, limit: int = 80, lang: str | None = None) -> list[dict[str, Any]]:
+        lg = lang if lang in ("zh", "en") else self.settings.get("lang", "zh")
         items = pva.list_replays()[:limit]
         rom_idx_to_cid = {v: k for k, v in pva.CHAR_TO_ROM_IDX.items()}
         out: list[dict[str, Any]] = []
         for it in items:
-            mode_s, matchup_s, stage_s, res_s = pva.format_replay_localized(it, lang)
+            mode_s, matchup_s, stage_s, res_s = pva.format_replay_localized(it, lg)
             slots = it.get("slots") or []
             p1_cid = str(rom_idx_to_cid.get(int(slots[0]), 20)) if len(slots) > 0 else "20"
             p2_idx = 3 if (it.get("mode") in ("1v1", "ai_vs_ai") and len(slots) > 3 and slots[3]) else (1 if len(slots) > 1 else 0)
@@ -998,25 +1061,28 @@ class UnifiedLauncherController:
         try:
             rp.relative_to(pva.REPLAYS_DIR.resolve())
         except ValueError:
-            return {"ok": False, "error": "非法录像路径"}
+            return {"ok": False, "error": self._tr("非法录像路径", "Invalid replay path")}
         if not rp.is_file():
-            return {"ok": False, "error": "录像文件不存在"}
+            return {"ok": False, "error": self._tr("录像文件不存在", "Replay file not found")}
         self.rom_info = pva.resolve_saved_rom(self.settings)
         if not self.rom_info:
-            return {"ok": False, "error": "请先导入 ROM 再播放录像"}
+            return {"ok": False, "error": self._tr("请先导入 ROM 再播放录像", "Please import your ROM before watching replays.")}
         self.stop_battle()
         self.stop_replay_viewer()
         hd_dirs = pva.resolve_enabled_hd_pack_dirs(self._ordered_enabled_hd_pack_ids())
-        self.replay_proc = pva.launch_replay_viewer(
-            rp,
-            rom_path=Path(self.rom_info["abs_path"]),
-            rom_crc32=self.rom_info["crc32"],
-            zoom=int(self.settings.get("zoom", 4)),
-            sound_on=bool(self.settings.get("sound_on", True)),
-            hd_renderer=bool(self.settings.get("hd_renderer", True)) and pva._has_hd_client(),
-            hd_pack_dirs=hd_dirs,
-            debug_hitboxes=bool(self.settings.get("debug_hitboxes", False)),
-        )
+        try:
+            self.replay_proc = pva.launch_replay_viewer(
+                rp,
+                rom_path=Path(self.rom_info["abs_path"]),
+                rom_crc32=self.rom_info["crc32"],
+                zoom=int(self.settings.get("zoom", 4)),
+                sound_on=bool(self.settings.get("sound_on", True)),
+                hd_renderer=bool(self.settings.get("hd_renderer", True)),
+                hd_pack_dirs=hd_dirs,
+                debug_hitboxes=bool(self.settings.get("debug_hitboxes", False)),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
         return {"ok": True}
 
     # ---- Lazy Mod Studios Hosting -------------------------------------------
@@ -1056,7 +1122,7 @@ class UnifiedLauncherController:
                 self.studios[studio_key] = {"server": srv, "thread": th, "port": port, "url": url}
                 return {"ok": True, "studio": studio_key, "port": port, "url": url}
             except Exception as exc:
-                return {"ok": False, "error": f"启动工坊失败: {exc}"}
+                return {"ok": False, "error": self._tr(f"启动工坊失败: {exc}", f"Failed to start Studio: {exc}")}
 
     def stop_studio(self, studio_key: str) -> dict[str, Any]:
         with self.studio_lock:
@@ -1108,7 +1174,7 @@ class UnifiedLauncherController:
 
         with self.lock:
             if self.dl_state.get("active"):
-                return {"ok": False, "error": "当前已有正在进行的下载任务"}
+                return {"ok": False, "error": self._tr("当前已有正在进行的下载任务", "Another download is already in progress.")}
             self._dl_job_seq += 1
             job_id = self._dl_job_seq
             proxy_url = str(self.settings.get("mod_download_proxy") or "").strip()
@@ -1129,7 +1195,11 @@ class UnifiedLauncherController:
                 "attempt": 1,
                 "max_attempts": 3,
                 "resumed": False,
-                "status_msg": f"正在连接 {init_host}" if init_host else "正在连接下载源...",
+                "status_msg": (
+                    self._tr(f"正在连接 {init_host}", f"Connecting to {init_host}")
+                    if init_host
+                    else self._tr("正在连接下载源...", "Connecting to download source...")
+                ),
                 "file_url": str(file_url or ""),
                 "page_url": str(item.get("page_url") or ""),
                 "retry_item": retry_item,
@@ -1191,7 +1261,7 @@ class UnifiedLauncherController:
                     self.dl_state["pct"] = 100.0
                     self.dl_state["speed_bps"] = 0
                     self.dl_state["eta_sec"] = 0
-                    self.dl_state["status_msg"] = "正在校验安全边界并安装..."
+                    self.dl_state["status_msg"] = self._tr("正在校验安全边界并安装...", "Verifying integrity & installing...")
                 if kind == "stage_mod" and raw_bytes is not None:
                     info = pva.install_stage_mod_bytes_launcher(raw_bytes)
                     with self.lock:
@@ -1223,7 +1293,7 @@ class UnifiedLauncherController:
                         pva.save_user_settings(self.settings)
                     res = {"kind": "hd_pack", "info": info}
                 else:
-                    raise ValueError("未能识别下载的 Mod 格式")
+                    raise ValueError(self._tr("未能识别下载的 Mod 格式", "Unrecognized mod archive format"))
 
                 with self.lock:
                     if sub_item_key and isinstance(res.get("info"), dict) and res["info"].get("id"):
@@ -1464,7 +1534,7 @@ class UnifiedLauncherController:
             return {"ok": True, "already_running": True, "server_url": self.online_server_url, "status": st}
         srv_script = ROOT / "online_server" / "server.py"
         if not srv_script.is_file():
-            return {"ok": False, "error": "找不到 online_server/server.py"}
+            return {"ok": False, "error": self._tr("找不到 online_server/server.py", "online_server/server.py not found")}
         with self.lock:
             if self.local_online_proc is None or self.local_online_proc.poll() is not None:
                 self.local_online_proc = subprocess.Popen(
@@ -1480,14 +1550,15 @@ class UnifiedLauncherController:
             st = self.online_client.server_status()
             if st.get("ok"):
                 return {"ok": True, "started": True, "server_url": self.online_server_url, "status": st}
-        return {"ok": False, "error": "本地联机服启动超时（请确认已安装 aiohttp）"}
+        return {"ok": False, "error": self._tr("本地联机服启动超时（请确认已安装 aiohttp）", "Local lobby server timed out (check aiohttp installation)")}
 
     def online_connect(self, server_url: str, nickname: str) -> dict[str, Any]:
         url = (server_url or "https://lobby.yyh-ai.com").strip().rstrip("/")
         if not (url.startswith("http://") or url.startswith("https://")):
-            return {"ok": False, "error": "服务器地址必须以 http:// 或 https:// 开头"}
+            return {"ok": False, "error": self._tr("服务器地址必须以 http:// 或 https:// 开头", "Server URL must start with http:// or https://")}
         url_changed = (url != self.online_server_url)
         self.online_server_url = url
+        self.online_client.lang = "en" if self._is_en() else "zh"
         self.online_client.server_url = url
         if url_changed:
             self.online_client.session_token = ""
@@ -1564,6 +1635,55 @@ class UnifiedLauncherController:
             pass
         return "127.0.0.1"
 
+    def _maybe_autolaunch_active_match(self, am: Any) -> None:
+        if not (isinstance(am, dict) and am.get("match_id")):
+            return
+        am_id = str(am["match_id"])
+        am_age = float(am.get("age_sec") if am.get("age_sec") is not None else 0.0)
+        am_seat = int(am.get("local_seat", -1))
+        am_drives_ai = int(am.get("local_ai_mask", 0)) > 0
+        if (
+            not am.get("settled")
+            and (am_seat >= 0 or am_drives_ai)
+            and am_age <= 45.0
+            and not self.netplay_state.get("running")
+            and am_id not in self._launched_match_ids
+            and (self._session_waiting_for_match or am_age <= 20.0)
+        ):
+            lres = self.launch_netplay_match(am)
+            if not lres.get("ok"):
+                self.netplay_state["error"] = str(
+                    lres.get("error") or self._tr("启动联机窗口失败", "Failed to launch netplay window")
+                )
+
+    def _start_online_waiter_watchdog(self) -> None:
+        """Keep Ranked Queue / Room heartbeats alive and auto-launch matches even if UI polling is throttled."""
+        def _loop() -> None:
+            while True:
+                time.sleep(1.0)
+                try:
+                    if (
+                        not self._session_waiting_for_match
+                        or not self.online_client.session_token
+                        or self.netplay_state.get("running")
+                    ):
+                        continue
+                    now = time.monotonic()
+                    if (now - float(self._online_cache.get("last_prof_ts") or 0.0)) < 3.0:
+                        continue
+                    prof = self.online_client.profile(timeout=5.0)
+                    if not prof.get("ok"):
+                        continue
+                    self._online_cache["last_prof"] = prof
+                    self._online_cache["last_prof_ts"] = time.monotonic()
+                    if not (prof.get("in_ranked_queue") or prof.get("room") or prof.get("active_match")):
+                        self._session_waiting_for_match = False
+                    self._maybe_autolaunch_active_match(prof.get("active_match"))
+                except Exception:
+                    pass
+
+        threading.Thread(target=_loop, name="yyh-online-waiter", daemon=True).start()
+
     def get_online_state(self, force_full: bool = False) -> dict[str, Any]:
         rom_crc = str(self.rom_info.get("crc32") or "").upper() if self.rom_info else ""
         rom_sha = self._get_rom_sha256() if rom_crc else ""
@@ -1624,29 +1744,27 @@ class UnifiedLauncherController:
             elif not eff_prof.get("active_match"):
                 self._session_waiting_for_match = False
 
-        # Symmetric backend auto-launch for waiters (Ranked P0 & Custom Room Guest):
+        # ---- Local Mod Index, Room Mod Cache & On-Demand Sync/Upload --------
+        cur_room = eff_prof.get("room") if logged_in else None
+        my_pid = (eff_prof.get("player") or {}).get("player_id") if logged_in else ""
+        if isinstance(cur_room, dict) and cur_room.get("room_id"):
+            if cur_room.get("host_id") == my_pid:
+                self._ensure_host_mod_uploads(cur_room)
+            self._auto_report_matching_synced_shas(cur_room, my_pid)
+
+        # Symmetric backend auto-launch for waiters (Ranked P0 & Custom Room Guest / AI-driving Host):
         # Launches yyh_hd.dll immediately on the Python backend just like P1 & Room Host,
         # immune to Electron background throttling, stateSeq discards, or UI render glitches!
         am = eff_prof.get("active_match") if logged_in else None
-        if isinstance(am, dict) and am.get("match_id"):
-            am_id = str(am["match_id"])
-            am_age = float(am.get("age_sec") if am.get("age_sec") is not None else 0.0)
-            am_seat = int(am.get("local_seat", -1))
-            if (
-                not am.get("settled")
-                and am_seat >= 0
-                and am_age <= 45.0
-                and not self.netplay_state.get("running")
-                and am_id not in self._launched_match_ids
-                and (self._session_waiting_for_match or am_age <= 20.0)
-            ):
-                lres = self.launch_netplay_match(am)
-                if not lres.get("ok"):
-                    self.netplay_state["error"] = str(lres.get("error") or "启动联机窗口失败")
+        self._maybe_autolaunch_active_match(am)
 
         if self._online_cache.get("mods_rev") != self.asset_rev:
             self._online_cache["local_mods"] = self._local_gameplay_mod_manifest(include_mods=True)
             self._online_cache["mods_rev"] = self.asset_rev
+
+        mod_idx = self._get_local_mod_index()
+        with self._room_upload_lock:
+            uploads_snap = {k: dict(v) for k, v in self._room_upload_jobs.items()}
 
         return {
             "ok": True,
@@ -1660,7 +1778,7 @@ class UnifiedLauncherController:
                 "nickname": self.online_client.identity.get("nickname"),
             },
             "player": eff_prof.get("player") if logged_in else None,
-            "room": eff_prof.get("room") if logged_in else None,
+            "room": cur_room,
             "in_ranked_queue": bool(eff_prof.get("in_ranked_queue")) if logged_in else False,
             "active_match": am,
             "rooms": list(self._online_cache.get("last_rooms") or []) if eff_connected else [],
@@ -1672,9 +1790,613 @@ class UnifiedLauncherController:
             "rom_sha256": rom_sha,
             "ranked_rom_ok": ranked_rom_ok,
             "local_mods": list(self._online_cache.get("local_mods") or []),
+            "host_mod_catalog": list(mod_idx["host_catalog"]),
+            "local_mod_shas": sorted(mod_idx["by_sha"].keys()),
+            "local_library_shas": sorted(k for k, v in mod_idx["by_sha"].items() if v.get("in_library")),
+            "room_mod_sync": dict(self.room_mod_sync),
+            "room_mod_uploads": uploads_snap,
             "netplay": dict(self.netplay_state),
             "lan_ip": self._detect_lan_ip(),
             "local_server_running": bool(self.local_online_proc is not None and self.local_online_proc.poll() is None),
+        }
+
+    def _peek_char_mod_details(self, fp: Path) -> tuple[str, int | None, str, str, str]:
+        """Read (name, vanilla_slot, project_kind, title, author) from a .yyhchar archive."""
+        name = fp.stem
+        vslot: int | None = None
+        pkind = "original"
+        title = ""
+        author = ""
+        try:
+            with zipfile.ZipFile(fp, "r") as zf:
+                if "character.json" in zf.namelist():
+                    d = json.loads(zf.read("character.json").decode("utf-8"))
+                    prof = d.get("profile") if isinstance(d.get("profile"), dict) else {}
+                    name = str(prof.get("name") or d.get("name") or name).strip() or name
+                    title = str(prof.get("title") or d.get("title") or "").strip()
+                    author = str(prof.get("author") or d.get("author") or "").strip()
+                    pkind = str(d.get("project_kind") or prof.get("project_kind") or "original").strip()
+                    raw_vs = d.get("vanilla_slot") if d.get("vanilla_slot") is not None else prof.get("vanilla_slot")
+                    if raw_vs is not None:
+                        vs_i = int(raw_vs)
+                        if 0 <= vs_i <= 10:
+                            vslot = vs_i
+                            if pkind == "original":
+                                pkind = "vanilla_mod"
+        except Exception:
+            pass
+        return name, vslot, pkind, title, author
+
+    def _peek_stage_mod_details(self, fp: Path) -> tuple[str, int, str]:
+        """Read (name, base_stage_id, author) from a .yyhstage archive."""
+        name = fp.stem
+        base_st = 6
+        author = ""
+        try:
+            with zipfile.ZipFile(fp, "r") as zf:
+                if "stage.json" in zf.namelist():
+                    d = json.loads(zf.read("stage.json").decode("utf-8"))
+                    name = str(d.get("name") or name).strip() or name
+                    author = str(d.get("author") or "").strip()
+                    bs = int(d.get("base_stage_id") if d.get("base_stage_id") is not None else 6)
+                    if 0 <= bs <= 14 and (bs & 1) == 0:
+                        base_st = bs
+        except Exception:
+            pass
+        return name, base_st, author
+
+    def _lookup_sub_source_url(self, kind: str, mod_id: str) -> str:
+        recs = self.settings.get("sub_installed_records")
+        if not isinstance(recs, dict):
+            return ""
+        want_kind = "stage_mod" if kind == "stage" else "char_mod"
+        for rec in recs.values():
+            if isinstance(rec, dict) and rec.get("kind") == want_kind and rec.get("mod_id") == mod_id:
+                u = str(rec.get("file_url") or "").strip()
+                if u.startswith("https://"):
+                    return u
+        return ""
+
+    def _get_local_mod_index(self) -> dict[str, Any]:
+        """Content-addressed index across char_mods/, stage_mods/, AND cache/room_mods/."""
+        rev = (self.asset_rev, self._room_mod_cache_rev)
+        if self._mod_index_cache.get("rev") == rev:
+            return self._mod_index_cache
+
+        by_sha: dict[str, dict[str, Any]] = {}
+        host_catalog: list[dict[str, Any]] = []
+        dis_cm = set(self.settings.get("disabled_char_mods") or [])
+        dis_sm = set(self.settings.get("disabled_stage_mods") or [])
+
+        # 1. Library Character Mods (char_mods/)
+        for cm in pva.scan_char_mods_launcher():
+            cid = str(cm.get("id") or "")
+            raw_p = cm.get("path")
+            if not cid or not raw_p:
+                continue
+            fp = Path(raw_p)
+            if not fp.is_file():
+                continue
+            sha = npc.compute_file_sha256(fp).lower()
+            sz = int(fp.stat().st_size)
+            nm, vslot, pkind, title, author = self._peek_char_mod_details(fp)
+            src_u = self._lookup_sub_source_url("char", cid)
+            ent = {
+                "id": cid,
+                "type": "char",
+                "name": str(cm.get("name") or nm),
+                "title": str(cm.get("title") or title),
+                "author": str(cm.get("author") or author),
+                "project_kind": str(cm.get("project_kind") or pkind),
+                "vanilla_slot": vslot,
+                "base_stage_id": None,
+                "sha256": sha,
+                "size_bytes": sz,
+                "source_url": src_u,
+                "path": str(fp),
+                "in_library": True,
+                "enabled": cid not in dis_cm,
+                "portrait_url": f"/assets/portrait/{urllib.parse.quote('mod:' + cid)}?v={self.asset_rev}",
+            }
+            by_sha[sha] = ent
+            if ent["enabled"]:
+                host_catalog.append({k: v for k, v in ent.items() if k != "path"})
+
+        # 2. Library Stage Mods (stage_mods/)
+        for sm in pva.scan_stage_mods_launcher():
+            sid = str(sm.get("id") or "")
+            raw_p = sm.get("path")
+            if not sid or not raw_p:
+                continue
+            fp = Path(raw_p)
+            if not fp.is_file():
+                continue
+            sha = npc.compute_file_sha256(fp).lower()
+            sz = int(fp.stat().st_size)
+            nm, base_st, author = self._peek_stage_mod_details(fp)
+            src_u = self._lookup_sub_source_url("stage", sid)
+            ent = {
+                "id": sid,
+                "type": "stage",
+                "name": str(sm.get("name") or nm),
+                "title": "",
+                "author": str(sm.get("author") or author),
+                "project_kind": "stage",
+                "vanilla_slot": None,
+                "base_stage_id": base_st,
+                "sha256": sha,
+                "size_bytes": sz,
+                "source_url": src_u,
+                "path": str(fp),
+                "in_library": True,
+                "enabled": sid not in dis_sm,
+                "thumb_url": f"/assets/stage/{urllib.parse.quote('stage_mod:' + sid)}/thumb?v={self.asset_rev}",
+            }
+            by_sha[sha] = ent
+            if ent["enabled"]:
+                host_catalog.append({k: v for k, v in ent.items() if k != "path"})
+
+        # 3. Content-Addressed Room Mod Cache (cache/room_mods/{char,stage}/)
+        for mtype, ext in (("char", ".yyhchar"), ("stage", ".yyhstage")):
+            sub_dir = self.room_mod_cache_dir / mtype
+            if not sub_dir.is_dir():
+                continue
+            for fp in sub_dir.glob(f"*{ext}"):
+                if not fp.is_file():
+                    continue
+                try:
+                    sha = npc.compute_file_sha256(fp).lower()
+                    if sha in by_sha:
+                        continue
+                    sz = int(fp.stat().st_size)
+                    stem = fp.stem
+                    clean_id = stem.split("_", 1)[1] if ("_" in stem and len(stem.split("_", 1)[0]) == 16) else stem
+                    if mtype == "char":
+                        nm, vslot, pkind, title, author = self._peek_char_mod_details(fp)
+                        by_sha[sha] = {
+                            "id": clean_id,
+                            "type": "char",
+                            "name": nm,
+                            "title": title,
+                            "author": author,
+                            "project_kind": pkind,
+                            "vanilla_slot": vslot,
+                            "base_stage_id": None,
+                            "sha256": sha,
+                            "size_bytes": sz,
+                            "source_url": "",
+                            "path": str(fp),
+                            "in_library": False,
+                            "enabled": True,
+                        }
+                    else:
+                        nm, base_st, author = self._peek_stage_mod_details(fp)
+                        by_sha[sha] = {
+                            "id": clean_id,
+                            "type": "stage",
+                            "name": nm,
+                            "title": "",
+                            "author": author,
+                            "project_kind": "stage",
+                            "vanilla_slot": None,
+                            "base_stage_id": base_st,
+                            "sha256": sha,
+                            "size_bytes": sz,
+                            "source_url": "",
+                            "path": str(fp),
+                            "in_library": False,
+                            "enabled": True,
+                        }
+                except Exception:
+                    continue
+
+        self._mod_index_cache = {"rev": rev, "by_sha": by_sha, "host_catalog": host_catalog}
+        return self._mod_index_cache
+
+    def _build_mod_micro_thumb_b64(self, mod_type: str, mod_id: str, sha256: str) -> str:
+        """Build a tiny inline data URI thumbnail (<=18KB) so Guests see portraits/thumbs BEFORE downloading."""
+        if sha256 in self._mod_thumb_cache:
+            return self._mod_thumb_cache[sha256]
+        raw_res: tuple[bytes, str] | None = None
+        try:
+            if mod_type == "stage":
+                raw_res = self.resolve_stage_asset(f"stage_mod:{mod_id}", "thumb")
+                if raw_res is None:
+                    raw_res = self.resolve_stage_asset(f"stage_mod:{mod_id}", "b")
+            else:
+                raw_res = self.resolve_portrait_asset(f"mod:{mod_id}")
+        except Exception:
+            raw_res = None
+        if not raw_res or not raw_res[0]:
+            self._mod_thumb_cache[sha256] = ""
+            return ""
+        img_bytes, mime = raw_res
+        out_uri = ""
+        try:
+            from PIL import Image  # type: ignore
+            im = Image.open(io.BytesIO(img_bytes))
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGBA")
+            box = (160, 90) if mod_type == "stage" else (72, 72)
+            im.thumbnail(box, Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            if mod_type == "stage":
+                im.convert("RGB").save(buf, format="JPEG", quality=72, optimize=True)
+                b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                out_uri = f"data:image/jpeg;base64,{b64}"
+            else:
+                im.save(buf, format="PNG", optimize=True)
+                if len(buf.getvalue()) > 16000:
+                    buf = io.BytesIO()
+                    im.convert("RGB").save(buf, format="JPEG", quality=78, optimize=True)
+                    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                    out_uri = f"data:image/jpeg;base64,{b64}"
+                else:
+                    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                    out_uri = f"data:image/png;base64,{b64}"
+        except Exception:
+            if len(img_bytes) <= 18000:
+                b64 = base64.b64encode(img_bytes).decode("ascii")
+                out_uri = f"data:{mime};base64,{b64}"
+        if len(out_uri) > 27000:
+            out_uri = ""
+        self._mod_thumb_cache[sha256] = out_uri
+        return out_uri
+
+    def _build_room_mod_meta(self, mod_type: str, mod_id: str, *, pin: bool = False) -> dict[str, Any] | None:
+        idx = self._get_local_mod_index()
+        mtype = "stage" if mod_type in ("stage", "stage_mod") else "char"
+        for ent in idx["host_catalog"]:
+            if ent["type"] == mtype and ent["id"] == mod_id:
+                return {
+                    "id": ent["id"],
+                    "type": ent["type"],
+                    "name": ent["name"],
+                    "title": ent.get("title", ""),
+                    "author": ent.get("author", ""),
+                    "project_kind": ent.get("project_kind", "original"),
+                    "vanilla_slot": ent.get("vanilla_slot"),
+                    "base_stage_id": ent.get("base_stage_id"),
+                    "sha256": ent["sha256"],
+                    "size_bytes": ent["size_bytes"],
+                    "source_url": ent.get("source_url", ""),
+                    "thumb_b64": self._build_mod_micro_thumb_b64(mtype, ent["id"], ent["sha256"]),
+                    "pinned": bool(pin),
+                }
+        return None
+
+    def _ensure_host_mod_uploads(self, room: dict[str, Any]) -> None:
+        """Automatically stream guest-requested mods from Host in 512 KB chunks (zero user clicks!)."""
+        pending = room.get("pending_mod_uploads") or []
+        if not pending:
+            return
+        idx = self._get_local_mod_index()
+        for item in pending:
+            sha = str(item.get("sha256") or "").strip().lower()
+            if not sha:
+                continue
+            with self._room_upload_lock:
+                cur = self._room_upload_jobs.get(sha)
+                if cur and cur.get("state") in ("uploading", "ready"):
+                    continue
+                self._room_upload_jobs[sha] = {"sha256": sha, "state": "uploading", "sent_chunks": 0, "total_chunks": 0, "error": ""}
+
+            ent = idx["by_sha"].get(sha)
+            if not ent or not ent.get("path") or not Path(ent["path"]).is_file():
+                with self._room_upload_lock:
+                    self._room_upload_jobs[sha] = {"sha256": sha, "state": "error", "error": "Local mod file missing"}
+                continue
+
+            def _uploader(target_sha: str, file_path: Path) -> None:
+                try:
+                    raw = file_path.read_bytes()
+                    actual = hashlib.sha256(raw).hexdigest().lower()
+                    if actual != target_sha:
+                        raise ValueError("Local mod SHA-256 changed on disk")
+                    chunk_sz = 512 * 1024
+                    total_bytes = len(raw)
+                    total_chunks = max(1, math.ceil(total_bytes / chunk_sz))
+                    with self._room_upload_lock:
+                        self._room_upload_jobs[target_sha]["total_chunks"] = total_chunks
+                    for ci in range(total_chunks):
+                        part = raw[ci * chunk_sz : (ci + 1) * chunk_sz]
+                        b64 = base64.b64encode(part).decode("ascii")
+                        res = self.online_client.upload_room_mod_chunk(
+                            sha256=target_sha,
+                            chunk_index=ci,
+                            total_chunks=total_chunks,
+                            total_bytes=total_bytes,
+                            data_b64=b64,
+                        )
+                        if not res.get("ok"):
+                            raise RuntimeError(str(res.get("error") or "Chunk upload failed"))
+                        with self._room_upload_lock:
+                            self._room_upload_jobs[target_sha]["sent_chunks"] = ci + 1
+                    with self._room_upload_lock:
+                        self._room_upload_jobs[target_sha]["state"] = "ready"
+                except Exception as exc:
+                    with self._room_upload_lock:
+                        self._room_upload_jobs[target_sha]["state"] = "error"
+                        self._room_upload_jobs[target_sha]["error"] = str(exc)
+
+            threading.Thread(
+                target=_uploader,
+                args=(sha, Path(ent["path"])),
+                daemon=True,
+                name=f"yyh-mod-up-{sha[:8]}",
+            ).start()
+
+    def _auto_report_matching_synced_shas(self, room: dict[str, Any], my_pid: str) -> None:
+        """Automatically notify server of any room mods we ALREADY have locally (instant 0-byte match!)."""
+        rid = str(room.get("room_id") or "")
+        pool = room.get("host_mod_pool") or []
+        if not rid or not pool or not my_pid:
+            return
+        idx = self._get_local_mod_index()
+        pool_shas = [str(m.get("sha256") or "").lower() for m in pool if m.get("sha256")]
+        have_matching = tuple(sorted({s for s in pool_shas if s in idx["by_sha"]}))
+        if not have_matching:
+            return
+        # Check if server already knows we have them (skip redundant POST!)
+        server_missing: set[str] = set()
+        for s in room.get("seats") or []:
+            if s.get("player_id") == my_pid:
+                server_missing = set(s.get("missing_shas") or [])
+                break
+        if not server_missing:
+            for sp in room.get("spectators") or []:
+                if sp.get("player_id") == my_pid:
+                    server_missing = set(sp.get("missing_shas") or [])
+                    break
+        needs_refresh = any(s in server_missing for s in have_matching)
+        with self._room_sync_report_lock:
+            if not needs_refresh and self._room_last_synced_report == (rid, have_matching):
+                return
+            self._room_last_synced_report = (rid, have_matching)
+
+        def _push_synced(shas: list[str]) -> None:
+            try:
+                self.online_client.update_room(synced_shas=shas)
+            except Exception:
+                pass
+
+        self._online_pool.submit(_push_synced, list(have_matching))
+
+    def start_room_mod_sync(self, room_id: str, mods: list[dict[str, Any]]) -> dict[str, Any]:
+        """Download ONLY the missing minimal mods (fast-path public URL, else on-demand chunked Host Relay)."""
+        with self.lock:
+            if self.room_mod_sync.get("active"):
+                return {"ok": False, "error": self._tr("正在同步房间模组，请稍候...", "Room mod sync already in progress.")}
+        idx = self._get_local_mod_index()
+        todo: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for m in mods:
+            if not isinstance(m, dict):
+                continue
+            sha = str(m.get("sha256") or "").strip().lower()
+            if len(sha) != 64 or sha in seen or sha in idx["by_sha"]:
+                continue
+            seen.add(sha)
+            todo.append({
+                "id": str(m.get("id") or sha[:12]),
+                "type": "stage" if str(m.get("type") or "char") == "stage" else "char",
+                "name": str(m.get("name") or m.get("id") or "Mod"),
+                "sha256": sha,
+                "size_bytes": int(m.get("size_bytes") or 0),
+                "source_url": str(m.get("source_url") or "").strip(),
+            })
+        if not todo:
+            # Already have everything locally — report matching synced SHAs immediately!
+            req_shas = {str(m.get("sha256") or "").strip().lower() for m in mods if isinstance(m, dict) and m.get("sha256")}
+            matching = sorted(s for s in req_shas if s in idx["by_sha"]) or sorted(idx["by_sha"].keys())[:64]
+            try:
+                self.online_client.update_room(synced_shas=matching)
+            except Exception:
+                pass
+            return {"ok": True, "already_synced": True}
+
+        with self.lock:
+            self.room_mod_sync = {
+                "active": True,
+                "cancel": False,
+                "room_id": room_id,
+                "total_count": len(todo),
+                "done_count": 0,
+                "current_name": todo[0]["name"],
+                "current_sha": todo[0]["sha256"],
+                "current_pct": 0.0,
+                "got_bytes": 0,
+                "total_bytes": todo[0]["size_bytes"],
+                "stage": "requesting",
+                "error": "",
+            }
+
+        def _worker() -> None:
+            ms = pva._get_mod_subs_mod()
+            try:
+                for i, item in enumerate(todo):
+                    if self.room_mod_sync.get("cancel"):
+                        raise RuntimeError(self._tr("已取消同步", "Sync cancelled"))
+                    sha = item["sha256"]
+                    mtype = item["type"]
+                    safe_id = re.sub(r"[^a-zA-Z0-9._-]+", "_", item["id"]).strip("._-") or sha[:12]
+                    ext = ".yyhstage" if mtype == "stage" else ".yyhchar"
+                    with self.lock:
+                        self.room_mod_sync.update({
+                            "done_count": i,
+                            "current_name": item["name"],
+                            "current_sha": sha,
+                            "current_pct": 0.0,
+                            "got_bytes": 0,
+                            "total_bytes": item["size_bytes"],
+                            "stage": "requesting",
+                            "error": "",
+                        })
+
+                    raw_bytes: bytes | None = None
+                    # Fast-path 1: Public community URL if host installed from a subscription source
+                    src_url = item.get("source_url") or ""
+                    if src_url.startswith("https://"):
+                        try:
+                            with self.lock:
+                                self.room_mod_sync["stage"] = "downloading_cdn"
+                            def _cdn_prog(got: int, tot: int) -> None:
+                                with self.lock:
+                                    self.room_mod_sync["got_bytes"] = int(got)
+                                    self.room_mod_sync["total_bytes"] = int(tot)
+                                    self.room_mod_sync["current_pct"] = round((got / tot) * 100.0, 1) if tot > 0 else 0.0
+                            tmp_p, kind, dl_b = ms.download_and_inspect_mod_archive(
+                                src_url,
+                                expected_sha256=sha,
+                                progress_cb=_cdn_prog,
+                                cancel_check=lambda: bool(self.room_mod_sync.get("cancel")),
+                                proxy_url=str(self.settings.get("mod_download_proxy") or "").strip(),
+                            )
+                            try:
+                                if dl_b is not None and hashlib.sha256(dl_b).hexdigest().lower() == sha:
+                                    raw_bytes = dl_b
+                                elif tmp_p and Path(tmp_p).is_file():
+                                    b_disk = Path(tmp_p).read_bytes()
+                                    if hashlib.sha256(b_disk).hexdigest().lower() == sha:
+                                        raw_bytes = b_disk
+                            finally:
+                                if tmp_p:
+                                    try:
+                                        Path(tmp_p).unlink(missing_ok=True)
+                                    except Exception:
+                                        pass
+                        except Exception:
+                            raw_bytes = None
+
+                    # Route 2: On-Demand Ephemeral Chunked Room Relay from Host!
+                    if raw_bytes is None:
+                        with self.lock:
+                            self.room_mod_sync["stage"] = "waiting_host"
+                        req_res = self.online_client.request_room_mod(sha)
+                        if not req_res.get("ok"):
+                            raise RuntimeError(str(req_res.get("error") or "Request failed"))
+                        eff_rid = str(req_res.get("room_id") or room_id)
+                        state_now = str(req_res.get("state") or "requested")
+                        t_wait0 = time.monotonic()
+                        while state_now != "ready":
+                            if self.room_mod_sync.get("cancel"):
+                                raise RuntimeError(self._tr("已取消同步", "Sync cancelled"))
+                            if time.monotonic() - t_wait0 > 75.0:
+                                raise RuntimeError(self._tr(f"等待房主发送「{item['name']}」超时", f"Timed out waiting for host to send '{item['name']}'"))
+                            time.sleep(0.35)
+                            st = self.online_client.room_mod_status(eff_rid, sha)
+                            if not st.get("ok"):
+                                raise RuntimeError(str(st.get("error") or "Status poll failed"))
+                            state_now = str(st.get("state") or "idle")
+                            if state_now == "error":
+                                raise RuntimeError(str(st.get("error") or "Host upload failed"))
+                            rc = int(st.get("received_chunks") or 0)
+                            tc = int(st.get("total_chunks") or 0)
+                            with self.lock:
+                                self.room_mod_sync["stage"] = "host_uploading" if state_now == "uploading" else "waiting_host"
+                                if tc > 0:
+                                    self.room_mod_sync["current_pct"] = round((rc / tc) * 65.0, 1)
+
+                        with self.lock:
+                            self.room_mod_sync["stage"] = "downloading"
+                            self.room_mod_sync["current_pct"] = 72.0
+                        ok_dl, dl_bytes, dl_err = self.online_client.download_room_mod(eff_rid, sha, timeout=60.0)
+                        if not ok_dl or not dl_bytes:
+                            raise RuntimeError(dl_err or "Download failed")
+                        raw_bytes = dl_bytes
+
+                    # Strict local SHA-256 + Zero-ROM / Zero-Exe security verification!
+                    with self.lock:
+                        self.room_mod_sync["stage"] = "verifying"
+                        self.room_mod_sync["current_pct"] = 92.0
+                    actual_sha = hashlib.sha256(raw_bytes).hexdigest().lower()
+                    if actual_sha != sha:
+                        raise RuntimeError(self._tr("模组 SHA-256 校验失败，已拒绝安装", "Mod SHA-256 verification failed"))
+
+                    tmp_chk = Path(tempfile.gettempdir()) / f"yyh_rmod_chk_{sha[:12]}{ext}"
+                    try:
+                        tmp_chk.write_bytes(raw_bytes)
+                        kind_chk, clean_bytes = ms.inspect_local_mod_archive(tmp_chk)
+                        expected_kind = "stage_mod" if mtype == "stage" else "char_mod"
+                        if kind_chk != expected_kind or clean_bytes is None:
+                            raise ValueError(self._tr(f"模组安全校验未通过（期望 {expected_kind}，实际 {kind_chk}）", f"Mod security audit failed (expected {expected_kind}, got {kind_chk})"))
+                    finally:
+                        try:
+                            tmp_chk.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+
+                    # Save into content-addressed cache/room_mods/<type>/<sha[:16]>_<safe_id><ext>
+                    dst_dir = self.room_mod_cache_dir / mtype
+                    dst_dir.mkdir(parents=True, exist_ok=True)
+                    dst_path = dst_dir / f"{sha[:16]}_{safe_id}{ext}"
+                    tmp_dst = dst_path.with_suffix(ext + ".tmp")
+                    tmp_dst.write_bytes(raw_bytes)
+                    os.replace(tmp_dst, dst_path)
+
+                    with self.lock:
+                        self._room_mod_cache_rev += 1
+                        self.room_mod_sync["done_count"] = i + 1
+                        self.room_mod_sync["current_pct"] = 100.0
+
+                    # Immediately report updated local SHA-256 to the room!
+                    fresh_idx = self._get_local_mod_index()
+                    target_shas = {str(m.get("sha256") or "").strip().lower() for m in mods if isinstance(m, dict) and m.get("sha256")}
+                    target_shas.add(sha)
+                    synced_subset = sorted(s for s in target_shas if s in fresh_idx["by_sha"])
+                    self.online_client.update_room(synced_shas=synced_subset)
+
+                with self.lock:
+                    self.room_mod_sync["active"] = False
+                    self.room_mod_sync["stage"] = "done"
+                    self.room_mod_sync["error"] = ""
+            except Exception as exc:
+                with self.lock:
+                    self.room_mod_sync["active"] = False
+                    self.room_mod_sync["stage"] = "error"
+                    self.room_mod_sync["error"] = str(exc)
+
+        threading.Thread(target=_worker, daemon=True, name="yyh-room-mod-sync").start()
+        return {"ok": True, "count": len(todo)}
+
+    def save_room_mod_to_library(self, sha256: str) -> dict[str, Any]:
+        """Permanently copy a cached room mod into char_mods/ or stage_mods/ without clobbering conflicts."""
+        sha = str(sha256 or "").strip().lower()
+        idx = self._get_local_mod_index()
+        ent = idx["by_sha"].get(sha)
+        if not ent or not ent.get("path") or not Path(ent["path"]).is_file():
+            return {"ok": False, "error": self._tr("未找到已缓存的房间模组", "Cached room mod not found.")}
+        if ent.get("in_library"):
+            return {"ok": True, "already_in_library": True, "id": ent["id"]}
+        src = Path(ent["path"])
+        raw = src.read_bytes()
+        mtype = ent["type"]
+        base_id = str(ent["id"] or sha[:12])
+        if mtype == "stage":
+            cand = pva.STAGE_MODS_DIR / f"{base_id}.yyhstage"
+            override_id = f"{base_id}_{sha[:6]}" if (cand.is_file() and npc.compute_file_sha256(cand).lower() != sha) else base_id
+            info = pva.install_stage_mod_bytes_launcher(raw, override_id=override_id)
+            with self.lock:
+                if info["id"] in self.settings["disabled_stage_mods"]:
+                    self.settings["disabled_stage_mods"].remove(info["id"])
+                self.asset_rev += 1
+                pva.save_user_settings(self.settings)
+        else:
+            cand = pva.CHAR_MODS_DIR / f"{base_id}.yyhchar"
+            override_id = f"{base_id}_{sha[:6]}" if (cand.is_file() and npc.compute_file_sha256(cand).lower() != sha) else base_id
+            info = pva.install_char_mod_bytes_launcher(raw, override_id=override_id)
+            with self.lock:
+                if info["id"] in self.settings["disabled_char_mods"]:
+                    self.settings["disabled_char_mods"].remove(info["id"])
+                self.asset_rev += 1
+                pva.save_user_settings(self.settings)
+        return {
+            "ok": True,
+            "kind": "stage_mod" if mtype == "stage" else "char_mod",
+            "info": info,
+            "mods": self.get_mods_payload(),
+            "fighters": self.get_fighters_payload(),
+            "stages": self.get_stages_payload(),
         }
 
     def _stop_ranked_ai_server(self) -> None:
@@ -1857,6 +2579,183 @@ class UnifiedLauncherController:
         }
         return port
 
+    def _stop_room_ai_server(self) -> None:
+        srv = self._room_ai_srv
+        self._room_ai_srv = None
+        if srv is not None:
+            try:
+                srv["stop"].set()
+            except Exception:
+                pass
+            try:
+                srv["sock"].close()
+            except Exception:
+                pass
+            close_conns = srv.get("close_conns")
+            if callable(close_conns):
+                try:
+                    close_conns()
+                except Exception:
+                    pass
+
+    def _start_room_multi_ai_server(self, mode: str, neural_ai_seats: list[dict[str, Any]]) -> int:
+        """Start an ephemeral 127.0.0.1 TCP Multi-Seat AI server driving 1..4 neural AI seats in a custom room."""
+        import socket
+
+        self._stop_room_ai_server()
+        pva.ensure_ai_backend()
+        active_slots = MODE_ACTIVE_SLOTS.get(mode, (0, 3))
+        seats_cfg: dict[int, SeatConfig] = {
+            sl: SeatConfig(slot=sl, char_id="random", brain="human", device="auto", style_id=-1)
+            for sl in active_slots
+        }
+        for ent in neural_ai_seats:
+            sl = int(ent.get("slot", 0))
+            if sl in seats_cfg:
+                seats_cfg[sl] = SeatConfig(
+                    slot=sl,
+                    char_id="random",
+                    brain=str(ent.get("brain") or "v22_pro"),
+                    device="auto",
+                    style_id=int(ent.get("style_id", -1)),
+                )
+
+        rt = MultiSeatAIRuntime(
+            root=ROOT,
+            mode=mode,
+            seats=seats_cfg,
+            preset_map=pva.PRESET_MAP,
+            load_model_fn=pva.load_ai_model,
+            agent_cls=pva.LiveAIAgent,
+            single_lane=False,
+            fallback_brain="v22_pro",
+            toggle_port=0,
+        )
+
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(4)
+        srv_sock.settimeout(0.5)
+        port = int(srv_sock.getsockname()[1])
+        stop_ev = threading.Event()
+        conn_lock = threading.Lock()
+        active_conns: set[socket.socket] = set()
+        rt_lock = threading.Lock()
+
+        def _close_all_conns(keep: socket.socket | None = None) -> None:
+            with conn_lock:
+                stale = [c for c in active_conns if c is not keep]
+                for c in stale:
+                    active_conns.discard(c)
+            for c in stale:
+                try:
+                    c.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    c.close()
+                except Exception:
+                    pass
+
+        def _send(conn: socket.socket, obj: dict[str, Any]) -> None:
+            raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+            conn.sendall(f"{len(raw)} ".encode("ascii") + raw)
+
+        def _recv(reader: Any) -> dict[str, Any] | None:
+            buf = bytearray()
+            while len(buf) < 24:
+                ch = reader.read(1)
+                if not ch:
+                    return None
+                if ch == b" ":
+                    break
+                buf.extend(ch)
+            if not buf:
+                return None
+            n = int(buf.decode("ascii"))
+            data = reader.read(n)
+            if not data or len(data) < n:
+                return None
+            return json.loads(data.decode("utf-8"))
+
+        def _serve_conn(conn: socket.socket) -> None:
+            reader = None
+            try:
+                conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                conn.settimeout(None)
+                reader = conn.makefile("rb")
+                while not stop_ev.is_set():
+                    msg = _recv(reader)
+                    if msg is None:
+                        break
+                    mt = msg.get("type")
+                    if mt == "hello":
+                        _send(conn, {"ok": True})
+                    elif mt == "reset":
+                        with rt_lock:
+                            rt.reset_all()
+                        _send(conn, {"ok": True})
+                    elif mt == "done":
+                        _send(conn, {"ok": True})
+                        break
+                    elif mt == "step":
+                        ai_ports = msg.get("ai_ports")
+                        if not isinstance(ai_ports, list):
+                            ai_ports = [bool(msg.get("ai_p1")), bool(msg.get("ai_p2")), False, False]
+                        pads_out = {"p1": [0, 0, 0, 0], "p2": [0, 0, 0, 0], "p3": [0, 0, 0, 0], "p4": [0, 0, 0, 0]}
+                        try:
+                            fighters, objects = pva.decode_snapshot(msg)
+                            with rt_lock:
+                                pads_out, _, _ = rt.step(
+                                    [bool(x) for x in ai_ports[:4]],
+                                    fighters,
+                                    objects,
+                                    port_slots=msg.get("port_slots"),
+                                    vanilla_menu=False,
+                                )
+                        except Exception as step_exc:
+                            pva._console(f"[房间AI] 多席位单帧推理异常: {step_exc}")
+                        _send(conn, {**pads_out, "hud": "ROOM-AI"})
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
+                pass
+            finally:
+                if reader is not None:
+                    try:
+                        reader.close()
+                    except Exception:
+                        pass
+                with conn_lock:
+                    active_conns.discard(conn)
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+        def _loop() -> None:
+            while not stop_ev.is_set():
+                try:
+                    conn, _ = srv_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn_lock:
+                    active_conns.add(conn)
+                _close_all_conns(keep=conn)
+                threading.Thread(target=_serve_conn, args=(conn,), daemon=True, name=f"yyh-rm-ai-conn-{port}").start()
+
+        th = threading.Thread(target=_loop, daemon=True, name=f"yyh-rm-ai-{port}")
+        th.start()
+        self._room_ai_srv = {
+            "sock": srv_sock,
+            "stop": stop_ev,
+            "thread": th,
+            "port": port,
+            "close_conns": _close_all_conns,
+        }
+        return port
+
     def stop_netplay(self) -> None:
         proc = self.netplay_proc
         self.netplay_proc = None
@@ -1870,14 +2769,15 @@ class UnifiedLauncherController:
                 except Exception:
                     pass
         self._stop_ranked_ai_server()
+        self._stop_room_ai_server()
         self.netplay_state["running"] = False
 
     def launch_netplay_match(self, match: dict[str, Any]) -> dict[str, Any]:
         rom_abs = Path(self.rom_info.get("abs_path") or self.rom_info["path"]) if self.rom_info else None
         if not rom_abs or not rom_abs.is_file():
-            return {"ok": False, "error": "请先导入本地合法 ROM"}
+            return {"ok": False, "error": self._tr("请先导入本地合法 ROM", "Please import your legal local MD ROM first.")}
         if self.netplay_proc is not None and self.netplay_proc.poll() is None:
-            return {"ok": False, "error": "已有正在运行中的联机对局窗口"}
+            return {"ok": False, "error": self._tr("已有正在运行中的联机对局窗口", "An online match window is already running.")}
 
         # Stop any warm-up AI sparring session cleanly before entering real PvP/PvE!
         self.stop_battle()
@@ -1885,6 +2785,7 @@ class UnifiedLauncherController:
 
         mid = str(match.get("match_id") or "")
         is_lan = bool(match.get("lan_direct"))
+        is_ranked = bool(match.get("ranked"))
         is_local_ai = (str(match.get("transport") or "").lower() == "local_ai")
         with self.lock:
             if not is_lan and mid and mid in self._launched_match_ids:
@@ -1900,8 +2801,13 @@ class UnifiedLauncherController:
                 pass
 
         ai_port = 0
-        rom_cpu_diff = -1
-        if is_local_ai:
+        rom_cpu_diff = int(match.get("rom_cpu_diff", -1)) if match.get("rom_cpu_diff") is not None else -1
+        started_room_ai = False
+        started_ranked_ai = False
+        local_ai_mask = int(match.get("local_ai_mask", 0))
+
+        # 1. Start Ranked-PvE AI bridge OR Custom Room Multi-Seat Neural AI bridge!
+        if is_ranked and is_local_ai:
             ai_cfg = (match.get("ai_opponent") or {}).get("ai_config") or {}
             if not ai_cfg:
                 for pl in match.get("players") or []:
@@ -1914,10 +2820,68 @@ class UnifiedLauncherController:
             else:
                 try:
                     ai_port = self._start_ranked_ai_server(ai_cfg)
+                    started_ranked_ai = True
                 except Exception as exc:
                     with self.lock:
                         self._launched_match_ids.discard(mid)
-                    return {"ok": False, "error": f"启动本地天梯 AI 推理引擎失败: {exc}"}
+                    return {"ok": False, "error": self._tr(f"启动本地天梯 AI 推理引擎失败: {exc}", f"Failed to start local Ranked AI engine: {exc}")}
+        elif (not is_ranked) and local_ai_mask > 0:
+            neural_ai_seats = match.get("neural_ai_seats") or []
+            try:
+                ai_port = self._start_room_multi_ai_server(str(match.get("mode") or "1v1"), neural_ai_seats)
+                started_room_ai = True
+            except Exception as exc:
+                with self.lock:
+                    self._launched_match_ids.discard(mid)
+                return {"ok": False, "error": self._tr(f"启动房间多席位 AI 推理引擎失败: {exc}", f"Failed to start room multi-seat AI engine: {exc}")}
+
+        # 2. Deterministically compile server-ordered Character Mods (.yyhpatch) & Stage Mod dir (non-ranked only!)
+        runtime_mod_patch: Path | None = None
+        runtime_stage_mod_dir: Path | None = None
+        mod_names: dict[int, str] = {}
+        mod_ids: dict[int, str] = {}
+        if not is_ranked:
+            mod_idx = self._get_local_mod_index()
+            char_plan = match.get("char_mods_plan") or []
+            if char_plan:
+                try:
+                    mod_assignments: list[tuple[int, Path]] = []
+                    for item in char_plan:
+                        sha = str(item.get("sha256") or "").strip().lower()
+                        sl = int(item["slot"])
+                        ent = mod_idx["by_sha"].get(sha)
+                        if not ent or not ent.get("path") or not Path(ent["path"]).is_file():
+                            raise FileNotFoundError(self._tr(f"缺少角色模组「{item.get('name') or item.get('mod_id')}」，请先同步！", f"Missing required character mod '{item.get('name') or item.get('mod_id')}' — please sync first!"))
+                        mp = Path(ent["path"])
+                        mod_assignments.append((sl, mp))
+                        mod_names[sl + 1] = str(item.get("name") or ent.get("name") or mp.stem)[:12]
+                        mod_ids[sl + 1] = str(item.get("mod_id") or ent.get("id") or mp.stem)
+                    used_van = {int(x) for x in (match.get("used_vanilla_slots") or [])}
+                    rom_crc_cur = str((self.rom_info or {}).get("crc32") or "")
+                    runtime_mod_patch = pva.prepare_runtime_multi_mod_patch(
+                        mod_assignments, used_van, rom_abs, rom_crc_cur
+                    )
+                except Exception as exc:
+                    if started_room_ai:
+                        self._stop_room_ai_server()
+                    with self.lock:
+                        self._launched_match_ids.discard(mid)
+                    return {"ok": False, "error": self._tr(f"编译联机角色模组失败: {exc}", f"Failed compiling room character mods: {exc}")}
+
+            stage_mod = match.get("stage_mod")
+            if isinstance(stage_mod, dict) and stage_mod.get("sha256"):
+                try:
+                    sm_sha = str(stage_mod["sha256"]).strip().lower()
+                    sm_ent = mod_idx["by_sha"].get(sm_sha)
+                    if not sm_ent or not sm_ent.get("path") or not Path(sm_ent["path"]).is_file():
+                        raise FileNotFoundError(self._tr(f"缺少地图模组「{stage_mod.get('name') or stage_mod.get('id')}」，请先同步！", f"Missing required stage mod '{stage_mod.get('name') or stage_mod.get('id')}' — please sync first!"))
+                    runtime_stage_mod_dir, _ = pva.extract_stage_mod_for_runtime(Path(sm_ent["path"]))
+                except Exception as exc:
+                    if started_room_ai:
+                        self._stop_room_ai_server()
+                    with self.lock:
+                        self._launched_match_ids.discard(mid)
+                    return {"ok": False, "error": self._tr(f"解包联机地图模组失败: {exc}", f"Failed preparing room stage mod: {exc}")}
 
         hd_packs = [str(d) for d in self._enabled_hd_pack_dirs()] if self._hd_visuals_active() else []
         net_live_keys_path = Path(tempfile.gettempdir()) / f"yyh_net_live_keys_{mid}_s{seat}.txt"
@@ -1927,11 +2891,17 @@ class UnifiedLauncherController:
             rom_path=rom_abs,
             result_out=res_path,
             hd_packs=hd_packs,
+            mod_patch_path=runtime_mod_patch,
+            stage_mod_dir=runtime_stage_mod_dir,
+            mod_names=mod_names or None,
+            mod_ids=mod_ids or None,
             custom_kb=self.settings.get("custom_kb") or {},
             custom_pad=self.settings.get("custom_pad") or {},
             live_keys_file=net_live_keys_path,
             sound_on=bool(self.settings.get("sound_on", True)),
             zoom=int(self.settings.get("zoom", 4)),
+            render_mode=(0 if self._hd_visuals_active() else 2),
+            lang=str(self.settings.get("lang") or "zh"),
             chromeless=False,
             ai_port=ai_port,
             rom_cpu_diff=rom_cpu_diff,
@@ -1942,7 +2912,7 @@ class UnifiedLauncherController:
         self.netplay_state = {
             "running": True,
             "match_id": mid,
-            "match_type": "pve" if is_local_ai else ("pvp" if match.get("ranked") else "room"),
+            "match_type": "pve" if (is_ranked and is_local_ai) else ("pvp" if is_ranked else "room"),
             "ai_opponent": match.get("ai_opponent"),
             "status": "playing",
             "last_result": None,
@@ -1953,6 +2923,7 @@ class UnifiedLauncherController:
         rom_crc_snap = str((self.rom_info or {}).get("crc32") or "")
         rom_name_snap = str((self.rom_info or {}).get("name") or rom_abs.name)
         match_snap = dict(match)
+        can_report = (seat >= 0) or (local_ai_mask > 0)
 
         def _monitor() -> None:
             try:
@@ -1971,7 +2942,10 @@ class UnifiedLauncherController:
                             err_tail = " | ".join(lines[-3:])[:260]
                     except Exception:
                         err_tail = ""
-                    self.netplay_state["error"] = f"联机对战窗口异常退出 (code={rc}){(': ' + err_tail) if err_tail else ''}"
+                    self.netplay_state["error"] = self._tr(
+                        f"联机对战窗口异常退出 (code={rc}){(': ' + err_tail) if err_tail else ''}",
+                        f"Online match window exited abnormally (code={rc}){(': ' + err_tail) if err_tail else ''}",
+                    )
                     if is_local_ai or (not match.get("lan_direct")):
                         res_obj = {"match_id": mid, "status": "aborted", "confirmed_frames": 0, "error": err_tail}
                 elif res_obj is None and is_local_ai:
@@ -1990,7 +2964,7 @@ class UnifiedLauncherController:
                         self.netplay_state["saved_local_replays"] = [str(p) for p in saved_rps]
                     except Exception as _rpe:
                         pva._console(f"[联机回放] 本地回放保存失败: {_rpe}")
-                if res_obj and seat >= 0 and not match.get("lan_direct") and self.online_client.session_token:
+                if res_obj and can_report and not match.get("lan_direct") and self.online_client.session_token:
                     claim_dc = res_obj.get("status") in ("disconnect", "handshake_timeout", "aborted")
                     rep = self.online_client.report_match(mid, res_obj, claim_disconnect=claim_dc)
                     self.netplay_state["last_settlement"] = rep.get("settlement") or rep
@@ -2011,8 +2985,10 @@ class UnifiedLauncherController:
                     net_live_keys_path.unlink(missing_ok=True)
                 except Exception:
                     pass
-                if is_local_ai:
+                if started_ranked_ai:
                     self._stop_ranked_ai_server()
+                if started_room_ai:
+                    self._stop_room_ai_server()
 
         threading.Thread(target=_monitor, daemon=True).start()
         return {"ok": True, "match_id": mid, "cfg_path": str(cfg_path)}
@@ -2041,7 +3017,7 @@ class UnifiedLauncherController:
         peer_port = max(1024, min(65535, int(body.get("peer_port", 19993 if local_seat == 0 else 19992))))
         peer_ip = str(body.get("peer_ip") or "127.0.0.1").strip()
         if not peer_ip:
-            return {"ok": False, "error": "请输入对方局域网 IP 地址"}
+            return {"ok": False, "error": self._tr("请输入对方局域网 IP 地址", "Please enter the opponent's LAN IP address.")}
         p1_name = str(body.get("p1_name") or self.online_client.identity.get("nickname") or "1P").strip()[:24]
         p2_name = str(body.get("p2_name") or "2P").strip()[:24]
         match = {
@@ -2167,7 +3143,7 @@ class UnifiedLauncherController:
     def check_for_updates(self, *, silent: bool = False) -> dict[str, Any]:
         upd_mod = pva._get_updater_mod()
         if not pva.ENABLE_ONLINE_UPDATER or upd_mod is None:
-            return {"ok": False, "error": "在线更新功能未启用", "update": self.get_update_status_payload()}
+            return {"ok": False, "error": self._tr("在线更新功能未启用", "Online updater is disabled."), "update": self.get_update_status_payload()}
         with self.update_lock:
             if self.update_state.get("status") in ("downloading", "applying"):
                 return {"ok": True, "update": self.get_update_status_payload()}
@@ -2206,22 +3182,28 @@ class UnifiedLauncherController:
     def start_update_download(self) -> dict[str, Any]:
         upd_mod = pva._get_updater_mod()
         if not pva.ENABLE_ONLINE_UPDATER or upd_mod is None:
-            return {"ok": False, "error": "在线更新功能未启用"}
+            return {"ok": False, "error": self._tr("在线更新功能未启用", "Online updater is disabled.")}
         if self.battle_state.get("running") or self.netplay_state.get("running") or (
             self.replay_proc is not None and self.replay_proc.poll() is None
         ):
-            return {"ok": False, "error": "请先关闭正在运行的游戏/回放/联机窗口，再执行更新"}
+            return {"ok": False, "error": self._tr("请先关闭正在运行的游戏/回放/联机窗口，再执行更新", "Please close any active game/replay/netplay window before updating.")}
         with self.update_lock:
             if self.update_state.get("status") in ("downloading", "applying"):
                 return {"ok": True, "update": self.get_update_status_payload()}
             plan = self._update_plan
             sources = list(self._update_sources)
             if plan is None or not plan.is_newer:
-                return {"ok": False, "error": "当前暂无可安装的新版本，请先检查更新"}
+                return {"ok": False, "error": self._tr("当前暂无可安装的新版本，请先检查更新", "No newer update available yet — please click Check Now first.")}
             if plan.requires_full_package:
-                return {"ok": False, "error": f"本次更新需要底层运行库 v{plan.min_base_version}，请前往官网或 GitHub 下载新版完整压缩包"}
+                return {"ok": False, "error": self._tr(
+                    f"本次更新需要底层运行库 v{plan.min_base_version}，请前往官网或 GitHub 下载新版完整压缩包",
+                    f"This update requires base runtime v{plan.min_base_version}. Please download the full archive from the website or GitHub Releases.",
+                )}
             if upd_mod.is_dev_workspace(ROOT):
-                return {"ok": False, "error": "检测到开发工作区，已启用防误覆盖保护（请使用普通解压发行包测试在线更新）"}
+                return {"ok": False, "error": self._tr(
+                    "检测到开发工作区，已启用防误覆盖保护（请使用普通解压发行包测试在线更新）",
+                    "Dev workspace detected — overwrite protection is active.",
+                )}
             cancel_ev = threading.Event()
             self._update_cancel_ev = cancel_ev
             self.update_state["status"] = "downloading"
@@ -2477,7 +3459,8 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
 
                 if path == "/api/v1/replays":
                     lim = int((qs.get("limit") or ["80"])[0])
-                    self._send_json({"ok": True, "replays": ctrl.list_replays_payload(limit=min(300, max(10, lim)))})
+                    rlang = (qs.get("lang") or [ctrl.settings.get("lang", "zh")])[0]
+                    self._send_json({"ok": True, "replays": ctrl.list_replays_payload(limit=min(300, max(10, lim)), lang=rlang)})
                     return
 
                 if path == "/api/v1/gamepad/poll":
@@ -2522,7 +3505,7 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                 if path == "/api/v1/rom/import":
                     src = Path(str(body.get("path") or ""))
                     if not src.is_file():
-                        self._send_json({"ok": False, "error": "选择的 ROM 文件不存在"}, 400)
+                        self._send_json({"ok": False, "error": ctrl._tr("选择的 ROM 文件不存在", "Selected ROM file does not exist.")}, 400)
                         return
                     info = pva.import_rom_file(src, persist_copy=True, lang=ctrl.settings.get("lang", "zh"))
                     with ctrl.lock:
@@ -2546,7 +3529,11 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
 
                 if path == "/api/v1/battle/start":
                     cm_ov = body.get("compat_manual") if (isinstance(body, dict) and "compat_manual" in body) else None
-                    res = ctrl.start_battle(compat_manual_override=(bool(cm_ov) if cm_ov is not None else None))
+                    c_pads = body.get("client_pads") if (isinstance(body, dict) and isinstance(body.get("client_pads"), dict)) else None
+                    res = ctrl.start_battle(
+                        compat_manual_override=(bool(cm_ov) if cm_ov is not None else None),
+                        client_pads=c_pads,
+                    )
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 
@@ -2557,7 +3544,7 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                 if path == "/api/v1/mods/import":
                     src = Path(str(body.get("path") or ""))
                     if not src.is_file():
-                        self._send_json({"ok": False, "error": "选择的 Mod 文件不存在"}, 400)
+                        self._send_json({"ok": False, "error": ctrl._tr("选择的 Mod 文件不存在", "Selected Mod file does not exist.")}, 400)
                         return
                     kind, info = pva.import_any_mod_archive(src, lang=ctrl.settings.get("lang", "zh"))
                     with ctrl.lock:
@@ -2604,7 +3591,7 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                         pva.remove_stage_mod_launcher(mid)
                         ctrl._bump_asset_rev()
                     else:
-                        self._send_json({"ok": False, "error": "未知 Mod 类型"}, 400)
+                        self._send_json({"ok": False, "error": ctrl._tr("未知 Mod 类型", "Unknown mod type")}, 400)
                         return
                     self._send_json({
                         "ok": True,
@@ -2664,7 +3651,7 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                                     "url": u,
                                     "name": s.get("name") or u,
                                     "ok": False,
-                                    "error": err or "网络错误",
+                                    "error": err or ctrl._tr("网络错误", "Network error"),
                                     "items": [],
                                 })
                     if name_updated:
@@ -2776,12 +3763,16 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
 
                 if path == "/api/v1/online/rooms/create":
                     rom_crc = str(ctrl.rom_info.get("crc32") or "").upper() if ctrl.rom_info else ""
-                    use_mods = bool(body.get("use_local_mods", False))
                     payload = dict(body)
                     if "fighter_id" in payload:
                         payload["fighter_id"] = ctrl._normalize_fighter_idx(payload["fighter_id"])
                     payload["rom_crc32"] = rom_crc
-                    payload["mod_manifest"] = ctrl._local_gameplay_mod_manifest(include_mods=use_mods)
+                    payload["mod_manifest"] = []
+                    payload["synced_shas"] = sorted(ctrl._get_local_mod_index()["by_sha"].keys())
+                    with ctrl._room_upload_lock:
+                        ctrl._room_upload_jobs.clear()
+                    with ctrl._room_sync_report_lock:
+                        ctrl._room_last_synced_report = ("", ())
                     res = ctrl.online_client.create_room(**payload)
                     if res.get("ok"):
                         ctrl._session_waiting_for_match = True
@@ -2791,12 +3782,13 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
 
                 if path == "/api/v1/online/rooms/join":
                     rom_crc = str(ctrl.rom_info.get("crc32") or "").upper() if ctrl.rom_info else ""
-                    use_mods = bool(body.get("use_local_mods", False))
                     payload = dict(body)
                     if "fighter_id" in payload:
                         payload["fighter_id"] = ctrl._normalize_fighter_idx(payload["fighter_id"])
                     payload["rom_crc32"] = rom_crc
-                    payload["mod_manifest"] = ctrl._local_gameplay_mod_manifest(include_mods=use_mods)
+                    payload["synced_shas"] = sorted(ctrl._get_local_mod_index()["by_sha"].keys())
+                    with ctrl._room_sync_report_lock:
+                        ctrl._room_last_synced_report = ("", ())
                     res = ctrl.online_client.join_room(**payload)
                     if res.get("ok"):
                         ctrl._session_waiting_for_match = True
@@ -2808,12 +3800,61 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                     payload = dict(body)
                     if "fighter_id" in payload:
                         payload["fighter_id"] = ctrl._normalize_fighter_idx(payload["fighter_id"])
+                    # Auto-enrich Host's local mod choices with full metadata + micro-thumbnail (zero full-catalog dump!)
+                    if isinstance(payload.get("pool_mod_keys"), list):
+                        pool_list = []
+                        for mk in payload.pop("pool_mod_keys"):
+                            if isinstance(mk, dict) and mk.get("id"):
+                                meta = ctrl._build_room_mod_meta(str(mk.get("type") or "char"), str(mk["id"]), pin=True)
+                                if meta:
+                                    pool_list.append(meta)
+                        payload["set_mod_pool"] = pool_list
+                    fspec = str(payload.get("fighter_spec") or "")
+                    if fspec.startswith("mod:") and "fighter_mod_meta" not in payload:
+                        meta = ctrl._build_room_mod_meta("char", fspec[4:], pin=False)
+                        if meta:
+                            payload["fighter_mod_meta"] = meta
+                    stspec = str(payload.get("stage_spec") or "")
+                    if stspec.startswith("stage_mod:") and "stage_mod_meta" not in payload:
+                        meta = ctrl._build_room_mod_meta("stage", stspec[10:], pin=False)
+                        if meta:
+                            payload["stage_mod_meta"] = meta
+                    if isinstance(payload.get("seat_op"), dict):
+                        sop = dict(payload["seat_op"])
+                        sf = str(sop.get("fighter_spec") or "")
+                        if sf.startswith("mod:") and "fighter_mod_meta" not in sop:
+                            meta = ctrl._build_room_mod_meta("char", sf[4:], pin=False)
+                            if meta:
+                                sop["fighter_mod_meta"] = meta
+                        payload["seat_op"] = sop
                     res = ctrl.online_client.update_room(**payload)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                    return
+
+                if path == "/api/v1/online/rooms/mods/sync":
+                    rid = str(body.get("room_id") or "")
+                    mods = body.get("mods") if isinstance(body.get("mods"), list) else []
+                    res = ctrl.start_room_mod_sync(rid, mods)
+                    self._send_json(res, 200 if res.get("ok") else 400)
+                    return
+
+                if path == "/api/v1/online/rooms/mods/cancel":
+                    with ctrl.lock:
+                        ctrl.room_mod_sync["cancel"] = True
+                    self._send_json({"ok": True})
+                    return
+
+                if path == "/api/v1/online/rooms/mods/save_local":
+                    res = ctrl.save_room_mod_to_library(str(body.get("sha256") or ""))
                     self._send_json(res, 200 if res.get("ok") else 400)
                     return
 
                 if path == "/api/v1/online/rooms/leave":
                     ctrl._session_waiting_for_match = False
+                    with ctrl._room_upload_lock:
+                        ctrl._room_upload_jobs.clear()
+                    with ctrl._room_sync_report_lock:
+                        ctrl._room_last_synced_report = ("", ())
                     res = ctrl.online_client.leave_room()
                     ctrl._online_cache["last_rooms_ts"] = 0.0
                     self._send_json(res, 200 if res.get("ok") else 400)

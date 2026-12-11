@@ -42,7 +42,21 @@ from .mod_patcher import (
 )
 from .project_io import REPO_DIR, export_yyhchar_bytes, load_project_json, project_dir
 
-GENESIS_CORE_DLL = REPO_DIR / "hd_client" / "bin" / "genesis_plus_gx_hd.dll"
+try:
+    from scripts.platform_runtime import (
+        cjk_font_candidates as _pr_cjk_fonts,
+        find_ffmpeg as _pr_find_ffmpeg,
+        resolve_gpgx_core_lib as _resolve_gpgx_lib,
+    )
+    GENESIS_CORE_DLL = _resolve_gpgx_lib(REPO_DIR)
+except Exception:
+    _pr_cjk_fonts = None
+    _pr_find_ffmpeg = None
+    GENESIS_CORE_DLL = REPO_DIR / "hd_client" / "bin" / (
+        "genesis_plus_gx_hd.dll" if sys.platform == "win32" else (
+            "libgenesis_plus_gx_hd.dylib" if sys.platform == "darwin" else "libgenesis_plus_gx_hd.so"
+        )
+    )
 MD_W, MD_H = 320, 224
 
 # Exact Genesis Plus GX Libretro button mapping (verified against libretro.c lines 475..482 & 2956)
@@ -63,6 +77,10 @@ _MD_TO_RETRO_BIT: dict[str, int] = {
 
 
 def _find_ffmpeg() -> str:
+    if _pr_find_ffmpeg is not None:
+        exe = _pr_find_ffmpeg(REPO_DIR)
+        if exe:
+            return exe
     exe = shutil.which("ffmpeg")
     if exe:
         return exe
@@ -75,12 +93,20 @@ def _find_ffmpeg() -> str:
 
 
 def _load_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for cand in (
-        r"C:\Windows\Fonts\msyhbd.ttc",
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\simhei.ttf",
-        r"C:\Windows\Fonts\arialbd.ttf",
-    ):
+    cands = (
+        _pr_cjk_fonts()
+        if _pr_cjk_fonts is not None
+        else (
+            r"C:\Windows\Fonts\msyhbd.ttc",
+            r"C:\Windows\Fonts\msyh.ttc",
+            r"C:\Windows\Fonts\simhei.ttf",
+            r"C:\Windows\Fonts\arialbd.ttf",
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+        )
+    )
+    for cand in cands:
         if Path(cand).exists():
             try:
                 return ImageFont.truetype(cand, size)

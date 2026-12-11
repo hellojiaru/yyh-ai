@@ -1,11 +1,11 @@
 # Third-Party Licenses & Notices
 
-The portable Windows release package (`YYH-AI-v3.0.5-Windows-x64.zip`) bundles trimmed official redistributables and open-source native libraries from the following projects:
+The portable Windows release package (`YYH-AI-v2.1.0-Windows-x64.zip`) bundles trimmed official redistributables and open-source native libraries from the following projects:
 
 ## 1. Genesis Plus GX (Non-Commercial Open-Source License)
 - Upstream project: https://github.com/ekeeke/Genesis-Plus-GX (libretro mirror: https://github.com/libretro/Genesis-Plus-GX, commit `51348f65738b0c75f4b8b4488fbc67645e3769af`)
 - Bundled core DLL: `hd_client/bin/genesis_plus_gx_hd.dll` (built from unmodified upstream Genesis Plus GX linked with the read-only VDP/RAM export hook `hd_client/core_hook/yyh_vdp_export.c`; full hook source and build script `hd_client/build_core.py` are published in this repository).
-- [Corresponding upstream source archive for v3.0.5](https://github.com/hellojiaru/yyh-ai/releases/download/v3.0.5/Genesis-Plus-GX-51348f6-source.zip). The project source archive from the same release contains the VDP hook and build script.
+- [Corresponding upstream source archive for v2.1.0](https://github.com/hellojiaru/yyh-ai/releases/download/v2.1.0/Genesis-Plus-GX-51348f6-source.zip). The project source archive from the same release contains the VDP hook and build script.
 - Copyright & License Notice:
   - Copyright (c) 1998-2003 Charles MacDonald
   - Copyright (c) 2007-2026 Eke-Eke
@@ -38,7 +38,7 @@ The portable Windows release package (`YYH-AI-v3.0.5-Windows-x64.zip`) bundles t
 - Used for pure-CPU neural network inference (`CPUExecutionProvider`).
 - License: MIT License (Copyright (c) Microsoft Corporation).
 
-## 6. Python 3.12 Embeddable Distribution (PSF License 2.0)
+## 6. Python 3.12 Embeddable Distribution & Tkinter (PSF License 2.0)
 - Project: https://www.python.org/
 - Official Python Software Foundation signed Windows x64 embeddable binaries (`runtime/python.exe`, `runtime/pythonw.exe`).
 - License: Python Software Foundation License Version 2.
@@ -49,17 +49,8 @@ The portable Windows release package (`YYH-AI-v3.0.5-Windows-x64.zip`) bundles t
 
 ## 8. Pillow / PIL (HPND / MIT-CMU License)
 - Project: https://python-pillow.org/
-- Used locally by `character_studio/`, `hd_studio/`, `stage_studio/`, and `scripts/vanilla_rom_assets.py` for sprite/portrait/stage PNG decoding and runtime `.yyhchar` / `.yyhstage` / `.yyhpack` processing.
+- Used locally by `character_studio/` for sprite/portrait PNG decoding and runtime `.yyhchar` in-RAM soft-patch compilation.
 - License: Historical Permission Notice and Disclaimer (MIT-CMU), Copyright (c) 1997-2011 Secret Labs AB, Copyright (c) 1995-2011 Fredrik Lundh, Copyright (c) 2010-2026 Jeffrey A. Clark and contributors.
-
-## 9. Electron 35 (MIT License & Chromium Open-Source Licenses)
-- Project: https://www.electronjs.org/
-- Bundled binary: `electron_client/node_modules/electron/dist/electron.exe` and its official Chromium/V8 support DLLs (unmodified official signed Electron Windows x64 runtime; full Chromium third-party license text is bundled in `electron_client/node_modules/electron/dist/LICENSES.chromium.html`).
-- License: MIT License (Copyright (c) Electron contributors & GitHub Inc.).
-
-## 10. Open-Source Room Name Filter Wordlists (MIT License)
-- Bundled in `online_server/wordlists/` (`cn_sensitive_mit.txt` from `konsheng/Sensitive-lexicon` and `en_profanity_mit.txt` from `snguyenthanh/better_profanity`; see `online_server/wordlists/THIRD_PARTY_LICENSES.txt`).
-- License: MIT License.
 
 ## Copyright & Trademarks Disclaimer
 *Yu Yu Hakusho: Makyou Toitsusen* (幽游白书：魔强统一战, 1994) and all associated characters, art, and audio are the intellectual property of Treasure Co., Ltd., SEGA Corporation, Yoshihiro Togashi, Shueisha, Fuji TV, and Studio Pierrot. This project is an independent, non-commercial AI research and fan gameplay tool and is not affiliated with or endorsed by any rights holder. **Zero ROM files, savestates, or third-party IP derivative art packs are included in this repository or its releases.**

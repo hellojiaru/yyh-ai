@@ -14,19 +14,13 @@
  *   - 44.1kHz stereo audio, 6-button Keyboard & GameController support, live F1-F12 hotkeys
  */
 
-#define _CRT_SECURE_NO_WARNINGS
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
-#include <mmsystem.h>
+#include "platform_compat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
 #include <math.h>
-#include <wchar.h>
 
 #include "sdl2_dyn.h"
 #include "gl33_loader.h"
@@ -144,7 +138,7 @@ typedef struct {
 } YYH_VdpState;
 
 typedef struct {
-    HMODULE dll;
+    yyh_lib_t dll;
     void   (*init)(void);
     void   (*deinit)(void);
     void   (*set_environment)(retro_environment_t);
@@ -216,8 +210,11 @@ static const uint32_t CHAR_NAMES_CP[12][8] = {
 };
 
 /* ============================================================================
- * Native Windows WinMM 44.1kHz Stereo Ring-Buffer Audio (zero SDL audio dependency!)
+ * Cross-Platform 44.1kHz Stereo Audio:
+ *   - Windows: Native WinMM waveOut ring-buffer (works even with BizHawk's audio-stripped SDL2.dll!)
+ *   - macOS / POSIX: SDL2 QueueAudio (CoreAudio / PulseAudio) with low-latency backpressure cap
  * ==========================================================================*/
+#ifdef _WIN32
 #define WAVEOUT_NUM_BUFS     8
 #define WAVEOUT_BUF_FRAMES   512  /* ~11.6 ms per chunk @ 44100 Hz */
 #define WAVEOUT_BUF_SAMPLES  (WAVEOUT_BUF_FRAMES * 2)
@@ -299,13 +296,67 @@ static void winmm_audio_close(void) {
     waveOutClose(g_winmm_audio.hwo);
     g_winmm_audio.open = false;
 }
+#else /* macOS / POSIX SDL2 QueueAudio */
+static SDL2API           g_sdl;
+static SDL_AudioDeviceID g_sdl_audio_dev = 0;
+static uint32_t          g_sdl_audio_max_bytes = 44100u * 4u / 10u; /* ~100ms cap */
+
+static bool winmm_audio_init(int sample_rate) {
+    if (sample_rate < 8000) sample_rate = 44100;
+    SDL_AudioSpec want, have;
+    memset(&want, 0, sizeof(want));
+    memset(&have, 0, sizeof(have));
+    want.freq     = sample_rate;
+    want.format   = AUDIO_S16LSB;
+    want.channels = 2;
+    want.samples  = 512;
+    g_sdl_audio_dev = g_sdl.OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (g_sdl_audio_dev == 0) {
+        fprintf(stderr, "[YYH-HD] Warning: SDL_OpenAudioDevice failed (%s); continuing without audio.\n",
+                g_sdl.GetError ? g_sdl.GetError() : "unknown");
+        return false;
+    }
+    g_sdl_audio_max_bytes = (uint32_t)((have.freq > 0 ? have.freq : sample_rate) * 4u * 95u / 1000u);
+    g_sdl.PauseAudioDevice(g_sdl_audio_dev, 0);
+    return true;
+}
+
+static void winmm_audio_push(const int16_t *stereo_pcm, size_t frames) {
+    if (g_sdl_audio_dev == 0 || !stereo_pcm || frames == 0) return;
+    if (g_sdl.GetQueuedAudioSize(g_sdl_audio_dev) > g_sdl_audio_max_bytes) return;
+    g_sdl.QueueAudio(g_sdl_audio_dev, stereo_pcm, (uint32_t)(frames * 4u));
+}
+
+static void winmm_audio_reset(void) {
+    if (g_sdl_audio_dev == 0) return;
+    g_sdl.ClearQueuedAudio(g_sdl_audio_dev);
+}
+
+static void winmm_audio_close(void) {
+    if (g_sdl_audio_dev == 0) return;
+    g_sdl.ClearQueuedAudio(g_sdl_audio_dev);
+    g_sdl.CloseAudioDevice(g_sdl_audio_dev);
+    g_sdl_audio_dev = 0;
+}
+#endif
 
 /* ============================================================================
  * Global Runtime State
  * ==========================================================================*/
+#ifdef _WIN32
 static SDL2API   g_sdl;
+#endif
+static SDL_Window *g_main_win = NULL;
 static GPGXCore  g_core;
 static bool      g_mute_audio = false;
+
+static void get_gl_drawable_size(SDL_Window *win, int *w, int *h) {
+    if (g_sdl.GL_GetDrawableSize) {
+        g_sdl.GL_GetDrawableSize(win, w, h);
+    } else {
+        g_sdl.GetWindowSize(win, w, h);
+    }
+}
 
 static uint8_t   g_native_rgb[MD_H * MD_W * 3];
 static int       g_native_w = MD_W, g_native_h = MD_H;
@@ -333,10 +384,10 @@ static bool      g_override_input = false;
 static uint16_t  g_override_mask[4] = { 0, 0, 0, 0 };
 
 static SDL_GameController *g_controllers[4] = { NULL, NULL, NULL, NULL };
-static wchar_t   g_bin_dir[MAX_PATH];
-static wchar_t   g_client_dir[MAX_PATH];
-static wchar_t   g_root_dir[MAX_PATH];
-static char      g_sys_dir_utf8[MAX_PATH * 3];
+static char      g_bin_dir[YYH_PATH_MAX];
+static char      g_client_dir[YYH_PATH_MAX];
+static char      g_root_dir[YYH_PATH_MAX];
+static char      g_sys_dir_utf8[YYH_PATH_MAX];
 
 /* Quick save state buffer */
 static uint8_t  *g_savestate_buf = NULL;
@@ -380,9 +431,9 @@ typedef struct {
 /* ============================================================================
  * Font Atlas (stb_truetype R8 fill + dilated outline)
  * ==========================================================================*/
-#define ATLAS_W 1024
+#define ATLAS_W 2048
 #define ATLAS_H 2048
-#define MAX_GLYPHS 768
+#define MAX_GLYPHS 1536
 
 typedef struct {
     uint32_t cp;
@@ -500,18 +551,47 @@ static const GlyphEntry *find_glyph(uint32_t cp, int px_size) {
     return NULL;
 }
 
+static void atlas_pack_utf8_str(stbtt_fontinfo *font, stbtt_fontinfo *fb_font, const char *utf8,
+                                int px_size, int outline_r, int *pen_x, int *pen_y, int *row_h) {
+    if (!utf8) return;
+    const unsigned char *s = (const unsigned char *)utf8;
+    while (*s) {
+        uint32_t cp = 0;
+        if (s[0] < 0x80u) { cp = s[0]; s += 1; }
+        else if ((s[0] & 0xE0u) == 0xC0u && s[1]) { cp = ((uint32_t)(s[0] & 0x1Fu) << 6) | (s[1] & 0x3Fu); s += 2; }
+        else if ((s[0] & 0xF0u) == 0xE0u && s[1] && s[2]) { cp = ((uint32_t)(s[0] & 0x0Fu) << 12) | ((uint32_t)(s[1] & 0x3Fu) << 6) | (s[2] & 0x3Fu); s += 3; }
+        else if ((s[0] & 0xF8u) == 0xF0u && s[1] && s[2] && s[3]) { cp = ((uint32_t)(s[0] & 0x07u) << 18) | ((uint32_t)(s[1] & 0x3Fu) << 12) | ((uint32_t)(s[2] & 0x3Fu) << 6) | (s[3] & 0x3Fu); s += 4; }
+        else { s += 1; continue; }
+        if (cp >= 0x20u && !find_glyph(cp, px_size)) {
+            atlas_pack_glyph(font, fb_font, cp, px_size, outline_r, pen_x, pen_y, row_h);
+        }
+    }
+}
+
 static void init_font_atlas(void) {
-    static const wchar_t *font_candidates[] = {
-        L"C:\\Windows\\Fonts\\YuGothB.ttc",
-        L"C:\\Windows\\Fonts\\msyhbd.ttc",
-        L"C:\\Windows\\Fonts\\msgothic.ttc",
-        L"C:\\Windows\\Fonts\\simhei.ttf",
+    static const char *font_candidates[] = {
+#ifdef _WIN32
+        "C:\\Windows\\Fonts\\YuGothB.ttc",
+        "C:\\Windows\\Fonts\\msyhbd.ttc",
+        "C:\\Windows\\Fonts\\msgothic.ttc",
+        "C:\\Windows\\Fonts\\simhei.ttf",
+#elif defined(__APPLE__)
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+#else
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+#endif
         NULL
     };
     uint8_t *ttf = NULL;
     size_t ttf_sz = 0;
     for (int i = 0; font_candidates[i]; ++i) {
-        FILE *f = _wfopen(font_candidates[i], L"rb");
+        FILE *f = yyh_fopen_utf8(font_candidates[i], "rb");
         if (!f) continue;
         fseek(f, 0, SEEK_END);
         long sz = ftell(f);
@@ -529,7 +609,7 @@ static void init_font_atlas(void) {
         fclose(f);
     }
     if (!ttf || ttf_sz == 0) {
-        fprintf(stderr, "[YYH-HD] Warning: no CJK Windows font found; HUD text disabled.\n");
+        fprintf(stderr, "[YYH-HD] Warning: no CJK system font found; HUD text disabled.\n");
         return;
     }
 
@@ -541,13 +621,26 @@ static void init_font_atlas(void) {
         return;
     }
 
-    /* Optional Simplified/Traditional Chinese fallback font (msyhbd.ttc) for custom Mod HUD names */
+    /* Optional Simplified/Traditional Chinese fallback font for custom Mod HUD names */
     uint8_t *fb_ttf = NULL;
     stbtt_fontinfo fb_font;
     stbtt_fontinfo *fb_ptr = NULL;
     {
-        FILE *ff = _wfopen(L"C:\\Windows\\Fonts\\msyhbd.ttc", L"rb");
-        if (ff) {
+        static const char *fb_candidates[] = {
+#ifdef _WIN32
+            "C:\\Windows\\Fonts\\msyhbd.ttc",
+#elif defined(__APPLE__)
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/Supplemental/Songti.ttc",
+#else
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+#endif
+            NULL
+        };
+        for (int fi = 0; fb_candidates[fi] && !fb_ptr; ++fi) {
+            FILE *ff = yyh_fopen_utf8(fb_candidates[fi], "rb");
+            if (!ff) continue;
             fseek(ff, 0, SEEK_END);
             long fsz = ftell(ff);
             fseek(ff, 0, SEEK_SET);
@@ -555,8 +648,15 @@ static void init_font_atlas(void) {
                 fb_ttf = (uint8_t *)malloc((size_t)fsz);
                 if (fb_ttf && fread(fb_ttf, 1, (size_t)fsz, ff) == (size_t)fsz) {
                     int foff = stbtt_GetFontOffsetForIndex(fb_ttf, 0);
-                    if (foff >= 0 && stbtt_InitFont(&fb_font, fb_ttf, foff))
+                    if (foff >= 0 && stbtt_InitFont(&fb_font, fb_ttf, foff)) {
                         fb_ptr = &fb_font;
+                    } else {
+                        free(fb_ttf);
+                        fb_ttf = NULL;
+                    }
+                } else {
+                    free(fb_ttf);
+                    fb_ttf = NULL;
                 }
             }
             fclose(ff);
@@ -571,21 +671,7 @@ static void init_font_atlas(void) {
     /* Decode optional custom Mod HUD names (UTF-8 -> codepoints) */
     for (int c = 1; c <= 11; ++c) {
         if (!g_ai.mod_name_utf8[c][0]) continue;
-        wchar_t wbuf[16];
-        int nw = MultiByteToWideChar(CP_UTF8, 0, g_ai.mod_name_utf8[c], -1, wbuf, 16);
-        int out_k = 0;
-        for (int i = 0; i < nw - 1 && out_k < 7; ++i) {
-            uint32_t cp = (uint32_t)wbuf[i];
-            if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < nw - 1) {
-                uint32_t lo = (uint32_t)wbuf[i + 1];
-                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                    cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
-                    i++;
-                }
-            }
-            g_mod_names_cp[c][out_k++] = cp;
-        }
-        g_mod_names_cp[c][out_k] = 0;
+        yyh_utf8_to_codepoints(g_ai.mod_name_utf8[c], g_mod_names_cp[c], 8, false);
     }
 
     /* Pack unique character name glyphs (vanilla + custom Mod names) at 44px and 34px */
@@ -713,6 +799,22 @@ static void init_font_atlas(void) {
             atlas_pack_glyph(&font, fb_ptr, net28_cjk[i], 28, 3, &pen_x, &pen_y, &row_h);
     }
 
+    /* Pack bilingual netplay notice headlines (44px), subtitles (28px), and ESC confirm / footer hints (22px) */
+    atlas_pack_utf8_str(&font, fb_ptr,
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ·-:/()"
+                        "同步校验异常对手连接超时已退出局联机握手",
+                        44, 4, &pen_x, &pen_y, &row_h);
+    atlas_pack_utf8_str(&font, fb_ptr,
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:/()%-·! "
+                        "，。（）天梯排位赛好友联机对局中止提示第帧校验偏移本已安全不扣分"
+                        "超过秒未收到数据包自动结束主动正在向结算判胜即将返回大厅未能内完成初始同步取消"
+                        "再按一次确认退出中途将负",
+                        28, 3, &pen_x, &pen_y, &row_h);
+    atlas_pack_utf8_str(&font, fb_ptr,
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:/()%-·! "
+                        "，。（）按回车空格立即返回大厅秒后自动退出再一次确认对局排位中途将判负对手已主动",
+                        22, 2, &pen_x, &pen_y, &row_h);
+
     free(fb_ttf);
     free(ttf);
 
@@ -772,7 +874,7 @@ static uint8_t g_live_bg_rgb[ACT_H * MD_W * 3];
 /* ===================== MODULAR L4 (v4) TRUE-HD FIGHTER ENGINE ===================== */
 #pragma pack(push, 1)
 typedef struct {
-    char     magic[4];   /* "YL42" */
+    char     magic[4];   /* "YL42" replacement or "YS42" native-pixel skin */
     uint32_t char_bank;  /* e.g. 0x00140000 (Yusuke), 0x00220000 (YoungerToguro) */
     uint32_t count;
     uint32_t atlas_w;
@@ -802,10 +904,24 @@ typedef struct {
 #define L4_VOY 32
 
 typedef struct {
+    stbi_uc *rgba;
+    int width, height;
+} L4SkinAtlas;
+
+typedef struct {
+    const L4SkinAtlas *atlas;
+    int u, v, width, height;
+    int x, y, md_w, md_h;
+    bool flip_x, flip_y;
+    float opacity;
+} L4SkinDraw;
+
+typedef struct {
     bool     loaded;
     uint32_t char_bank;
     uint8_t  color_slot; /* 0 = 1P default, 1..3 = optional 2P/3P/4P alternate L4 skin */
     GLuint   textures[L4_MAX_LAYERS];
+    L4SkinAtlas skins[L4_MAX_LAYERS];
     int      tex_cnt;
     int      pose_cnt;
     L4PoseV2 poses[L4_MAX_POSES];
@@ -845,15 +961,17 @@ static L4CharBank      g_l4_chars[L4_MAX_CHARS];
 static int             g_l4_char_cnt = 0;
 static bool            g_l4_enable = true;
 static L4SlotDraw      g_l4_draws[4];
+static L4SkinDraw      g_l4_skin_draws[4];
+static uint8_t         g_l4_sat_skin[80]; /* 0 or fighter slot + 1 */
 static uint16_t        g_l4_prev_fidx[4]  = { 0, 0, 0, 0 };
 static uint16_t        g_l4_prev_scale[4] = { 0x0100, 0x0100, 0x0100, 0x0100 };
 static uint16_t        g_l4_prev_child_ovb[4][3];
 static bool            g_l4_sat_replaced[80];
 static uint8_t         g_l4_idx_buf[L4_VH * L4_VW];
 static uint8_t         g_l4_idx_crop[4][320 * 192];
-static wchar_t         g_loaded_pack_dirs[16][MAX_PATH];
+static char            g_loaded_pack_dirs[16][YYH_PATH_MAX];
 static int             g_loaded_pack_cnt = 0;
-static wchar_t         g_cli_hd_packs_w[4096] = { 0 };
+static char            g_cli_hd_packs_u8[4096] = { 0 };
 static uint32_t        g_patched_slot_mask = 0;
 static bool            g_hd_inspector = false;
 static HDInspectorSlot g_hd_insp[4];
@@ -890,7 +1008,7 @@ typedef struct {
 
 typedef struct {
     bool     active;
-    wchar_t  dir_w[MAX_PATH];
+    char     dir_u8[YYH_PATH_MAX];
     char     id[64];
     char     name[128];
     int      base_stage_id; /* 0..14 even */
@@ -961,10 +1079,10 @@ typedef struct {
     int      strike_cd[4];
 } StageModRuntime;
 
-static wchar_t         g_cli_stage_mod_w[MAX_PATH] = { 0 };
+static char            g_cli_stage_mod_u8[YYH_PATH_MAX] = { 0 };
 static StageModRuntime g_stage_mod;
-static GLuint load_png_texture_opt_w(const wchar_t *path, int req_comp, GLenum wrap_mode);
-static GLuint load_png_texture_opt_dim_w(const wchar_t *path, int req_comp, GLenum wrap_s, GLenum wrap_t, int *out_w, int *out_h);
+static GLuint load_png_texture_opt(const char *path, int req_comp, GLenum wrap_mode);
+static GLuint load_png_texture_opt_dim(const char *path, int req_comp, GLenum wrap_s, GLenum wrap_t, int *out_w, int *out_h);
 
 static void stage_mod_set_defaults(StageModRuntime *sm) {
     sm->base_stage_id = 0;
@@ -1177,10 +1295,10 @@ static int sm_parse_gimmick_type(const char *t) {
     return GIMMICK_NONE;
 }
 
-static bool sm_load_wav_44100_stereo_w(const wchar_t *path, int16_t **out_pcm, size_t *out_frames) {
+static bool sm_load_wav_44100_stereo(const char *path, int16_t **out_pcm, size_t *out_frames) {
     *out_pcm = NULL;
     *out_frames = 0;
-    FILE *f = _wfopen(path, L"rb");
+    FILE *f = yyh_fopen_utf8(path, "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long fsz = ftell(f);
@@ -1248,24 +1366,24 @@ static bool sm_load_wav_44100_stereo_w(const wchar_t *path, int16_t **out_pcm, s
     return true;
 }
 
-static bool load_stage_mod_w(const wchar_t *dir_w) {
+static bool load_stage_mod(const char *dir_u8) {
     stage_mod_free_resources();
-    if (!dir_w || !dir_w[0]) return false;
+    if (!dir_u8 || !dir_u8[0]) return false;
 
     memset(&g_stage_mod, 0, sizeof(g_stage_mod));
     stage_mod_set_defaults(&g_stage_mod);
-    wcsncpy(g_stage_mod.dir_w, dir_w, MAX_PATH - 1);
+    strncpy(g_stage_mod.dir_u8, dir_u8, YYH_PATH_MAX - 1);
 
-    wchar_t p_json[MAX_PATH], p_b[MAX_PATH], p_a[MAX_PATH], p_ov[MAX_PATH], p_bgm[MAX_PATH];
-    swprintf(p_json, MAX_PATH, L"%ls\\stage.json", dir_w);
-    swprintf(p_b,    MAX_PATH, L"%ls\\plane_b.png", dir_w);
-    swprintf(p_a,    MAX_PATH, L"%ls\\plane_a.png", dir_w);
-    swprintf(p_ov,   MAX_PATH, L"%ls\\overlay.png", dir_w);
-    swprintf(p_bgm,  MAX_PATH, L"%ls\\bgm.wav", dir_w);
+    char p_json[YYH_PATH_MAX], p_b[YYH_PATH_MAX], p_a[YYH_PATH_MAX], p_ov[YYH_PATH_MAX], p_bgm[YYH_PATH_MAX];
+    snprintf(p_json, sizeof(p_json), "%s/stage.json", dir_u8);
+    snprintf(p_b,    sizeof(p_b),    "%s/plane_b.png", dir_u8);
+    snprintf(p_a,    sizeof(p_a),    "%s/plane_a.png", dir_u8);
+    snprintf(p_ov,   sizeof(p_ov),   "%s/overlay.png", dir_u8);
+    snprintf(p_bgm,  sizeof(p_bgm),  "%s/bgm.wav", dir_u8);
 
-    FILE *jf = _wfopen(p_json, L"rb");
+    FILE *jf = yyh_fopen_utf8(p_json, "rb");
     if (!jf) {
-        fwprintf(stderr, L"[YYH-HD] Custom Stage Mod missing stage.json: %ls\n", p_json);
+        fprintf(stderr, "[YYH-HD] Custom Stage Mod missing stage.json: %s\n", p_json);
         return false;
     }
     fseek(jf, 0, SEEK_END);
@@ -1414,12 +1532,12 @@ static bool load_stage_mod_w(const wchar_t *dir_w) {
     free(jbuf);
 
     /* Load textures (plane_b RGB seamless + plane_a RGBA seamless + optional foreground overlay RGBA) */
-    g_stage_mod.tex_b       = load_png_texture_opt_w(p_b, 3, GL_REPEAT);
-    g_stage_mod.tex_a       = load_png_texture_opt_w(p_a, 4, GL_REPEAT);
+    g_stage_mod.tex_b       = load_png_texture_opt(p_b, 3, GL_REPEAT);
+    g_stage_mod.tex_a       = load_png_texture_opt(p_a, 4, GL_REPEAT);
     g_stage_mod.overlay_w   = 0;
     g_stage_mod.overlay_h   = 0;
-    g_stage_mod.tex_overlay = load_png_texture_opt_dim_w(p_ov, 4, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE,
-                                                         &g_stage_mod.overlay_w, &g_stage_mod.overlay_h);
+    g_stage_mod.tex_overlay = load_png_texture_opt_dim(p_ov, 4, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE,
+                                                       &g_stage_mod.overlay_w, &g_stage_mod.overlay_h);
     if (g_stage_mod.tex_overlay && g_stage_mod.overlay_w > 1536) {
         /* 2048x1024 seamless world-space foreground plane wraps horizontally just like Plane A/B! */
         glBindTexture(GL_TEXTURE_2D, g_stage_mod.tex_overlay);
@@ -1428,7 +1546,7 @@ static bool load_stage_mod_w(const wchar_t *dir_w) {
 
     /* Optional custom looping WAV BGM */
     if (g_stage_mod.bgm_mode > 0) {
-        sm_load_wav_44100_stereo_w(p_bgm, &g_stage_mod.bgm_pcm, &g_stage_mod.bgm_frames);
+        sm_load_wav_44100_stereo(p_bgm, &g_stage_mod.bgm_pcm, &g_stage_mod.bgm_frames);
     }
 
     g_stage_mod.active = true;
@@ -1441,15 +1559,14 @@ static bool load_stage_mod_w(const wchar_t *dir_w) {
 }
 
 static void load_active_stage_mod_if_any(void) {
-    wchar_t target[MAX_PATH] = { 0 };
-    if (g_cli_stage_mod_w[0]) {
-        wcsncpy(target, g_cli_stage_mod_w, MAX_PATH - 1);
+    char target[YYH_PATH_MAX] = { 0 };
+    if (g_cli_stage_mod_u8[0]) {
+        strncpy(target, g_cli_stage_mod_u8, sizeof(target) - 1);
     } else if (g_ai.stage_mod_dir_utf8[0]) {
-        if (MultiByteToWideChar(CP_UTF8, 0, g_ai.stage_mod_dir_utf8, -1, target, MAX_PATH) <= 0)
-            MultiByteToWideChar(CP_ACP, 0, g_ai.stage_mod_dir_utf8, -1, target, MAX_PATH);
+        strncpy(target, g_ai.stage_mod_dir_utf8, sizeof(target) - 1);
     }
     if (target[0]) {
-        load_stage_mod_w(target);
+        load_stage_mod(target);
         if (g_stage_mod.active && g_ai.stage < 0)
             g_ai.stage = g_stage_mod.base_stage_id;
     }
@@ -1491,17 +1608,17 @@ static GLuint link_program(const char *vs_src, const char *fs_src) {
     return p;
 }
 
-static GLuint load_png_texture_w(const wchar_t *path, int req_comp, GLenum wrap_mode) {
-    FILE *f = _wfopen(path, L"rb");
+static GLuint load_png_texture(const char *path, int req_comp, GLenum wrap_mode) {
+    FILE *f = yyh_fopen_utf8(path, "rb");
     if (!f) {
-        fwprintf(stderr, L"[YYH-HD] Missing asset: %ls\n", path);
+        fprintf(stderr, "[YYH-HD] Missing asset: %s\n", path);
         return 0;
     }
     int w = 0, h = 0, comp = 0;
     stbi_uc *data = stbi_load_from_file(f, &w, &h, &comp, req_comp);
     fclose(f);
     if (!data) {
-        fwprintf(stderr, L"[YYH-HD] Failed decoding PNG: %ls\n", path);
+        fprintf(stderr, "[YYH-HD] Failed decoding PNG: %s\n", path);
         return 0;
     }
     GLuint tex = 0;
@@ -1519,10 +1636,10 @@ static GLuint load_png_texture_w(const wchar_t *path, int req_comp, GLenum wrap_
     return tex;
 }
 
-static GLuint load_png_texture_opt_dim_w(const wchar_t *path, int req_comp, GLenum wrap_s, GLenum wrap_t, int *out_w, int *out_h) {
+static GLuint load_png_texture_opt_dim(const char *path, int req_comp, GLenum wrap_s, GLenum wrap_t, int *out_w, int *out_h) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
-    FILE *f = _wfopen(path, L"rb");
+    FILE *f = yyh_fopen_utf8(path, "rb");
     if (!f) return 0;
     int w = 0, h = 0, comp = 0;
     stbi_uc *data = stbi_load_from_file(f, &w, &h, &comp, req_comp);
@@ -1545,8 +1662,8 @@ static GLuint load_png_texture_opt_dim_w(const wchar_t *path, int req_comp, GLen
     return tex;
 }
 
-static GLuint load_png_texture_opt_w(const wchar_t *path, int req_comp, GLenum wrap_mode) {
-    return load_png_texture_opt_dim_w(path, req_comp, wrap_mode, wrap_mode, NULL, NULL);
+static GLuint load_png_texture_opt(const char *path, int req_comp, GLenum wrap_mode) {
+    return load_png_texture_opt_dim(path, req_comp, wrap_mode, wrap_mode, NULL, NULL);
 }
 
 static int l4_find_char_by_bank_color(uint32_t bank, uint8_t color_slot) {
@@ -1561,14 +1678,18 @@ static int l4_find_char_by_bank(uint32_t bank) {
     return l4_find_char_by_bank_color(bank, 0);
 }
 
+static void l4_free_atlas(L4CharBank *cb, int layer) {
+    if (cb->textures[layer]) glDeleteTextures(1, &cb->textures[layer]);
+    cb->textures[layer] = 0;
+    stbi_image_free(cb->skins[layer].rgba);
+    cb->skins[layer] = (L4SkinAtlas){0};
+}
+
 static void l4_disable_all_for_bank(uint32_t bank) {
     for (int i = 0; i < g_l4_char_cnt; ++i) {
         if (g_l4_chars[i].loaded && g_l4_chars[i].char_bank == bank) {
             for (int t = 0; t < g_l4_chars[i].tex_cnt; ++t) {
-                if (g_l4_chars[i].textures[t]) {
-                    glDeleteTextures(1, &g_l4_chars[i].textures[t]);
-                    g_l4_chars[i].textures[t] = 0;
-                }
+                l4_free_atlas(&g_l4_chars[i], t);
             }
             g_l4_chars[i].tex_cnt = 0;
             g_l4_chars[i].pose_cnt = 0;
@@ -1577,27 +1698,51 @@ static void l4_disable_all_for_bank(uint32_t bank) {
     }
 }
 
-static void l4_load_char_meta_ex_w(const wchar_t *meta_w, uint32_t override_bank,
-                                   bool use_override_bank, int override_color) {
+static bool l4_load_atlas(const char *path_u8, const L4AtlasHdrV2 *hdr,
+                          GLuint *texture, L4SkinAtlas *skin) {
+    if (memcmp(hdr->magic, "YS42", 4) != 0) {
+        *texture = load_png_texture_opt(path_u8, 4, GL_CLAMP_TO_EDGE);
+        return *texture != 0;
+    }
+    FILE *f = yyh_fopen_utf8(path_u8, "rb");
+    if (!f) return false;
+    int w, h, channels;
+    stbi_uc *pixels = NULL;
+    if (stbi_info_from_file(f, &w, &h, &channels) && w > 0 && h > 0 &&
+        w <= 4096 && h <= 4096 && w == (int)hdr->atlas_w && h == (int)hdr->atlas_h) {
+        rewind(f);
+        pixels = stbi_load_from_file(f, &w, &h, &channels, 4);
+    }
+    fclose(f);
+    if (!pixels) return false;
+    *skin = (L4SkinAtlas){pixels, w, h};
+    return true;
+}
+
+static void l4_load_char_meta_ex(const char *meta_u8, uint32_t override_bank,
+                                 bool use_override_bank, int override_color) {
     /* Derive sibling atlas PNG from *_l4_meta.bin OR l4_meta.bin */
-    size_t ml = wcslen(meta_w);
+    size_t ml = strlen(meta_u8);
     if (ml < 11) return;
-    wchar_t atlas_w[MAX_PATH];
-    wcsncpy(atlas_w, meta_w, MAX_PATH - 1);
-    atlas_w[MAX_PATH - 1] = L'\0';
-    wchar_t *suf = wcsstr(atlas_w, L"_l4_meta.bin");
+    char atlas_u8[YYH_PATH_MAX];
+    strncpy(atlas_u8, meta_u8, sizeof(atlas_u8) - 1);
+    atlas_u8[sizeof(atlas_u8) - 1] = '\0';
+    char *suf = strstr(atlas_u8, "_l4_meta.bin");
     if (suf) {
-        wcscpy(suf, L"_l4_atlas.png");
+        strcpy(suf, "_l4_atlas.png");
     } else {
-        suf = wcsstr(atlas_w, L"l4_meta.bin");
+        suf = strstr(atlas_u8, "l4_meta.bin");
         if (!suf) return;
-        wcscpy(suf, L"l4_atlas.png");
+        strcpy(suf, "l4_atlas.png");
     }
 
-    FILE *fm = _wfopen(meta_w, L"rb");
+    FILE *fm = yyh_fopen_utf8(meta_u8, "rb");
     if (!fm) return;
     L4AtlasHdrV2 hdr;
-    if (fread(&hdr, sizeof(hdr), 1, fm) != 1 || memcmp(hdr.magic, "YL42", 4) != 0 || hdr.count == 0 || hdr.count > L4_MAX_POSES) {
+    if (fread(&hdr, sizeof(hdr), 1, fm) != 1 ||
+        (memcmp(hdr.magic, "YL42", 4) != 0 &&
+         (use_override_bank || memcmp(hdr.magic, "YS42", 4) != 0)) ||
+        hdr.count == 0 || hdr.count > L4_MAX_POSES) {
         fclose(fm);
         return;
     }
@@ -1611,9 +1756,9 @@ static void l4_load_char_meta_ex_w(const wchar_t *meta_w, uint32_t override_bank
     if (override_color >= 0 && override_color <= 3) {
         color_slot = (uint8_t)override_color;
     } else {
-        if (wcsstr(meta_w, L"_p2_l4_meta.bin") || wcsstr(meta_w, L"p2_l4_meta.bin")) color_slot = 1;
-        else if (wcsstr(meta_w, L"_p3_l4_meta.bin") || wcsstr(meta_w, L"p3_l4_meta.bin")) color_slot = 2;
-        else if (wcsstr(meta_w, L"_p4_l4_meta.bin") || wcsstr(meta_w, L"p4_l4_meta.bin")) color_slot = 3;
+        if (strstr(meta_u8, "_p2_l4_meta.bin") || strstr(meta_u8, "p2_l4_meta.bin")) color_slot = 1;
+        else if (strstr(meta_u8, "_p3_l4_meta.bin") || strstr(meta_u8, "p3_l4_meta.bin")) color_slot = 2;
+        else if (strstr(meta_u8, "_p4_l4_meta.bin") || strstr(meta_u8, "p4_l4_meta.bin")) color_slot = 3;
     }
 
     /* Check if higher-priority pack already loaded this (bank, color_slot): merge ONLY unpatched poses! */
@@ -1637,10 +1782,9 @@ static void l4_load_char_meta_ex_w(const wchar_t *meta_w, uint32_t override_bank
             }
         }
         if (add_cnt == 0) return;
-        GLuint tex = load_png_texture_opt_w(atlas_w, 4, GL_CLAMP_TO_EDGE);
-        if (!tex) return;
-        int t_idx = cb->tex_cnt++;
-        cb->textures[t_idx] = tex;
+        int t_idx = cb->tex_cnt;
+        if (!l4_load_atlas(atlas_u8, &hdr, &cb->textures[t_idx], &cb->skins[t_idx])) return;
+        cb->tex_cnt++;
         for (int k = 0; k < add_cnt; ++k) {
             int p = cb->pose_cnt++;
             cb->poses[p] = tmp_poses[to_add_idx[k]];
@@ -1661,11 +1805,13 @@ static void l4_load_char_meta_ex_w(const wchar_t *meta_w, uint32_t override_bank
         dst_idx = g_l4_char_cnt++;
     }
 
-    GLuint tex = load_png_texture_opt_w(atlas_w, 4, GL_CLAMP_TO_EDGE);
-    if (!tex) return;
+    GLuint tex = 0;
+    L4SkinAtlas skin = {0};
+    if (!l4_load_atlas(atlas_u8, &hdr, &tex, &skin)) return;
     L4CharBank *cb = &g_l4_chars[dst_idx];
     memset(cb, 0, sizeof(*cb));
     cb->textures[0] = tex;
+    cb->skins[0] = skin;
     cb->tex_cnt = 1;
     cb->char_bank = eff_bank;
     cb->color_slot = color_slot;
@@ -1679,57 +1825,50 @@ static void l4_load_char_meta_ex_w(const wchar_t *meta_w, uint32_t override_bank
            cb->char_bank, (unsigned)cb->color_slot, cb->pose_cnt);
 }
 
-static void l4_load_char_meta_w(const wchar_t *meta_w) {
-    l4_load_char_meta_ex_w(meta_w, 0, false, -1);
+static void l4_load_char_meta(const char *meta_u8) {
+    l4_load_char_meta_ex(meta_u8, 0, false, -1);
 }
 
-static void l4_scan_fighters_dir_w(const wchar_t *fdir_w) {
-    wchar_t pattern[MAX_PATH];
-    swprintf(pattern, MAX_PATH, L"%ls\\*_l4_meta.bin", fdir_w);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            wchar_t full[MAX_PATH];
-            swprintf(full, MAX_PATH, L"%ls\\%ls", fdir_w, fd.cFileName);
-            l4_load_char_meta_w(full);
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+static void l4_scan_meta_cb(const char *full_path_u8, void *ud) {
+    (void)ud;
+    l4_load_char_meta(full_path_u8);
 }
 
-static void record_loaded_pack_dir_w(const wchar_t *pack_dir) {
+static void l4_scan_fighters_dir(const char *fdir_u8) {
+    yyh_scan_dir_suffix(fdir_u8, "_l4_meta.bin", l4_scan_meta_cb, NULL);
+}
+
+static void record_loaded_pack_dir(const char *pack_dir) {
     if (!pack_dir || !pack_dir[0] || g_loaded_pack_cnt >= 16) return;
     for (int i = 0; i < g_loaded_pack_cnt; ++i) {
-        if (_wcsicmp(g_loaded_pack_dirs[i], pack_dir) == 0) return;
+        if (_stricmp(g_loaded_pack_dirs[i], pack_dir) == 0) return;
     }
-    wcsncpy(g_loaded_pack_dirs[g_loaded_pack_cnt], pack_dir, MAX_PATH - 1);
-    g_loaded_pack_dirs[g_loaded_pack_cnt][MAX_PATH - 1] = L'\0';
+    strncpy(g_loaded_pack_dirs[g_loaded_pack_cnt], pack_dir, YYH_PATH_MAX - 1);
+    g_loaded_pack_dirs[g_loaded_pack_cnt][YYH_PATH_MAX - 1] = '\0';
     g_loaded_pack_cnt++;
 }
 
-static void load_one_hd_pack_w(const wchar_t *pack_dir) {
+static void load_one_hd_pack(const char *pack_dir) {
     if (!pack_dir || !pack_dir[0]) return;
-    record_loaded_pack_dir_w(pack_dir);
-    wchar_t p_a[MAX_PATH], p_b[MAX_PATH], p_p[MAX_PATH], p_f[MAX_PATH];
+    record_loaded_pack_dir(pack_dir);
+    char p_a[YYH_PATH_MAX], p_b[YYH_PATH_MAX], p_p[YYH_PATH_MAX], p_f[YYH_PATH_MAX];
 
     /* 1. Optional Stages — independent per-plane override across stacked packs! */
     for (int s = 0; s < 8; ++s) {
         if (!g_tex_stage_b[s]) {
-            swprintf(p_b, MAX_PATH, L"%ls\\stages\\stage_%02d_plane_b.png", pack_dir, s * 2);
-            GLuint tb = load_png_texture_opt_w(p_b, 3, GL_REPEAT);
+            snprintf(p_b, sizeof(p_b), "%s/stages/stage_%02d_plane_b.png", pack_dir, s * 2);
+            GLuint tb = load_png_texture_opt(p_b, 3, GL_REPEAT);
             if (tb) g_tex_stage_b[s] = tb;
         }
         if (!g_tex_stage_a[s]) {
-            swprintf(p_a, MAX_PATH, L"%ls\\stages\\stage_%02d_plane_a.png", pack_dir, s * 2);
-            GLuint ta = load_png_texture_opt_w(p_a, 4, GL_REPEAT);
+            snprintf(p_a, sizeof(p_a), "%s/stages/stage_%02d_plane_a.png", pack_dir, s * 2);
+            GLuint ta = load_png_texture_opt(p_a, 4, GL_REPEAT);
             if (ta) g_tex_stage_a[s] = ta;
         }
         if (!g_tex_stage_fg[s]) {
-            wchar_t p_fg[MAX_PATH];
-            swprintf(p_fg, MAX_PATH, L"%ls\\stages\\stage_%02d_fg.png", pack_dir, s * 2);
-            GLuint tfg = load_png_texture_opt_dim_w(p_fg, 4, GL_REPEAT, GL_CLAMP_TO_EDGE, NULL, NULL);
+            char p_fg[YYH_PATH_MAX];
+            snprintf(p_fg, sizeof(p_fg), "%s/stages/stage_%02d_fg.png", pack_dir, s * 2);
+            GLuint tfg = load_png_texture_opt_dim(p_fg, 4, GL_REPEAT, GL_CLAMP_TO_EDGE, NULL, NULL);
             if (tfg) g_tex_stage_fg[s] = tfg;
         }
     }
@@ -1737,8 +1876,8 @@ static void load_one_hd_pack_w(const wchar_t *pack_dir) {
     /* 2. Optional Portraits (per-character override: missing portraits stay Procedural 4x ROM Portraits!) */
     for (int c = 1; c <= 11; ++c) {
         if (g_tex_portrait[c]) continue;
-        swprintf(p_p, MAX_PATH, L"%ls\\portraits\\portrait_%02d.png", pack_dir, c);
-        GLuint tp = load_png_texture_opt_w(p_p, 4, GL_CLAMP_TO_EDGE);
+        snprintf(p_p, sizeof(p_p), "%s/portraits/portrait_%02d.png", pack_dir, c);
+        GLuint tp = load_png_texture_opt(p_p, 4, GL_CLAMP_TO_EDGE);
         if (tp) {
             g_tex_portrait[c] = tp;
             g_mod_portrait_cnt++;
@@ -1746,28 +1885,28 @@ static void load_one_hd_pack_w(const wchar_t *pack_dir) {
     }
 
     /* 3. Optional L4 True-HD Fighters (auto-discovered *_l4_meta.bin in <pack>/fighters/ or <pack>/) */
-    swprintf(p_f, MAX_PATH, L"%ls\\fighters", pack_dir);
-    l4_scan_fighters_dir_w(p_f);
-    l4_scan_fighters_dir_w(pack_dir);
+    snprintf(p_f, sizeof(p_f), "%s/fighters", pack_dir);
+    l4_scan_fighters_dir(p_f);
+    l4_scan_fighters_dir(pack_dir);
 }
 
-static void load_hd_pack_list_w(const wchar_t *semi_list) {
+static void load_hd_pack_list(const char *semi_list) {
     if (!semi_list || !semi_list[0]) return;
-    wchar_t buf[4096];
-    wcsncpy(buf, semi_list, 4095);
-    buf[4095] = L'\0';
-    wchar_t *p = buf;
+    char buf[4096];
+    strncpy(buf, semi_list, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = '\0';
+    char *p = buf;
     while (*p) {
-        while (*p == L';' || *p == L' ' || *p == L'\t') p++;
+        while (*p == ';' || *p == ' ' || *p == '\t') p++;
         if (!*p) break;
-        wchar_t *end = p;
-        while (*end && *end != L';') end++;
-        wchar_t saved = *end;
-        *end = L'\0';
-        size_t n = wcslen(p);
-        while (n > 0 && (p[n - 1] == L' ' || p[n - 1] == L'\t' || p[n - 1] == L'\\' || p[n - 1] == L'/'))
-            p[--n] = L'\0';
-        if (n > 0) load_one_hd_pack_w(p);
+        char *end = p;
+        while (*end && *end != ';') end++;
+        char saved = *end;
+        *end = '\0';
+        size_t n = strlen(p);
+        while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\\' || p[n - 1] == '/'))
+            p[--n] = '\0';
+        if (n > 0) load_one_hd_pack(p);
         p = saved ? (end + 1) : end;
     }
 }
@@ -1787,23 +1926,18 @@ static void finalize_stage_mod_flags(void) {
 static void load_hd_mod_packs(void) {
     g_loaded_pack_cnt = 0;
     /* 0. Packs passed via explicit CLI flag (`--hd-packs dir1;dir2`) */
-    if (g_cli_hd_packs_w[0]) load_hd_pack_list_w(g_cli_hd_packs_w);
+    if (g_cli_hd_packs_u8[0]) load_hd_pack_list(g_cli_hd_packs_u8);
     /* 1. Packs passed via launcher AI/Replay config (`hd_packs=dir1;dir2`) */
-    if (g_ai.hd_packs_utf8[0]) {
-        wchar_t wlist[4096];
-        if (MultiByteToWideChar(CP_UTF8, 0, g_ai.hd_packs_utf8, -1, wlist, 4096) > 0)
-            load_hd_pack_list_w(wlist);
-    }
+    if (g_ai.hd_packs_utf8[0]) load_hd_pack_list(g_ai.hd_packs_utf8);
     /* 2. Packs passed via environment variable (`YYH_HD_PACKS=dir1;dir2`) */
-    const wchar_t *env_packs = _wgetenv(L"YYH_HD_PACKS");
-    if (env_packs && env_packs[0]) load_hd_pack_list_w(env_packs);
+    char env_buf[4096];
+    if (yyh_getenv_utf8("YYH_HD_PACKS", env_buf, sizeof(env_buf))) load_hd_pack_list(env_buf);
 
     /* 3. Legacy standalone L4 directory env (`YYH_L4_DIR`) */
-    const wchar_t *env_l4 = _wgetenv(L"YYH_L4_DIR");
-    if (env_l4 && env_l4[0]) l4_scan_fighters_dir_w(env_l4);
+    if (yyh_getenv_utf8("YYH_L4_DIR", env_buf, sizeof(env_buf))) l4_scan_fighters_dir(env_buf);
 
     /* 4. Optional local fallback inside hd_client/assets (only if user placed files manually) */
-    load_one_hd_pack_w(g_client_dir);
+    load_one_hd_pack(g_client_dir);
     finalize_stage_mod_flags();
     load_active_stage_mod_if_any();
 
@@ -1829,24 +1963,21 @@ static void apply_custom_fighter_hd_packs(uint32_t patched_slot_mask) {
         if (!is_patched && !has_mod_id) continue;
 
         uint32_t slot_bank = 0x000E0000u + (uint32_t)(c - 1) * 0x00020000u;
-        wchar_t mod_w[64] = { 0 };
-        if (has_mod_id) {
-            MultiByteToWideChar(CP_UTF8, 0, g_ai.mod_id_utf8[c], -1, mod_w, 64);
-        }
+        const char *mod_id = g_ai.mod_id_utf8[c];
 
         /* Check if any enabled pack provides custom portrait / L4 for this mod_id */
         GLuint custom_port = 0;
         bool has_custom_l4 = false;
-        if (mod_w[0]) {
+        if (has_mod_id) {
             for (int pi = 0; pi < g_loaded_pack_cnt; ++pi) {
-                wchar_t cf_dir[MAX_PATH], pp[MAX_PATH], pm[MAX_PATH];
-                swprintf(cf_dir, MAX_PATH, L"%ls\\custom_fighters\\%ls", g_loaded_pack_dirs[pi], mod_w);
+                char cf_dir[YYH_PATH_MAX], pp[YYH_PATH_MAX], pm[YYH_PATH_MAX];
+                snprintf(cf_dir, sizeof(cf_dir), "%s/custom_fighters/%s", g_loaded_pack_dirs[pi], mod_id);
                 if (!custom_port) {
-                    swprintf(pp, MAX_PATH, L"%ls\\portrait.png", cf_dir);
-                    custom_port = load_png_texture_opt_w(pp, 4, GL_CLAMP_TO_EDGE);
+                    snprintf(pp, sizeof(pp), "%s/portrait.png", cf_dir);
+                    custom_port = load_png_texture_opt(pp, 4, GL_CLAMP_TO_EDGE);
                 }
-                swprintf(pm, MAX_PATH, L"%ls\\l4_meta.bin", cf_dir);
-                FILE *tf = _wfopen(pm, L"rb");
+                snprintf(pm, sizeof(pm), "%s/l4_meta.bin", cf_dir);
+                FILE *tf = yyh_fopen_utf8(pm, "rb");
                 if (tf) { fclose(tf); has_custom_l4 = true; }
             }
         }
@@ -1859,23 +1990,23 @@ static void apply_custom_fighter_hd_packs(uint32_t patched_slot_mask) {
             }
             if (custom_port) {
                 g_tex_portrait[c] = custom_port;
-                printf("[YYH-HD] Custom Mod Portrait loaded: slot=%d mod_id=%s\n", c, g_ai.mod_id_utf8[c]);
+                printf("[YYH-HD] Custom Mod Portrait loaded: slot=%d mod_id=%s\n", c, mod_id);
             }
         }
 
         /* L4 Fighter: patched slots clear vanilla L4; custom_fighters/<mod_id>/ overrides dynamically! */
         if (is_patched || has_custom_l4) {
             l4_disable_all_for_bank(slot_bank);
-            if (mod_w[0]) {
-                static const wchar_t *cf_names[4] = {
-                    L"l4_meta.bin", L"p2_l4_meta.bin", L"p3_l4_meta.bin", L"p4_l4_meta.bin"
+            if (has_mod_id) {
+                static const char *cf_names[4] = {
+                    "l4_meta.bin", "p2_l4_meta.bin", "p3_l4_meta.bin", "p4_l4_meta.bin"
                 };
                 for (int pi = 0; pi < g_loaded_pack_cnt; ++pi) {
                     for (int ci = 0; ci < 4; ++ci) {
-                        wchar_t pm[MAX_PATH];
-                        swprintf(pm, MAX_PATH, L"%ls\\custom_fighters\\%ls\\%ls",
-                                 g_loaded_pack_dirs[pi], mod_w, cf_names[ci]);
-                        l4_load_char_meta_ex_w(pm, slot_bank, true, ci);
+                        char pm[YYH_PATH_MAX];
+                        snprintf(pm, sizeof(pm), "%s/custom_fighters/%s/%s",
+                                 g_loaded_pack_dirs[pi], mod_id, cf_names[ci]);
+                        l4_load_char_meta_ex(pm, slot_bank, true, ci);
                     }
                 }
             }
@@ -1897,10 +2028,7 @@ static void reload_hd_mod_packs(void) {
     g_mod_portrait_cnt = 0;
     for (int i = 0; i < g_l4_char_cnt; ++i) {
         for (int t = 0; t < g_l4_chars[i].tex_cnt; ++t) {
-            if (g_l4_chars[i].textures[t]) {
-                glDeleteTextures(1, &g_l4_chars[i].textures[t]);
-                g_l4_chars[i].textures[t] = 0;
-            }
+            l4_free_atlas(&g_l4_chars[i], t);
         }
     }
     memset(g_l4_chars, 0, sizeof(g_l4_chars));
@@ -2884,6 +3012,8 @@ typedef struct {
 static void l4_detect_all_fighters(const YYH_VdpState *vdp, const uint8_t pal_rgb[64][3],
                                    const FighterInfo fighters[4]) {
     memset(g_l4_draws, 0, sizeof(g_l4_draws));
+    memset(g_l4_skin_draws, 0, sizeof(g_l4_skin_draws));
+    memset(g_l4_sat_skin, 0, sizeof(g_l4_sat_skin));
     memset(g_l4_sat_replaced, 0, sizeof(g_l4_sat_replaced));
     memset(g_hd_insp, 0, sizeof(g_hd_insp));
     if (!vdp->work_ram) return;
@@ -3126,6 +3256,33 @@ static void l4_detect_all_fighters(const YYH_VdpState *vdp, const uint8_t pal_rg
         }
 
         if (matched && matched_idx >= 0) {
+            int layer = cb->pose_tex_idx[matched_idx];
+            const L4SkinAtlas *skin = &cb->skins[layer];
+            if (skin->rgba) {
+                /* Apply visual accents only on the fighter's opaque VDP pixels.
+                 * The native SAT continues to handle body shape and sprite priority. */
+                if (!(matched->u0 >= 0.0f && matched->v0 >= 0.0f &&
+                      matched->u1 <= 1.0f && matched->v1 <= 1.0f &&
+                      matched->u0 < matched->u1 && matched->v0 < matched->v1)) continue;
+                int u0 = (int)roundf(matched->u0 * skin->width);
+                int v0 = (int)roundf(matched->v0 * skin->height);
+                int u1 = (int)roundf(matched->u1 * skin->width);
+                int v1 = (int)roundf(matched->v1 * skin->height);
+                if (u1 - u0 != matched->md_w || v1 - v0 != matched->md_h ||
+                    fabsf(bw - matched->md_w * lane_sc) > 5.0f ||
+                    fabsf(bh - matched->md_h * lane_sc) > 5.0f) continue;
+                g_l4_skin_draws[s] = (L4SkinDraw){
+                    skin, u0, v0, u1 - u0, v1 - v0,
+                    px0 - L4_VOX, py0 - L4_VOY, bw, bh, flip_l, flip_v,
+                    1.0f - l4_compute_hit_flash(pal_rgb, pal_idx)
+                };
+                for (int i = 0; i < n_cands; ++i) {
+                    if (cands[i].keep) g_l4_sat_skin[cands[i].sat_idx] = (uint8_t)(s + 1);
+                }
+                g_hd_insp[s].l4_hit = true;
+                g_hd_insp[s].rom_idx = matched->rom_idx;
+                continue;
+            }
             g_hd_insp[s].l4_hit  = true;
             g_hd_insp[s].rom_idx = matched->rom_idx;
             for (int ci_k = 0; ci_k < n_cands; ++ci_k) {
@@ -3176,6 +3333,20 @@ static void l4_detect_all_fighters(const YYH_VdpState *vdp, const uint8_t pal_rg
     }
 }
 
+
+static void l4_blend_skin_pixel(const L4SkinDraw *draw, int x, int y, uint8_t rgb[3]) {
+    int dx = x - draw->x, dy = y - draw->y;
+    if (dx < 0 || dy < 0 || dx >= draw->md_w || dy >= draw->md_h) return;
+    if (draw->flip_x) dx = draw->md_w - 1 - dx;
+    if (draw->flip_y) dy = draw->md_h - 1 - dy;
+    int u = draw->u + ((2 * dx + 1) * draw->width) / (2 * draw->md_w);
+    int v = draw->v + ((2 * dy + 1) * draw->height) / (2 * draw->md_h);
+    const uint8_t *ink = draw->atlas->rgba + ((size_t)v * draw->atlas->width + u) * 4;
+    if (!ink[3]) return;
+    float alpha = (ink[3] / 255.0f) * draw->opacity;
+    for (int c = 0; c < 3; ++c)
+        rgb[c] = (uint8_t)(rgb[c] + (ink[c] - rgb[c]) * alpha + 0.5f);
+}
 
 /* Decode SAT sprites into:
  *   - g_sprite_rgba    (gameplay sprites: fighters, hit sparks, dust, projectiles)
@@ -3402,6 +3573,7 @@ static void decode_sprites_and_shadows(const YYH_VdpState *vdp, const uint8_t pa
                 }
             }
             uint8_t *target_buf = is_bg_pri0 ? g_bg_sprite_rgba : (is_ui_pri1 ? g_ui_sprite_rgba : g_sprite_rgba);
+            uint8_t skin_slot = g_l4_sat_skin[cur];
 
             bool sprite_uses_slot2_vpal = false;
             if (use_slot2_vpal && !is_bg_pri0 && pal == slot2_pal) {
@@ -3454,6 +3626,7 @@ static void decode_sprites_and_shadows(const YYH_VdpState *vdp, const uint8_t pa
                         dst[0] = rgb[0];
                         dst[1] = rgb[1];
                         dst[2] = rgb[2];
+                        if (skin_slot) l4_blend_skin_pixel(&g_l4_skin_draws[skin_slot - 1], dst_x, dst_y, dst);
                         dst[3] = 255;
                     }
                 }
@@ -5100,28 +5273,7 @@ static void present_fbo_to_window(int win_w, int win_h);
 
 /* Decode UTF-8 text into Unicode codepoints for our 22px HUD/OSD font atlas (uppercases ASCII a..z). */
 static int osd_utf8_to_cps(const char *utf8, uint32_t *out, int cap) {
-    if (!utf8 || !out || cap <= 1) return 0;
-    wchar_t wbuf[160];
-    int nw = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wbuf, 160);
-    if (nw <= 1) {
-        out[0] = 0;
-        return 0;
-    }
-    int k = 0;
-    for (int i = 0; i < nw - 1 && k + 1 < cap; ++i) {
-        uint32_t cp = (uint32_t)wbuf[i];
-        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < nw - 1) {
-            uint32_t lo = (uint32_t)wbuf[i + 1];
-            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
-                i++;
-            }
-        }
-        if (cp >= 'a' && cp <= 'z') cp = (cp - 'a') + 'A';
-        out[k++] = cp;
-    }
-    out[k] = 0;
-    return k;
+    return yyh_utf8_to_codepoints(utf8, out, cap, true);
 }
 
 static void osd_set_toast_utf8(const char *utf8, bool is_gold, int frames) {
@@ -5824,11 +5976,13 @@ static bool  g_net_victory_active = false;
 static float g_net_victory_sec    = 0.0f;
 static float g_net_victory_total  = 5.5f;
 
-/* Post-Match Abnormal Exit Notice Hold (desync / disconnect / handshake_timeout: 2.5s visual notice!) */
-static bool  g_net_notice_active  = false;
-static int   g_net_notice_kind    = 0; /* 1=desync, 2=disconnect, 3=handshake_timeout */
-static float g_net_notice_sec     = 0.0f;
-static float g_net_notice_total   = 2.5f;
+/* Post-Match Abnormal Exit Notice Hold (desync / disconnect / handshake_timeout / peer_left_bye: 2.5s visual notice!) */
+static bool     g_net_notice_active        = false;
+static int      g_net_notice_kind          = 0; /* 1=desync, 2=disconnect, 3=handshake_timeout, 4=peer_left_bye */
+static float    g_net_notice_sec           = 0.0f;
+static float    g_net_notice_total         = 2.5f;
+static uint64_t g_net_esc_confirm_until_us = 0;
+static bool     g_net_peer_left_bye        = false;
 
 static int net_seat_to_slot(int seat) {
     if (g_net.cfg.player_count == 2) return (seat == 0) ? 0 : 3;
@@ -6228,22 +6382,38 @@ static void render_netplay_hud_overlay(void) {
         }
 
         if (ease_in > 0.45f) {
+            bool is_en = (strcmp(g_net.cfg.lang, "en") == 0 || strcmp(g_ai.lang, "en") == 0);
             float ta = (ease_in - 0.45f) / 0.55f;
             uint32_t cps_buf[160];
             char utf_buf[256];
 
             /* Top Mode Ribbon */
-            snprintf(utf_buf, sizeof(utf_buf), "%s · 对局中止提示",
-                     is_rk ? "天梯排位赛" : "好友联机");
+            if (is_en) {
+                snprintf(utf_buf, sizeof(utf_buf), "%s · MATCH ABORTED",
+                         is_rk ? "RANKED MATCH" : "ONLINE ROOM");
+            } else {
+                snprintf(utf_buf, sizeof(utf_buf), "%s · 对局中止提示",
+                         is_rk ? "天梯排位赛" : "好友联机");
+            }
             osd_utf8_to_cps(utf_buf, cps_buf, 160);
             net_hud_draw_centered_cps_grad(cps_buf, 28, 640.0f, 274.0f, 0.90f, 0.90f,
                                            0.84f, 0.96f, 1.00f, 0.42f, 0.82f, 0.98f, ta, false);
 
             /* Main Reason Headline */
-            const char *headline = (g_net_notice_kind == 1)
-                ? "同步校验异常 · SYNC LOST"
-                : ((g_net_notice_kind == 2) ? "对手连接超时 · DISCONNECTED"
-                                            : "联机握手超时 · TIMEOUT");
+            const char *headline;
+            if (is_en) {
+                headline = (g_net_notice_kind == 1)
+                    ? "SYNC LOST · WRAM MISMATCH"
+                    : ((g_net_notice_kind == 2) ? "OPPONENT DISCONNECTED"
+                    : ((g_net_notice_kind == 4) ? "OPPONENT LEFT MATCH"
+                                                : "HANDSHAKE TIMEOUT"));
+            } else {
+                headline = (g_net_notice_kind == 1)
+                    ? "同步校验异常 · SYNC LOST"
+                    : ((g_net_notice_kind == 2) ? "对手连接超时 · DISCONNECTED"
+                    : ((g_net_notice_kind == 4) ? "对手已退出对局 · OPPONENT LEFT"
+                                                : "联机握手超时 · TIMEOUT"));
+            }
             osd_utf8_to_cps(headline, cps_buf, 160);
             if (is_desync) {
                 net_hud_draw_centered_cps_grad(cps_buf, 44, 640.0f, 344.0f, 1.04f, 1.04f,
@@ -6253,21 +6423,48 @@ static void render_netplay_hud_overlay(void) {
                                                1.00f, 0.98f, 0.84f, 1.00f, 0.66f, 0.14f, ta, true);
             }
 
-            /* Clear Chinese Explanation */
+            /* Clear Bilingual Explanation */
             if (g_net_notice_kind == 1) {
                 int df = (g_net.desync_frame >= 0) ? g_net.desync_frame : (g_net.confirmed_frame + 1);
-                snprintf(utf_buf, sizeof(utf_buf),
-                         is_rk ? "第 %d 帧 WRAM 校验偏移，本局已安全中止（天梯不扣分）"
-                               : "第 %d 帧 WRAM 校验偏移，本局已安全中止",
-                         df);
+                if (is_en) {
+                    snprintf(utf_buf, sizeof(utf_buf),
+                             is_rk ? "WRAM checksum diverged at frame %d. Match aborted safely (no ELO lost)."
+                                   : "WRAM checksum diverged at frame %d. Match aborted safely.",
+                             df);
+                } else {
+                    snprintf(utf_buf, sizeof(utf_buf),
+                             is_rk ? "第 %d 帧 WRAM 校验偏移，本局已安全中止（天梯不扣分）"
+                                   : "第 %d 帧 WRAM 校验偏移，本局已安全中止",
+                             df);
+                }
             } else if (g_net_notice_kind == 2) {
                 int to_s = g_net.cfg.disconnect_timeout_ms / 1000;
                 if (to_s < 1) to_s = 15;
-                snprintf(utf_buf, sizeof(utf_buf), "超过 %d 秒未收到对手数据包，对局已自动结束", to_s);
+                if (is_en) {
+                    snprintf(utf_buf, sizeof(utf_buf), "No packets received from opponent for %ds. Match ended.", to_s);
+                } else {
+                    snprintf(utf_buf, sizeof(utf_buf), "超过 %d 秒未收到对手数据包，对局已自动结束", to_s);
+                }
+            } else if (g_net_notice_kind == 4) {
+                if (is_en) {
+                    snprintf(utf_buf, sizeof(utf_buf),
+                             is_rk ? "Opponent exited the match early. Settling Ranked forfeit..."
+                                   : "Opponent left the match. Returning to lobby...");
+                } else {
+                    snprintf(utf_buf, sizeof(utf_buf),
+                             is_rk ? "对手已主动退出对局，正在向天梯结算判胜..."
+                                   : "对手已退出对局，即将返回大厅");
+                }
             } else {
-                snprintf(utf_buf, sizeof(utf_buf),
-                         is_rk ? "对手未能在 30 秒内完成初始帧同步，已取消本局（天梯不扣分）"
-                               : "对手未能在 30 秒内完成初始帧同步，已取消本局");
+                if (is_en) {
+                    snprintf(utf_buf, sizeof(utf_buf),
+                             is_rk ? "Opponent failed to complete initial sync within 30s (no ELO lost)."
+                                   : "Opponent failed to complete initial sync within 30s. Match cancelled.");
+                } else {
+                    snprintf(utf_buf, sizeof(utf_buf),
+                             is_rk ? "对手未能在 30 秒内完成初始帧同步，已取消本局（天梯不扣分）"
+                                   : "对手未能在 30 秒内完成初始帧同步，已取消本局");
+                }
             }
             osd_utf8_to_cps(utf_buf, cps_buf, 160);
             net_hud_draw_centered_cps_grad(cps_buf, 28, 640.0f, 404.0f, 0.92f, 0.92f,
@@ -6282,6 +6479,9 @@ static void render_netplay_hud_overlay(void) {
             } else if (g_net_notice_kind == 2) {
                 snprintf(utf_buf, sizeof(utf_buf), "CONFIRMED %dF   RTT %.0fMS   RB:%d   STATUS: DISCONNECT",
                          g_net.confirmed_frame + 1, avg_rtt, g_net.rollback_count);
+            } else if (g_net_notice_kind == 4) {
+                snprintf(utf_buf, sizeof(utf_buf), "CONFIRMED %dF   RTT %.0fMS   RB:%d   STATUS: OPPONENT LEFT",
+                         g_net.confirmed_frame + 1, avg_rtt, g_net.rollback_count);
             } else {
                 snprintf(utf_buf, sizeof(utf_buf), "CLOUD RELAY HANDSHAKE TIMEOUT   STATUS: CANCELLED");
             }
@@ -6290,7 +6490,11 @@ static void render_netplay_hud_overlay(void) {
 
             /* Countdown Prompt */
             float rem_f = fmaxf(0.0f, g_net_notice_total - g_net_notice_sec);
-            snprintf(utf_buf, sizeof(utf_buf), "按回车 / 空格 / ESC 立即返回大厅（%.1f 秒后自动退出）", rem_f);
+            if (is_en) {
+                snprintf(utf_buf, sizeof(utf_buf), "Press ENTER / SPACE / ESC to return to lobby (auto-exit in %.1fs)", rem_f);
+            } else {
+                snprintf(utf_buf, sizeof(utf_buf), "按回车 / 空格 / ESC 立即返回大厅（%.1f 秒后自动退出）", rem_f);
+            }
             osd_utf8_to_cps(utf_buf, cps_buf, 160);
             net_hud_draw_centered_cps_grad(cps_buf, 22, 640.0f, 500.0f, 0.88f, 0.88f,
                                            1.00f, 0.96f, 0.76f, 0.98f, 0.78f, 0.28f, ta, false);
@@ -6437,6 +6641,33 @@ static void render_netplay_hud_overlay(void) {
             }
         }
     }
+
+    /* ---- 5. Bottom-Center Double-Tap ESC Exit Confirmation Pill ---- */
+    if (g_net_esc_confirm_until_us > 0) {
+        uint64_t now_esc = net_now_us();
+        if (now_esc < g_net_esc_confirm_until_us) {
+            bool is_en = (strcmp(g_net.cfg.lang, "en") == 0 || strcmp(g_ai.lang, "en") == 0);
+            float rem_s = (float)(g_net_esc_confirm_until_us - now_esc) / 1000000.0f;
+            float alpha = (rem_s < 0.35f) ? (rem_s / 0.35f) : 1.0f;
+            const char *msg = is_en
+                ? (is_rk ? "Press ESC again to quit match (Ranked forfeit)" : "Press ESC again to quit match")
+                : (is_rk ? "再按一次 ESC 确认退出对局（排位中途退局将判负）" : "再按一次 ESC 确认退出对局");
+            uint32_t ecps[128];
+            osd_utf8_to_cps(msg, ecps, 128);
+            float tw = hud_measure_text_cps(ecps, 22) * 0.96f;
+            float pw = fmaxf(380.0f, tw + 56.0f);
+            float ph = 42.0f;
+            float px = 640.0f - pw * 0.5f;
+            float py = 682.0f;
+            hud_rect_solid(px - 2.0f, py - 2.0f, pw + 4.0f, ph + 4.0f, 0.03f, 0.02f, 0.05f, 0.92f * alpha);
+            hud_rect_solid(px, py, pw, ph, 0.14f, 0.05f, 0.08f, 0.88f * alpha);
+            hud_rect_solid(px, py, pw, 3.0f, 1.00f, 0.62f, 0.20f, 0.96f * alpha);
+            net_hud_draw_centered_cps_grad(ecps, 22, 640.0f, py + 29.0f, 0.96f, 0.96f,
+                                           1.00f, 0.97f, 0.82f, 1.00f, 0.72f, 0.24f, alpha, true);
+        } else {
+            g_net_esc_confirm_until_us = 0;
+        }
+    }
 }
 
 static void render_netplay_connecting_screen(SDL_Window *win, int init_w, int init_h, int dots) {
@@ -6466,7 +6697,7 @@ static void render_netplay_connecting_screen(SDL_Window *win, int init_w, int in
     net_hud_draw_centered_ascii_grad("PRESS ESC TO CANCEL", 22, 640.0f, 466.0f, 0.86f, 0.86f,
                                      0.72f, 0.80f, 0.94f, 0.56f, 0.64f, 0.80f, 0.90f, false);
     int ww = init_w, wh = init_h;
-    g_sdl.GetWindowSize(win, &ww, &wh);
+    get_gl_drawable_size(win, &ww, &wh);
     present_fbo_to_window(ww, wh);
     g_sdl.GL_SwapWindow(win);
 }
@@ -6552,13 +6783,31 @@ static void scan_controllers(void) {
 }
 
 static bool is_our_window_focused(void) {
+#ifdef _WIN32
     HWND fg = GetForegroundWindow();
     if (!fg) return false;
     DWORD pid = 0;
     GetWindowThreadProcessId(fg, &pid);
     return pid == GetCurrentProcessId();
+#else
+    return true;
+#endif
 }
 
+static void disable_foreground_window_ime(void) {
+#ifdef _WIN32
+    HWND hwnd = GetForegroundWindow();
+    if (!hwnd) return;
+    HMODULE imm = LoadLibraryW(L"imm32.dll");
+    if (!imm) return;
+    typedef HANDLE (WINAPI *ImmAssocFn)(HWND, HANDLE);
+    ImmAssocFn fn = (ImmAssocFn)GetProcAddress(imm, "ImmAssociateContext");
+    if (fn) fn(hwnd, NULL);
+    FreeLibrary(imm);
+#endif
+}
+
+#ifdef _WIN32
 static void disable_window_ime(HWND hwnd) {
     if (!hwnd) return;
     HMODULE imm = LoadLibraryW(L"imm32.dll");
@@ -6568,9 +6817,11 @@ static void disable_window_ime(HWND hwnd) {
     if (fn) fn(hwnd, NULL);
     FreeLibrary(imm);
 }
+#endif
 
 static inline bool key_is_down(const uint8_t *k, bool focused, int sc, int vk) {
     if (sc > 0 && sc < 512 && k[sc] != 0) return true;
+#ifdef _WIN32
     if (!focused || vk <= 0) return false;
     /* Guard GetAsyncKeyState fallback against Numpad-to-Nav VK aliasing (e.g. Numpad Enter -> VK_RETURN,
      * and Numpad 0..9/. with NumLock OFF -> VK_UP/DOWN/LEFT/RIGHT/INSERT/DELETE/HOME/END/PRIOR/NEXT). */
@@ -6586,6 +6837,11 @@ static inline bool key_is_down(const uint8_t *k, bool focused, int sc, int vk) {
     if (sc == 77                  && vk == VK_END    && k[89] != 0) return false; /* KP_1 */
     if (sc == 78                  && vk == VK_NEXT   && k[91] != 0) return false; /* KP_3 */
     return (GetAsyncKeyState(vk) & 0x8000) != 0;
+#else
+    (void)focused;
+    (void)vk;
+    return false;
+#endif
 }
 
 /* Neutral SOCD cleaner (Up+Down -> neither, Left+Right -> neither).
@@ -6600,6 +6856,23 @@ static inline uint16_t sanitize_md_socd(uint16_t m) {
     if ((m & lr) == lr) m = (uint16_t)(m & ~lr);
     return m;
 }
+
+#ifndef _WIN32
+#define VK_UP       0
+#define VK_DOWN     0
+#define VK_LEFT     0
+#define VK_RIGHT    0
+#define VK_RETURN   0
+#define VK_SPACE    0
+#define VK_NUMPAD0  0
+#define VK_NUMPAD1  0
+#define VK_NUMPAD2  0
+#define VK_NUMPAD3  0
+#define VK_NUMPAD4  0
+#define VK_NUMPAD5  0
+#define VK_NUMPAD6  0
+#define VK_RSHIFT   0
+#endif
 
 static uint16_t poll_kb_profile(const uint8_t *k, bool focused, int prof_idx, bool allow_arrow_alias) {
     uint16_t m = 0;
@@ -6616,7 +6889,7 @@ static uint16_t poll_kb_profile(const uint8_t *k, bool focused, int prof_idx, bo
                 for (int d = 0; d < 4; ++d) {
                     bool claimed = false;
                     for (int a = 0; a < ACT_COUNT; ++a) {
-                        if (a != arr_act[d] && (g_ai.kb_scancode[0][a] == arr_sc[d] || g_ai.kb_vk[0][a] == arr_vk[d])) {
+                        if (a != arr_act[d] && (g_ai.kb_scancode[0][a] == arr_sc[d] || (arr_vk[d] != 0 && g_ai.kb_vk[0][a] == arr_vk[d]))) {
                             claimed = true; break;
                         }
                     }
@@ -6825,7 +7098,7 @@ static void poll_inputs(void) {
 /* ============================================================================
  * Automated Live-OpenGL Verification Harness (--verify-all <ascii_out_dir>)
  * ==========================================================================*/
-static uint8_t *load_file_w(const wchar_t *path, size_t *out_sz);
+static uint8_t *load_file_u8(const char *path, size_t *out_sz);
 static void step_frames(int n, uint16_t p1_mask) {
     g_override_input = true;
     g_override_mask[0] = p1_mask;
@@ -6877,7 +7150,7 @@ static int run_verify_all(const char *out_dir) {
     if (!entered_battle) {
         /* Save diagnostic screenshot of wherever the menu is */
         char diag[512];
-        snprintf(diag, sizeof(diag), "%s\\verify_menu_diag.png", out_dir);
+        snprintf(diag, sizeof(diag), "%s/verify_menu_diag.png", out_dir);
         render_frame_to_fbo();
         save_scene_png(diag);
         printf("[VERIFY] Menu nav stopped before battle; saved %s\n", diag);
@@ -6896,7 +7169,7 @@ static int run_verify_all(const char *out_dir) {
     for (int m = 0; m < 3; ++m) {
         g_render_mode = m;
         render_frame_to_fbo();
-        snprintf(fn, sizeof(fn), "%s\\gl_%s.png", out_dir, mode_names[m]);
+        snprintf(fn, sizeof(fn), "%s/gl_%s.png", out_dir, mode_names[m]);
         save_scene_png(fn);
         printf("[VERIFY] Saved %s\n", fn);
     }
@@ -6913,10 +7186,10 @@ static int run_verify_all(const char *out_dir) {
         *(uint16_t *)(vdp.work_ram + 0x84BA) = 223;
         step_frames(36, 0);
         g_core.run(); render_frame_to_fbo();
-        snprintf(fn, sizeof(fn), "%s\\gl_super_badge_f0.png", out_dir);
+        snprintf(fn, sizeof(fn), "%s/gl_super_badge_f0.png", out_dir);
         save_scene_png(fn);
         g_core.run(); render_frame_to_fbo();
-        snprintf(fn, sizeof(fn), "%s\\gl_super_badge_f1.png", out_dir);
+        snprintf(fn, sizeof(fn), "%s/gl_super_badge_f1.png", out_dir);
         save_scene_png(fn);
         g_ai.enabled = false; g_ai.ai_p1 = false; g_ai.ai_p2 = false;
     }
@@ -6964,7 +7237,7 @@ static int run_verify_all(const char *out_dir) {
             step_frames(270, 0); /* Past 勝負/始め banners into clean live fight! */
             memset(g_shadow_slots, 0, sizeof(g_shadow_slots));
             for (int w = 0; w < 6; ++w) { g_core.run(); render_frame_to_fbo(); }
-            snprintf(fn, sizeof(fn), "%s\\gl_stage_%02d.png", out_dir, st);
+            snprintf(fn, sizeof(fn), "%s/gl_stage_%02d.png", out_dir, st);
             save_scene_png(fn);
             g_core.get_vdp_state(&vdp);
             printf("[VERIFY] Stage %02d (live RAM 0xA061=%d, nf=%d) -> %s\n",
@@ -6974,29 +7247,29 @@ static int run_verify_all(const char *out_dir) {
                 ram_write_u8(vdp.work_ram, 0xA10D, 4); /* Keep P2 idle during orbit verification */
                 step_frames(360, 0);
                 for (int w = 0; w < 4; ++w) { g_core.run(); render_frame_to_fbo(); }
-                snprintf(fn, sizeof(fn), "%s\\gl_stage_00_dawn.png", out_dir);
+                snprintf(fn, sizeof(fn), "%s/gl_stage_00_dawn.png", out_dir);
                 save_scene_png(fn);
                 g_render_mode = 2; render_frame_to_fbo();
-                snprintf(fn, sizeof(fn), "%s\\gl_stage_00_dawn_raw.png", out_dir);
+                snprintf(fn, sizeof(fn), "%s/gl_stage_00_dawn_raw.png", out_dir);
                 save_scene_png(fn);
                 g_render_mode = 0;
 
                 step_frames(1100, 0);
                 for (int w = 0; w < 4; ++w) { g_core.run(); render_frame_to_fbo(); }
-                snprintf(fn, sizeof(fn), "%s\\gl_stage_00_noon.png", out_dir);
+                snprintf(fn, sizeof(fn), "%s/gl_stage_00_noon.png", out_dir);
                 save_scene_png(fn);
                 printf("[VERIFY] Stage 00 orbit dawn/noon verified!\n");
             }
             if (st == 4) {
                 /* Capture Stage 04 analytical 3D dynamic CRAM pulse + perspective camera motion vs raw MD! */
                 g_render_mode = 2; render_frame_to_fbo();
-                snprintf(fn, sizeof(fn), "%s\\gl_stage_04_raw.png", out_dir);
+                snprintf(fn, sizeof(fn), "%s/gl_stage_04_raw.png", out_dir);
                 save_scene_png(fn);
                 g_render_mode = 0;
                 for (int k = 0; k < 3; ++k) {
                     step_frames(12, (uint16_t)(1u << RETRO_DEVICE_ID_JOYPAD_RIGHT));
                     render_frame_to_fbo();
-                    snprintf(fn, sizeof(fn), "%s\\gl_stage_04_dyn_%d.png", out_dir, k);
+                    snprintf(fn, sizeof(fn), "%s/gl_stage_04_dyn_%d.png", out_dir, k);
                     save_scene_png(fn);
                 }
                 printf("[VERIFY] Stage 04 dynamic analytical 3D + CRAM pulse verified!\n");
@@ -7018,10 +7291,10 @@ static int run_verify_all(const char *out_dir) {
                     if (sva < min_vsa) {
                         min_vsa = sva;
                         render_frame_to_fbo();
-                        snprintf(fn, sizeof(fn), "%s\\gl_stage_10_highjump.png", out_dir);
+                        snprintf(fn, sizeof(fn), "%s/gl_stage_10_highjump.png", out_dir);
                         save_scene_png(fn);
                         g_render_mode = 2; render_frame_to_fbo();
-                        snprintf(fn, sizeof(fn), "%s\\gl_stage_10_highjump_raw.png", out_dir);
+                        snprintf(fn, sizeof(fn), "%s/gl_stage_10_highjump_raw.png", out_dir);
                         save_scene_png(fn);
                         g_render_mode = 0;
                     }
@@ -7056,16 +7329,16 @@ static int run_verify_all(const char *out_dir) {
             step_frames(270, 0);
             memset(g_shadow_slots, 0, sizeof(g_shadow_slots));
             for (int w = 0; w < 6; ++w) { g_core.run(); render_frame_to_fbo(); }
-            snprintf(fn, sizeof(fn), "%s\\gl_chars_%02d_%02d.png", out_dir, c1, c2);
+            snprintf(fn, sizeof(fn), "%s/gl_chars_%02d_%02d.png", out_dir, c1, c2);
             save_scene_png(fn);
             printf("[VERIFY] Chars (%02d vs %02d, nf=%d) -> %s\n", c1, c2, parse_fighters(vdp.work_ram, fi), fn);
         }
         /* 3. Verify 4P (2v2) Multiplayer Procedural/Mod HUD if build_4p_2h.gpgxstate exists */
         {
-            wchar_t p4_w[MAX_PATH];
-            swprintf(p4_w, MAX_PATH, L"%ls\\states\\build_4p_2h.gpgxstate", g_client_dir);
+            char p4_u8[YYH_PATH_MAX];
+            snprintf(p4_u8, sizeof(p4_u8), "%s/states/build_4p_2h.gpgxstate", g_client_dir);
             size_t st4_sz = 0;
-            uint8_t *st4 = load_file_w(p4_w, &st4_sz);
+            uint8_t *st4 = load_file_u8(p4_u8, &st4_sz);
             if (st4 && st4_sz == g_savestate_sz) {
                 g_core.unserialize(st4, st4_sz);
                 g_core.get_vdp_state(&vdp);
@@ -7086,7 +7359,7 @@ static int run_verify_all(const char *out_dir) {
                 step_frames(290, 0);
                 memset(g_shadow_slots, 0, sizeof(g_shadow_slots));
                 for (int w = 0; w < 6; ++w) { g_core.run(); render_frame_to_fbo(); }
-                snprintf(fn, sizeof(fn), "%s\\gl_4p_2v2.png", out_dir);
+                snprintf(fn, sizeof(fn), "%s/gl_4p_2v2.png", out_dir);
                 save_scene_png(fn);
                 g_core.get_vdp_state(&vdp);
                 printf("[VERIFY] 4P 2v2 HUD (nf=%d) -> %s\n", parse_fighters(vdp.work_ram, fi), fn);
@@ -7121,15 +7394,15 @@ static void bs_tap_p(int port, int act_bit, int wait) {
 static void bs_tap1(int act_bit, int wait) { bs_tap_p(0, act_bit, wait); }
 static void bs_tap2(int act_bit, int wait) { bs_tap_p(1, act_bit, wait); }
 
-static bool save_buf_w(const wchar_t *path, const void *data, size_t sz) {
-    FILE *f = _wfopen(path, L"wb");
+static bool save_buf_u8(const char *path, const void *data, size_t sz) {
+    FILE *f = yyh_fopen_utf8(path, "wb");
     if (!f) return false;
     bool ok = (fwrite(data, 1, sz, f) == sz);
     fclose(f);
     return ok;
 }
 
-static bool bs_confirm_stage_and_save(const wchar_t *out_w, int expect_slots) {
+static bool bs_confirm_stage_and_save(const char *out_u8, int expect_slots) {
     YYH_VdpState vdp;
     bs_step2(5, (uint16_t)(1u << ACT_START), 0);
     for (int f = 0; f < 90; ++f) {
@@ -7149,7 +7422,7 @@ static bool bs_confirm_stage_and_save(const wchar_t *out_w, int expect_slots) {
                 bs_step2(3, 0, 0);
                 uint8_t *tmp = (uint8_t *)malloc(g_savestate_sz);
                 if (!tmp) return false;
-                bool ok = g_core.serialize(tmp, g_savestate_sz) && save_buf_w(out_w, tmp, g_savestate_sz);
+                bool ok = g_core.serialize(tmp, g_savestate_sz) && save_buf_u8(out_u8, tmp, g_savestate_sz);
                 free(tmp);
                 return ok;
             }
@@ -7161,33 +7434,35 @@ static bool bs_confirm_stage_and_save(const wchar_t *out_w, int expect_slots) {
 static bool ai_ensure_builder_state(void) {
     if (g_ai.compat_manual || g_savestate_sz == 0) return true;
 
-    wchar_t dir_w[MAX_PATH];
-    if (g_ai.state_dir_utf8[0])
-        MultiByteToWideChar(CP_UTF8, 0, g_ai.state_dir_utf8, -1, dir_w, MAX_PATH);
-    else
-        swprintf(dir_w, MAX_PATH, L"%ls\\states", g_client_dir);
-    CreateDirectoryW(dir_w, NULL);
+    char dir_u8[YYH_PATH_MAX];
+    if (g_ai.state_dir_utf8[0]) {
+        strncpy(dir_u8, g_ai.state_dir_utf8, sizeof(dir_u8) - 1);
+        dir_u8[sizeof(dir_u8) - 1] = '\0';
+    } else {
+        snprintf(dir_u8, sizeof(dir_u8), "%s/states", g_client_dir);
+    }
+    yyh_mkdir_utf8(dir_u8);
 
     bool use_tp = g_ai.flexible_roster || (g_ai.rec_ports == 4) || !g_ai.replay_mode;
     bool is_2p_mode = (strcmp(g_ai.mode, "1v1") == 0 || strcmp(g_ai.mode, "ai_vs_ai") == 0);
-    const wchar_t *target_fn = L"build_2p.gpgxstate";
+    const char *target_fn = "build_2p.gpgxstate";
     if (use_tp) {
-        target_fn = is_2p_mode ? L"build_2p_tp.gpgxstate" : L"build_4p_tp.gpgxstate";
+        target_fn = is_2p_mode ? "build_2p_tp.gpgxstate" : "build_4p_tp.gpgxstate";
     } else {
-        if (strcmp(g_ai.mode, "2v2") == 0)      target_fn = L"build_4p_2h.gpgxstate";
-        else if (strcmp(g_ai.mode, "1v3") == 0) target_fn = L"build_4p_1h.gpgxstate";
+        if (strcmp(g_ai.mode, "2v2") == 0)      target_fn = "build_4p_2h.gpgxstate";
+        else if (strcmp(g_ai.mode, "1v3") == 0) target_fn = "build_4p_1h.gpgxstate";
     }
 
-    wchar_t p_2p[MAX_PATH], p_4p1[MAX_PATH], p_4p2[MAX_PATH], p_tgt[MAX_PATH];
-    wchar_t p_2p_tp[MAX_PATH], p_4p_tp[MAX_PATH];
-    swprintf(p_2p,    MAX_PATH, L"%ls\\build_2p.gpgxstate",    dir_w);
-    swprintf(p_4p1,   MAX_PATH, L"%ls\\build_4p_1h.gpgxstate", dir_w);
-    swprintf(p_4p2,   MAX_PATH, L"%ls\\build_4p_2h.gpgxstate", dir_w);
-    swprintf(p_2p_tp, MAX_PATH, L"%ls\\build_2p_tp.gpgxstate", dir_w);
-    swprintf(p_4p_tp, MAX_PATH, L"%ls\\build_4p_tp.gpgxstate", dir_w);
-    swprintf(p_tgt,   MAX_PATH, L"%ls\\%ls", dir_w, target_fn);
+    char p_2p[YYH_PATH_MAX], p_4p1[YYH_PATH_MAX], p_4p2[YYH_PATH_MAX], p_tgt[YYH_PATH_MAX];
+    char p_2p_tp[YYH_PATH_MAX], p_4p_tp[YYH_PATH_MAX];
+    snprintf(p_2p,    sizeof(p_2p),    "%s/build_2p.gpgxstate",    dir_u8);
+    snprintf(p_4p1,   sizeof(p_4p1),   "%s/build_4p_1h.gpgxstate", dir_u8);
+    snprintf(p_4p2,   sizeof(p_4p2),   "%s/build_4p_2h.gpgxstate", dir_u8);
+    snprintf(p_2p_tp, sizeof(p_2p_tp), "%s/build_2p_tp.gpgxstate", dir_u8);
+    snprintf(p_4p_tp, sizeof(p_4p_tp), "%s/build_4p_tp.gpgxstate", dir_u8);
+    snprintf(p_tgt,   sizeof(p_tgt),   "%s/%s", dir_u8, target_fn);
 
-    FILE *chk = _wfopen(p_tgt, L"rb");
+    FILE *chk = yyh_fopen_utf8(p_tgt, "rb");
     if (!chk) {
         printf("[YYH-HD] First-run native GPGX match-builder bootstrap (~0.4s)...\n");
         bool prev_mute = g_mute_audio;
@@ -7262,7 +7537,7 @@ static bool ai_ensure_builder_state(void) {
         fclose(chk);
     }
 
-    FILE *f = _wfopen(p_tgt, L"rb");
+    FILE *f = yyh_fopen_utf8(p_tgt, "rb");
     if (!f) return false;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -7972,17 +8247,19 @@ static bool ai_tick_before_run(void) {
                 inf_mode = (tcounts[teams[0]] == 1) ? "1v3" : (tcounts[teams[0]] == 2 ? "2v2" : "ffa");
             uint8_t st = ram_u8(vdp.work_ram, 0xA061);
 
-            wchar_t tmp_dir_w[MAX_PATH], st_path_w[MAX_PATH];
-            GetTempPathW(MAX_PATH, tmp_dir_w);
-            swprintf(st_path_w, MAX_PATH, L"%lsyyh_hd_auto_start.gpgxstate", tmp_dir_w);
+            char tmp_dir_u8[YYH_PATH_MAX], st_path_u8[YYH_PATH_MAX];
             bool saved_st = false;
-            if (g_savestate_buf && g_core.serialize(g_savestate_buf, g_savestate_sz))
-                saved_st = save_buf_w(st_path_w, g_savestate_buf, g_savestate_sz);
+            if (yyh_get_temp_dir_utf8(tmp_dir_u8, sizeof(tmp_dir_u8))) {
+                snprintf(st_path_u8, sizeof(st_path_u8), "%syyh_hd_auto_start.gpgxstate", tmp_dir_u8);
+                if (g_savestate_buf && g_core.serialize(g_savestate_buf, g_savestate_sz))
+                    saved_st = save_buf_u8(st_path_u8, g_savestate_buf, g_savestate_sz);
+            }
 
-            char sf_fwd[MAX_PATH * 3];
+            char sf_fwd[YYH_PATH_MAX];
             sf_fwd[0] = '\0';
             if (saved_st) {
-                WideCharToMultiByte(CP_UTF8, 0, st_path_w, -1, sf_fwd, (int)sizeof(sf_fwd), NULL, NULL);
+                strncpy(sf_fwd, st_path_u8, sizeof(sf_fwd) - 1);
+                sf_fwd[sizeof(sf_fwd) - 1] = '\0';
                 for (char *q = sf_fwd; *q; ++q) if (*q == '\\') *q = '/';
             }
 
@@ -8163,13 +8440,11 @@ static bool ai_tick_after_run(void) {
     return true;
 }
 
-static uint8_t *load_file_w(const wchar_t *path, size_t *out_sz);
+static uint8_t *load_file_u8(const char *path, size_t *out_sz);
 
 static int run_replay_player(SDL_Window *win, int init_w, int init_h, double target_fps, bool headless_run) {
-    wchar_t rep_w[MAX_PATH];
-    MultiByteToWideChar(CP_UTF8, 0, g_ai.replay_file_utf8, -1, rep_w, MAX_PATH);
     size_t raw_sz = 0;
-    uint8_t *raw = load_file_w(rep_w, &raw_sz);
+    uint8_t *raw = load_file_u8(g_ai.replay_file_utf8, &raw_sz);
     size_t stride = (g_ai.rec_ports == 4) ? 8u : 4u;
     if (!raw || raw_sz < stride) {
         fprintf(stderr, "[YYH-HD] Failed loading replay file: %s\n", g_ai.replay_file_utf8);
@@ -8182,9 +8457,7 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
     size_t   start_state_sz = 0;
     bool use_start_state = false;
     if (g_ai.replay_start_state_utf8[0]) {
-        wchar_t sw[MAX_PATH];
-        MultiByteToWideChar(CP_UTF8, 0, g_ai.replay_start_state_utf8, -1, sw, MAX_PATH);
-        start_state = load_file_w(sw, &start_state_sz);
+        start_state = load_file_u8(g_ai.replay_start_state_utf8, &start_state_sz);
         if (start_state && start_state_sz > 0) use_start_state = true;
     }
     if (!use_start_state) {
@@ -8218,28 +8491,30 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
     } while (0)
 
     /* Optional offline 60fps 1280x768 RGB24->ffmpeg + raw PCM stereo capture (zero overhead when unset) */
-    const wchar_t *cap_vid_w = _wgetenv(L"YYH_CAPTURE_VIDEO_OUT");
-    const wchar_t *cap_aud_w = _wgetenv(L"YYH_CAPTURE_AUDIO_OUT");
+    char cap_vid_u8[YYH_PATH_MAX] = { 0 };
+    char cap_aud_u8[YYH_PATH_MAX] = { 0 };
+    bool has_cap_vid = yyh_getenv_utf8("YYH_CAPTURE_VIDEO_OUT", cap_vid_u8, sizeof(cap_vid_u8));
+    bool has_cap_aud = yyh_getenv_utf8("YYH_CAPTURE_AUDIO_OUT", cap_aud_u8, sizeof(cap_aud_u8));
     FILE *cap_vid_pipe = NULL;
     uint8_t *cap_rgb = NULL;
     g_cap_active = false;
     g_cap_audio_frames = 0;
-    if (cap_vid_w && cap_vid_w[0]) {
-        wchar_t wcmd[2048];
-        swprintf(wcmd, 2048,
-                 L"ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s %dx%d -r %.6f -i - "
-                 L"-vf vflip -c:v libx264 -preset fast -crf 17 -pix_fmt yuv420p \"%ls\"",
-                 VIRT_W, VIRT_H, target_fps, cap_vid_w);
-        cap_vid_pipe = _wpopen(wcmd, L"wb");
+    if (has_cap_vid) {
+        char cmd_u8[2048];
+        snprintf(cmd_u8, sizeof(cmd_u8),
+                 "ffmpeg -y -loglevel error -f rawvideo -pix_fmt rgb24 -s %dx%d -r %.6f -i - "
+                 "-vf vflip -c:v libx264 -preset fast -crf 17 -pix_fmt yuv420p \"%s\"",
+                 VIRT_W, VIRT_H, target_fps, cap_vid_u8);
+        cap_vid_pipe = yyh_popen_write_utf8(cmd_u8);
         if (cap_vid_pipe) {
             cap_rgb = (uint8_t *)malloc((size_t)VIRT_W * VIRT_H * 3);
-            fwprintf(stderr, L"[YYH-CAP] Piping %dx%d @ %.6f fps -> %ls\n", VIRT_W, VIRT_H, target_fps, cap_vid_w);
+            fprintf(stderr, "[YYH-CAP] Piping %dx%d @ %.6f fps -> %s\n", VIRT_W, VIRT_H, target_fps, cap_vid_u8);
         } else {
             fprintf(stderr, "[YYH-CAP] Failed to open ffmpeg pipe!\n");
         }
     }
-    if (cap_aud_w && cap_aud_w[0]) {
-        g_cap_pcm = _wfopen(cap_aud_w, L"wb");
+    if (has_cap_aud) {
+        g_cap_pcm = yyh_fopen_utf8(cap_aud_u8, "wb");
     }
 
     REPLAY_RESTART();
@@ -8417,7 +8692,7 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
                     int nf = 0, teams = 0;
                     g_core.get_vdp_state(&vdp);
                     ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &teams);
-                    FILE *vf = fopen_utf8_or_acp(g_ai.replay_verify_out_utf8, L"wb");
+                    FILE *vf = fopen_utf8_or_acp(g_ai.replay_verify_out_utf8, "wb");
                     if (vf) {
                         fprintf(vf,
                                 "{\"total_frames\":%zu,\"fighters\":[%s],\"l4_hits\":[%s,%s,%s,%s],\"stage_mod\":%s,"
@@ -8452,7 +8727,7 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
             render_frame_to_fbo();
             if (!headless_run) {
                 int ww = init_w, wh = init_h;
-                g_sdl.GetWindowSize(win, &ww, &wh);
+                get_gl_drawable_size(win, &ww, &wh);
                 present_fbo_to_window(ww, wh);
                 g_sdl.GL_SwapWindow(win);
             }
@@ -8495,16 +8770,16 @@ static int run_replay_player(SDL_Window *win, int init_w, int init_h, double tar
     #undef REPLAY_RESTART
     g_cap_active = false;
     if (cap_vid_pipe) {
-        _pclose(cap_vid_pipe);
+        yyh_pclose(cap_vid_pipe);
         cap_vid_pipe = NULL;
     }
     if (g_cap_pcm) {
         fclose(g_cap_pcm);
         g_cap_pcm = NULL;
-        if (cap_aud_w && cap_aud_w[0]) {
-            wchar_t hz_w[MAX_PATH + 16];
-            swprintf(hz_w, MAX_PATH + 16, L"%ls.hz", cap_aud_w);
-            FILE *hzf = _wfopen(hz_w, L"wb");
+        if (has_cap_aud) {
+            char hz_u8[YYH_PATH_MAX + 16];
+            snprintf(hz_u8, sizeof(hz_u8), "%s.hz", cap_aud_u8);
+            FILE *hzf = yyh_fopen_utf8(hz_u8, "wb");
             if (hzf) {
                 fprintf(hzf, "%d %.6f %zu %zu %d\n", g_cap_audio_hz, target_fps, idx, g_cap_audio_frames, drop_cnt);
                 fclose(hzf);
@@ -8585,9 +8860,9 @@ static bool net_build_round_state(void) {
     /* Configure g_ai deterministically from g_net.cfg — ZERO rand() or local clock dependence! */
     strncpy(g_ai.mode, g_net.cfg.mode, sizeof(g_ai.mode) - 1);
     g_ai.flexible_roster = true;
-    g_ai.rec_ports = (g_net.cfg.player_count == 2) ? 4 : 4;
-    bool use_rom_cpu = (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI && g_net.cfg.rom_cpu_diff >= 0);
-    g_ai.rom_diff = use_rom_cpu ? g_net.cfg.rom_cpu_diff : 6;
+    g_ai.rec_ports = 4;
+    bool has_rom_cpu = (g_net.cfg.rom_cpu_mask != 0);
+    g_ai.rom_diff = (has_rom_cpu && g_net.cfg.rom_cpu_diff >= 0) ? g_net.cfg.rom_cpu_diff : 6;
     g_ai.stage = g_net.cfg.stage;
     g_ai.record_replay = false;
     g_ai.s0 = g_net.cfg.slots[0];
@@ -8601,20 +8876,32 @@ static bool net_build_round_state(void) {
         g_ai.ai_port[s] = false;
     }
     if (g_net.cfg.player_count == 2) {
-        g_ai.slot_brain[0] = BRAIN_HUMAN; g_ai.slot_pad_port[0] = 0;
-        if (use_rom_cpu) {
+        if (net_is_rom_cpu_seat(0)) {
+            g_ai.slot_brain[0] = BRAIN_ROM_CPU; g_ai.slot_pad_port[0] = -1;
+        } else {
+            g_ai.slot_brain[0] = BRAIN_HUMAN;   g_ai.slot_pad_port[0] = 0;
+        }
+        if (net_is_rom_cpu_seat(1)) {
             g_ai.slot_brain[3] = BRAIN_ROM_CPU; g_ai.slot_pad_port[3] = -1;
         } else {
-            g_ai.slot_brain[3] = BRAIN_HUMAN; g_ai.slot_pad_port[3] = 1;
+            g_ai.slot_brain[3] = BRAIN_HUMAN;   g_ai.slot_pad_port[3] = 1;
         }
         if (g_ai.slot_team[0] <= 0) g_ai.slot_team[0] = 1;
         if (g_ai.slot_team[3] <= 0) g_ai.slot_team[3] = 4;
     } else {
         for (int s = 0; s < 4; ++s) {
-            g_ai.slot_brain[s] = BRAIN_HUMAN;
-            g_ai.slot_pad_port[s] = s;
-            if (g_ai.slot_team[s] <= 0)
-                g_ai.slot_team[s] = (strcmp(g_net.cfg.mode, "ffa") == 0) ? (s + 1) : ((s < 2) ? 1 : 2);
+            if (net_is_rom_cpu_seat(s)) {
+                g_ai.slot_brain[s] = BRAIN_ROM_CPU;
+                g_ai.slot_pad_port[s] = -1;
+            } else {
+                g_ai.slot_brain[s] = BRAIN_HUMAN;
+                g_ai.slot_pad_port[s] = s;
+            }
+            if (g_ai.slot_team[s] <= 0) {
+                if (strcmp(g_net.cfg.mode, "ffa") == 0) g_ai.slot_team[s] = s + 1;
+                else if (strcmp(g_net.cfg.mode, "1v3") == 0) g_ai.slot_team[s] = (s == 0) ? 1 : 2;
+                else g_ai.slot_team[s] = (s < 2) ? 1 : 2;
+            }
         }
     }
     if (!g_ai.builder_state_buf) {
@@ -8697,14 +8984,19 @@ static void net_step_one_frame(int32_t frame, bool is_rollback_frame, bool headl
 
     uint16_t masks[4] = { 0, 0, 0, 0 };
     for (int p = 0; p < g_net.cfg.player_count; ++p) {
-        masks[p] = fi->confirmed[p] ? fi->input[p] : net_predict_input(frame, p);
+        if (net_is_rom_cpu_seat(p)) {
+            masks[p] = 0u;
+        } else {
+            masks[p] = fi->confirmed[p] ? fi->input[p] : net_predict_input(frame, p);
+        }
         fi->sim_input[p] = masks[p];
     }
 
-    /* Deterministic slot control & team lock (first 24 frames in PvP rollback; continuous in Local-AI Ranked-PvE) */
+    /* Deterministic slot control & team lock (first 24 frames in PvP rollback; continuous if ROM CPU active or Local-AI) */
     YYH_VdpState vdp;
     g_core.get_vdp_state(&vdp);
-    bool enforce_ctrl = (g_net.round_frame < 24) || (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI);
+    bool has_rom_cpu = (g_net.cfg.rom_cpu_mask != 0);
+    bool enforce_ctrl = (g_net.round_frame < 24) || (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI) || has_rom_cpu;
     if (vdp.work_ram && enforce_ctrl) {
         static const uint32_t SB[4] = { 0x8400, 0x8800, 0x8C00, 0x9000 };
         for (int s = 0; s < 4; ++s) {
@@ -8716,7 +9008,7 @@ static void net_step_one_frame(int32_t frame, bool is_rollback_frame, bool headl
             if (g_net.round_frame < 24 && g_net.cfg.player_count == 4 && g_ai.slot_team[s] > 0)
                 ram_write_u8(vdp.work_ram, SB[s] + 0x6F, (uint8_t)g_ai.slot_team[s]);
         }
-        if (g_net.cfg.transport == NET_TRANSPORT_LOCAL_AI && g_net.cfg.rom_cpu_diff >= 0) {
+        if (has_rom_cpu && g_net.cfg.rom_cpu_diff >= 0) {
             if (ram_u8(vdp.work_ram, 0xFF13) != (uint8_t)g_net.cfg.rom_cpu_diff)
                 ram_write_u8(vdp.work_ram, 0xFF13, (uint8_t)g_net.cfg.rom_cpu_diff);
         }
@@ -8800,60 +9092,21 @@ static bool net_ai_send_recv_retry(const char *payload, char *resp, int resp_cap
         if (!net_ai_reconnect(false)) return false;
     }
     if (ai_send_recv(payload, resp, resp_cap)) return true;
-    int werr = WSAGetLastError();
-    fprintf(stderr, "[YYH-NET] AI Bridge I/O failed (wsa=%d) — reconnecting 127.0.0.1:%d...\n",
+    int werr = yyh_sock_last_error();
+    fprintf(stderr, "[YYH-NET] AI Bridge I/O failed (err=%d) — reconnecting 127.0.0.1:%d...\n",
             werr, g_net.cfg.ai_port);
     g_net.ai_connected = false;
     if (!net_ai_reconnect(true)) return false;
     if (ai_send_recv(payload, resp, resp_cap)) return true;
-    fprintf(stderr, "[YYH-NET] AI Bridge retry failed after reconnect (wsa=%d); will keep retrying.\n",
-            WSAGetLastError());
+    fprintf(stderr, "[YYH-NET] AI Bridge retry failed after reconnect (err=%d); will keep retrying.\n",
+            yyh_sock_last_error());
     ai_socket_drop_conn();
     g_net.ai_connected = false;
     return false;
 }
 
-static uint16_t net_poll_local_input(int32_t target_frame) {
-    if (g_net.cfg.local_seat < 0) return 0u;
-    if (!g_net.cfg.ranked && g_net.ai_bridge_wanted) {
-        YYH_VdpState vdp;
-        g_core.get_vdp_state(&vdp);
-        if (yyh_is_game_paused(vdp.work_ram)) {
-            g_net.ai_q_idx = 4;
-            memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
-            return 0u;
-        }
-        if (g_net.ai_q_idx >= 4) {
-            char f_json[2048], o_json[2048], payload[5120], resp[1024];
-            int nf = 0, alive_teams = 0;
-            ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &alive_teams);
-            if (nf >= 2 && alive_teams >= 2) {
-                int s = g_net.cfg.local_seat;
-                bool ai_p1 = (s == 0);
-                bool ai_p2 = (s == 1);
-                snprintf(payload, sizeof(payload),
-                         "{\"type\":\"step\",\"frame\":%d,\"ai_p1\":%s,\"ai_p2\":%s,"
-                         "\"ai_ports\":[%s,%s,%s,%s],\"rec\":[],\"fighters\":[%s],\"objects\":[%s]}",
-                         target_frame,
-                         ai_p1 ? "true" : "false", ai_p2 ? "true" : "false",
-                         (s == 0) ? "true" : "false", (s == 1) ? "true" : "false",
-                         (s == 2) ? "true" : "false", (s == 3) ? "true" : "false",
-                         f_json, o_json);
-                if (net_ai_send_recv_retry(payload, resp, sizeof(resp))) {
-                    static const char *PKEYS[4] = { "p1", "p2", "p3", "p4" };
-                    if (!ai_parse_int4(resp, PKEYS[s & 3], g_net.ai_q)) {
-                        memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
-                    }
-                    g_net.ai_q_idx = 0;
-                } else {
-                    return 0u;
-                }
-            } else {
-                return 0u;
-            }
-        }
-        return sanitize_md_socd(g_net.ai_q[g_net.ai_q_idx++]);
-    }
+static uint16_t net_poll_local_human_input(int32_t target_frame) {
+    if (!net_is_local_human_seat(g_net.cfg.local_seat)) return 0u;
     if (strcmp(g_net.cfg.auto_script, "none") != 0 && g_net.cfg.auto_script[0] != '\0') {
         return sanitize_md_socd(net_auto_script_input(target_frame, g_net.cfg.local_seat));
     }
@@ -8867,39 +9120,67 @@ static uint16_t net_poll_local_input(int32_t target_frame) {
     return sanitize_md_socd((uint16_t)(kb1 | pad_any));
 }
 
-static uint16_t net_poll_local_ai_seat1(int32_t target_frame) {
-    if (!g_net.ai_bridge_wanted) return 0u;
+/* Batch-poll ALL Host-driven Neural AI seats in ONE TCP round-trip per 4 frames! */
+static void net_poll_all_local_ai_seats(int32_t target_frame, uint16_t out_masks[YYH_NET_MAX_PLAYERS]) {
+    memset(out_masks, 0, sizeof(uint16_t) * YYH_NET_MAX_PLAYERS);
+    if (!g_net.ai_bridge_wanted || g_net.cfg.local_ai_mask == 0) return;
     YYH_VdpState vdp;
     g_core.get_vdp_state(&vdp);
-    /* In-game PAUSE (0xFFF550 bit 7): skip AI TCP polling & freeze neural state so long pauses
-     * neither distort GRU/round-clock features nor hit loopback socket timeouts during OS sleep/standby. */
+    /* In-game PAUSE (0xFFF550 bit 7): skip AI TCP polling & freeze neural state */
     if (yyh_is_game_paused(vdp.work_ram)) {
         g_net.ai_q_idx = 4;
         memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
-        return 0u;
+        return;
     }
     if (g_net.ai_q_idx >= 4) {
-        char f_json[2048], o_json[2048], payload[5120], resp[1024];
+        char f_json[2048], o_json[2048], payload[5120], resp[1536];
         int nf = 0, alive_teams = 0;
         ai_read_battle_json(&vdp, f_json, sizeof(f_json), o_json, sizeof(o_json), &nf, &alive_teams);
         if (nf >= 2 && alive_teams >= 2) {
+            bool ap[4] = {
+                net_is_local_ai_seat(0), net_is_local_ai_seat(1),
+                net_is_local_ai_seat(2), net_is_local_ai_seat(3)
+            };
+            int pslots[4] = {
+                net_seat_to_slot(0), net_seat_to_slot(1),
+                (g_net.cfg.player_count == 4) ? 2 : -1,
+                (g_net.cfg.player_count == 4) ? 3 : -1
+            };
             snprintf(payload, sizeof(payload),
-                     "{\"type\":\"step\",\"frame\":%d,\"ai_p1\":false,\"ai_p2\":true,"
-                     "\"ai_ports\":[false,true,false,false],\"rec\":[],\"fighters\":[%s],\"objects\":[%s]}",
-                     target_frame, f_json, o_json);
+                     "{\"type\":\"step\",\"frame\":%d,\"ai_p1\":%s,\"ai_p2\":%s,"
+                     "\"ai_ports\":[%s,%s,%s,%s],\"port_slots\":[%d,%d,%d,%d],"
+                     "\"rec\":[],\"fighters\":[%s],\"objects\":[%s]}",
+                     target_frame,
+                     ap[0] ? "true" : "false", ap[1] ? "true" : "false",
+                     ap[0] ? "true" : "false", ap[1] ? "true" : "false",
+                     ap[2] ? "true" : "false", ap[3] ? "true" : "false",
+                     pslots[0], pslots[1], pslots[2], pslots[3],
+                     f_json, o_json);
             if (net_ai_send_recv_retry(payload, resp, sizeof(resp))) {
-                if (!ai_parse_int4(resp, "p2", g_net.ai_q)) {
-                    memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
+                static const char *PKEYS[4] = { "p1", "p2", "p3", "p4" };
+                for (int p = 0; p < YYH_NET_MAX_PLAYERS; ++p) {
+                    if (ap[p]) {
+                        if (!ai_parse_int4(resp, PKEYS[p], g_net.ai_q[p])) {
+                            memset(g_net.ai_q[p], 0, sizeof(g_net.ai_q[p]));
+                        }
+                    } else {
+                        memset(g_net.ai_q[p], 0, sizeof(g_net.ai_q[p]));
+                    }
                 }
                 g_net.ai_q_idx = 0;
             } else {
-                return 0u;
+                return;
             }
         } else {
-            return 0u;
+            return;
         }
     }
-    return sanitize_md_socd(g_net.ai_q[g_net.ai_q_idx++]);
+    int qi = g_net.ai_q_idx++;
+    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+        if (net_is_local_ai_seat(p)) {
+            out_masks[p] = sanitize_md_socd(g_net.ai_q[p][qi]);
+        }
+    }
 }
 
 static void force_show_window_foreground(void);
@@ -8925,6 +9206,8 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         g_net.remote_recv_frame[p] = -1;
         g_net.peer_ack_frame[p] = -1;
         g_net.peer_ack_seen[p] = false;
+        g_net.peer_bye_us[p] = 0;
+        g_net.peer_bye_frame[p] = -1;
         memset(&g_net.p2p_addr[p], 0, sizeof(g_net.p2p_addr[p]));
         g_net.p2p_have_ep[p] = false;
         g_net.p2p_direct_ok[p] = false;
@@ -8951,6 +9234,8 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
     g_net_notice_active = false;
     g_net_notice_kind = 0;
     g_net_notice_sec = 0.0f;
+    g_net_esc_confirm_until_us = 0;
+    g_net_peer_left_bye = false;
     g_net.desync_frame = -1;
     g_net.ai_bridge_wanted = false;
     g_net.ai_connected = false;
@@ -8960,8 +9245,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
     memset(g_net.ai_q, 0, sizeof(g_net.ai_q));
     strcpy(g_net.end_status, "aborted");
 
-    bool want_ai_bridge = ((!g_net.cfg.ranked && g_net.cfg.ai_port > 0) ||
-                           (is_local_ai && g_net.cfg.rom_cpu_diff < 0 && g_net.cfg.ai_port > 0));
+    bool want_ai_bridge = (g_net.cfg.local_ai_mask != 0 && g_net.cfg.ai_port > 0);
     g_net.ai_bridge_wanted = want_ai_bridge;
     if (want_ai_bridge) {
         g_ai.port = g_net.cfg.ai_port;
@@ -8970,9 +9254,8 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             snprintf(hello, sizeof(hello), "{\"type\":\"hello\",\"mode\":\"%s\"}", g_net.cfg.mode);
             if (ai_send_recv(hello, hresp, sizeof(hresp))) {
                 g_net.ai_connected = true;
-                printf("[YYH-NET] Connected %s V3.0 AI Bridge on 127.0.0.1:%d (seat=%d)\n",
-                       is_local_ai ? "Ranked-PvE Opponent" : "Non-Ranked Sparring",
-                       g_net.cfg.ai_port, is_local_ai ? 1 : g_net.cfg.local_seat);
+                printf("[YYH-NET] Connected Multi-Seat AI Bridge on 127.0.0.1:%d (ai_mask=0x%X, rom_cpu_mask=0x%X)\n",
+                       g_net.cfg.ai_port, (unsigned)g_net.cfg.local_ai_mask, (unsigned)g_net.cfg.rom_cpu_mask);
             } else {
                 ai_socket_drop_conn();
             }
@@ -9018,18 +9301,15 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         g_net.remote_recv_frame[p] = g_net.cfg.input_delay - 1;
     }
 
-    printf("[YYH-NET] Initialized match=%s mode=%s ranked=%d seat=%d/%d transport=%s rom_cpu=%d f0=%016llx delay=%d max_rb=%d\n",
+    printf("[YYH-NET] Initialized match=%s mode=%s ranked=%d seat=%d/%d transport=%s ai_mask=0x%X rom_mask=0x%X rom_diff=%d f0=%016llx delay=%d max_rb=%d\n",
            g_net.cfg.match_id, g_net.cfg.mode, (int)g_net.cfg.ranked,
            g_net.cfg.local_seat, g_net.cfg.player_count,
            is_local_ai ? "local_ai" : ((g_net.cfg.transport == NET_TRANSPORT_RELAY) ? "relay" : "p2p"),
-           g_net.cfg.rom_cpu_diff,
+           (unsigned)g_net.cfg.local_ai_mask, (unsigned)g_net.cfg.rom_cpu_mask, g_net.cfg.rom_cpu_diff,
            (unsigned long long)g_net.frame0_hash, g_net.cfg.input_delay, g_net.cfg.max_rollback);
 
-    /* Phase 1: Handshake & Frame-0 Hash Verification (skipped instantaneously for Local AI Ranked-PvE!) */
-    uint8_t expect_mask = 0;
-    for (int p = 0; p < g_net.cfg.player_count; ++p) {
-        if (p != g_net.cfg.local_seat) expect_mask |= (uint8_t)(1u << p);
-    }
+    /* Phase 1: Handshake & Frame-0 Hash Verification (skipped instantaneously for Local AI!) */
+    uint8_t expect_mask = net_remote_seat_mask();
     uint64_t hs_start = net_now_us();
     uint64_t last_hs_send = 0;
     uint32_t reg_seq = 1;
@@ -9047,9 +9327,12 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         net_poll_udp(now);
         net_tick_p2p_punch(now, true);
 
-        if ((g_net.peer_hello_mask & expect_mask) == expect_mask) {
+        bool peers_ready = (expect_mask != 0)
+            ? ((g_net.peer_hello_mask & expect_mask) == expect_mask)
+            : (g_net.cfg.transport != NET_TRANSPORT_RELAY || g_net.relay_registered);
+        if (peers_ready) {
             handshake_ok = true;
-            /* Send one final HELLO_ACK so peer completes handshake promptly */
+            /* Send one final HELLO_ACK so peers & spectators receive our Frame-0 handshake promptly */
             net_send_hello(NET_MSG_HELLO_ACK);
             break;
         }
@@ -9086,7 +9369,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             /* Re-assert foreground focus & disable IME right as Round 1 starts so keyboard inputs never drop */
             force_show_window_foreground();
             g_sdl.StopTextInput();
-            disable_window_ime(GetForegroundWindow());
+            disable_foreground_window_ime();
         }
         uint64_t now_init = net_now_us();
         for (int p = 0; p < YYH_NET_MAX_PLAYERS; ++p) g_net.last_recv_us[p] = now_init;
@@ -9114,15 +9397,26 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                     running = false;
                 } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                     g_sdl.StopTextInput();
-                    disable_window_ime(GetForegroundWindow());
+                    disable_foreground_window_ime();
                 } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
                     scan_controllers();
                 } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
                     int sc = ev.key.keysym.scancode;
                     bool alt = (ev.key.keysym.mod & 0x0300) != 0;
                     if (sc == SDL_SCANCODE_ESCAPE) {
-                        strcpy(g_net.end_status, "aborted");
-                        running = false;
+                        if (!headless_run) {
+                            uint64_t esc_now = net_now_us();
+                            if (g_net_esc_confirm_until_us == 0 || esc_now > g_net_esc_confirm_until_us) {
+                                g_net_esc_confirm_until_us = esc_now + 2500000ULL;
+                            } else {
+                                g_net_esc_confirm_until_us = 0;
+                                strcpy(g_net.end_status, "aborted");
+                                running = false;
+                            }
+                        } else {
+                            strcpy(g_net.end_status, "aborted");
+                            running = false;
+                        }
                     } else if (sc == SDL_SCANCODE_F1) {
                         g_render_mode = (g_render_mode + 1) % 3;
                     } else if (sc == SDL_SCANCODE_F2) {
@@ -9161,6 +9455,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                     if (fi->frame != f || !fi->simulated) continue;
                     bool mis = false;
                     for (int p = 0; p < g_net.cfg.player_count; ++p) {
+                        if (net_is_rom_cpu_seat(p)) continue;
                         if (fi->confirmed[p] && fi->input[p] != fi->sim_input[p]) {
                             mis = true;
                             break;
@@ -9298,17 +9593,41 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                     net_tick_p2p_punch(now, false);
                 }
                 bool peer_timed_out = false;
+                bool peer_left_bye = false;
                 for (int p = 0; p < g_net.cfg.player_count; ++p) {
-                    if (p == g_net.cfg.local_seat) continue;
-                    if ((g_net.peer_bye_mask & (1u << p)) != 0) continue;
+                    if (!net_is_remote_seat(p)) continue;
+                    if ((g_net.peer_bye_mask & (1u << p)) != 0) {
+                        /* Peer explicitly sent NET_MSG_BYE (aborted/closed or finished early).
+                         * Keep a brief grace window (~1.2..1.5s) for lingering final frames so normal
+                         * completion finishes cleanly; if still unfinished, exit as "disconnect" instead
+                         * of stalling forever! */
+                        uint64_t bye_age = (g_net.peer_bye_us[p] > 0 && now >= g_net.peer_bye_us[p])
+                                               ? (now - g_net.peer_bye_us[p]) : 0ULL;
+                        uint64_t silent_age = (now >= g_net.last_recv_us[p]) ? (now - g_net.last_recv_us[p]) : 0ULL;
+                        bool past_bye_frame = (g_net.peer_bye_frame[p] >= 0 && g_net.confirmed_frame >= g_net.peer_bye_frame[p]);
+                        if ((bye_age >= 1500000ULL && silent_age >= 1000000ULL) ||
+                            (past_bye_frame && bye_age >= 1200000ULL && silent_age >= 800000ULL) ||
+                            bye_age >= 3500000ULL) {
+                            peer_left_bye = true;
+                            peer_timed_out = true;
+                            break;
+                        }
+                        continue;
+                    }
                     if (now - g_net.last_recv_us[p] > (uint64_t)g_net.cfg.disconnect_timeout_ms * 1000ULL) {
                         peer_timed_out = true;
                         break;
                     }
                 }
                 if (peer_timed_out) {
+                    g_net_peer_left_bye = peer_left_bye;
                     strcpy(g_net.end_status, "disconnect");
-                    fprintf(stderr, "[YYH-NET] Peer timed out (>%d ms without packets).\n", g_net.cfg.disconnect_timeout_ms);
+                    if (peer_left_bye) {
+                        fprintf(stderr, "[YYH-NET] Peer exited match (NET_MSG_BYE received; confirmed=%d).\n",
+                                g_net.confirmed_frame + 1);
+                    } else {
+                        fprintf(stderr, "[YYH-NET] Peer timed out (>%d ms without packets).\n", g_net.cfg.disconnect_timeout_ms);
+                    }
                     break;
                 }
             }
@@ -9316,18 +9635,15 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             /* 4. Check Rollback Ceiling / Spectator Readiness / Smooth Signed GGPO Clock Pacing */
             bool can_advance = true;
             double pace_stretch_ms = 0.0;
+            bool is_pure_spectator = (net_local_owned_mask() == 0);
             if (!is_local_ai) {
-                if (g_net.cfg.local_seat < 0) {
+                if (is_pure_spectator) {
                     /* Spectator: smooth zero-rollback confirmed playback */
                     if (!net_all_confirmed(g_net.current_frame)) can_advance = false;
-                } else {
+                } else if (expect_mask != 0) {
                     if ((g_net.current_frame - g_net.confirmed_frame - 1) >= g_net.cfg.max_rollback) {
                         can_advance = false;
                     } else if (g_net.current_frame > 10) {
-                        /* True signed GGPO frame-advantage sync:
-                         * local_adv - remote_advantage == 2 * (F_local - F_remote) cleanly even when negative!
-                         * Instead of stalling (or sleeping 2ms), smoothly stretch frame time by 0.6..4.5ms
-                         * whenever our EMA lead exceeds 0.65 frames -> invisible zero-stall clock re-centering! */
                         int local_adv = net_compute_signed_local_adv();
                         double raw_diff = (double)(local_adv - g_net.remote_advantage);
                         adv_diff_ema = adv_diff_ema * 0.80 + raw_diff * 0.20;
@@ -9340,24 +9656,40 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             }
 
             if (can_advance) {
-                if (is_local_ai) {
-                    /* Zero-latency Ranked-PvE: seat 0 = 100% Human, seat 1 = V3.0 Neural AI or Native 68000 ROM CPU */
-                    int32_t tf = g_net.current_frame;
-                    net_ensure_hist_slot(tf);
-                    NetFrameInput *tfi = &g_net.hist[tf & YYH_NET_HIST_MASK];
-                    tfi->input[0] = net_poll_local_input(tf);
-                    tfi->confirmed[0] = true;
-                    tfi->input[1] = (g_net.cfg.rom_cpu_diff >= 0) ? 0u : net_poll_local_ai_seat1(tf);
-                    tfi->confirmed[1] = true;
-                } else if (g_net.cfg.local_seat >= 0) {
-                    /* Schedule local input at current_frame + input_delay & send redundant UDP packet */
-                    int32_t tf = g_net.current_frame + g_net.cfg.input_delay;
-                    net_ensure_hist_slot(tf);
-                    NetFrameInput *tfi = &g_net.hist[tf & YYH_NET_HIST_MASK];
-                    if (!tfi->confirmed[g_net.cfg.local_seat]) {
-                        tfi->input[g_net.cfg.local_seat] = net_poll_local_input(tf);
-                        tfi->confirmed[g_net.cfg.local_seat] = true;
+                int32_t tf = is_local_ai ? g_net.current_frame : (g_net.current_frame + g_net.cfg.input_delay);
+                net_ensure_hist_slot(tf);
+                NetFrameInput *tfi = &g_net.hist[tf & YYH_NET_HIST_MASK];
+
+                /* Confirm neutral inputs for deterministic M68K ROM CPU seats */
+                for (int p = 0; p < g_net.cfg.player_count; ++p) {
+                    if (net_is_rom_cpu_seat(p)) {
+                        tfi->input[p] = 0u;
+                        tfi->confirmed[p] = true;
                     }
+                }
+                /* Poll local human seat (if owned by this client) */
+                if (net_is_local_human_seat(g_net.cfg.local_seat) && !tfi->confirmed[g_net.cfg.local_seat]) {
+                    tfi->input[g_net.cfg.local_seat] = net_poll_local_human_input(tf);
+                    tfi->confirmed[g_net.cfg.local_seat] = true;
+                }
+                /* Batch-poll ALL Host-driven Neural AI seats in ONE TCP call! */
+                if (g_net.cfg.local_ai_mask != 0) {
+                    bool need_ai = false;
+                    for (int p = 0; p < g_net.cfg.player_count; ++p) {
+                        if (net_is_local_ai_seat(p) && !tfi->confirmed[p]) { need_ai = true; break; }
+                    }
+                    if (need_ai) {
+                        uint16_t ai_masks[YYH_NET_MAX_PLAYERS];
+                        net_poll_all_local_ai_seats(tf, ai_masks);
+                        for (int p = 0; p < g_net.cfg.player_count; ++p) {
+                            if (net_is_local_ai_seat(p) && !tfi->confirmed[p]) {
+                                tfi->input[p] = ai_masks[p];
+                                tfi->confirmed[p] = true;
+                            }
+                        }
+                    }
+                }
+                if (!is_local_ai && net_local_owned_mask() != 0) {
                     last_local_sent = tf;
                     net_send_inputs(tf);
                 }
@@ -9370,7 +9702,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                     if (g_net.banner_round_frames > 0) g_net.banner_round_frames--;
                     render_frame_to_fbo();
                     int ww = init_w, wh = init_h;
-                    g_sdl.GetWindowSize(win, &ww, &wh);
+                    get_gl_drawable_size(win, &ww, &wh);
                     present_fbo_to_window(ww, wh);
                     g_sdl.GL_SwapWindow(win);
                 }
@@ -9378,7 +9710,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             } else {
                 g_net.stall_frames++;
                 /* Keep retransmitting latest + ACK-driven recovery slices every 15ms so burst loss recovers in 1 RTT! */
-                if (g_net.cfg.local_seat >= 0 && last_local_sent >= 0 && now - last_stall_resend >= 15000ULL) {
+                if (net_local_owned_mask() != 0 && last_local_sent >= 0 && now - last_stall_resend >= 15000ULL) {
                     net_send_inputs(last_local_sent);
                     last_stall_resend = now;
                 }
@@ -9386,7 +9718,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 if (!headless_run && now - last_stall_present >= 40000ULL) {
                     render_frame_to_fbo();
                     int ww = init_w, wh = init_h;
-                    g_sdl.GetWindowSize(win, &ww, &wh);
+                    get_gl_drawable_size(win, &ww, &wh);
                     present_fbo_to_window(ww, wh);
                     g_sdl.GL_SwapWindow(win);
                     last_stall_present = now;
@@ -9398,7 +9730,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             bool need_pace = (!headless_run) || (g_net.cfg.pace_60hz != 0) || (!is_local_ai && g_net.ai_connected) || (g_net.cfg.sim_rtt_ms > 0) || (!can_advance);
             if (need_pace) {
                 if (!can_advance) {
-                    if (!is_local_ai && g_net.sock != INVALID_SOCKET) {
+                    if (!is_local_ai && yyh_sock_is_valid(g_net.sock)) {
                         net_wait_and_poll_udp(net_now_us() + (headless_run ? 1500ULL : 2500ULL), true);
                     } else {
                         g_sdl.Delay(headless_run ? 1 : 2);
@@ -9411,7 +9743,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                     if (t_now < next_tick) {
                         double rem_ms = (double)(next_tick - t_now) * 1000.0 / (double)freq;
                         if (rem_ms > 1.8) {
-                            if (!is_local_ai && g_net.sock != INVALID_SOCKET) {
+                            if (!is_local_ai && yyh_sock_is_valid(g_net.sock)) {
                                 uint64_t wait_us = (uint64_t)((rem_ms - 1.2) * 1000.0);
                                 net_wait_and_poll_udp(net_now_us() + wait_us, false);
                             } else {
@@ -9432,21 +9764,25 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
             double dt = (double)(g_sdl.GetPerformanceCounter() - fps_t0) / (double)freq;
             if (!headless_run && dt >= 0.5) {
                 char title[384];
+                int t2_score = (g_net.cfg.player_count == 2) ? g_net.rounds_won[4] : g_net.rounds_won[2];
                 if (is_local_ai) {
                     snprintf(title, sizeof(title),
-                             "YYH RANKED AI | %s vs %s | R%d (%d-%d) | 0ms Local | %.0f FPS",
+                             "YYH %s [%s] | %s vs %s | R%d (%d-%d) | 0ms Local | %.0f FPS",
+                             g_net.cfg.ranked ? "RANKED AI" : "ROOM AI",
+                             g_net.cfg.mode,
                              g_net.cfg.player_names[0], g_net.cfg.player_names[1],
-                             g_net.current_round, g_net.rounds_won[1], g_net.rounds_won[4],
+                             g_net.current_round, g_net.rounds_won[1], t2_score,
                              (double)fps_frames / dt);
                 } else {
                     const char *route_tag = (g_net.cfg.transport == NET_TRANSPORT_P2P) ? "P2P"
                                             : (net_all_peers_p2p_direct() ? "P2P-Direct" : "Relay");
                     snprintf(title, sizeof(title),
-                             "YYH NETPLAY [%s/%s] %s vs %s | R%d (%d-%d) | RTT:%.0fms Delay:%df RB:%d(max %df) | %s | %.0f FPS",
+                             "YYH NETPLAY [%s/%s/%s] %s vs %s | R%d (%d-%d) | RTT:%.0fms Delay:%df RB:%d(max %df) | %s | %.0f FPS",
                              g_net.cfg.ranked ? "RANKED" : "ROOM",
+                             g_net.cfg.mode,
                              route_tag,
                              g_net.cfg.player_names[0], g_net.cfg.player_names[1],
-                             g_net.current_round, g_net.rounds_won[1], g_net.rounds_won[4],
+                             g_net.current_round, g_net.rounds_won[1], t2_score,
                              g_net.rtt_ms, g_net.cfg.input_delay,
                              g_net.rollback_count, g_net.max_rollback_depth,
                              g_net.desync_detected ? "DESYNC!" : "SYNC OK",
@@ -9467,7 +9803,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
                 net_sim_flush(ln);
                 net_poll_udp(ln);
                 if (ln - linger_send >= 20000ULL) {
-                    if (g_net.cfg.local_seat >= 0 && last_local_sent >= 0) net_send_inputs(last_local_sent);
+                    if (net_local_owned_mask() != 0 && last_local_sent >= 0) net_send_inputs(last_local_sent);
                     net_send_bye();
                     linger_send = ln;
                 }
@@ -9494,7 +9830,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         ai_send_recv("{\"type\":\"done\",\"battle_frames\":0,\"rec\":[],\"fighters\":[]}", dresp, sizeof(dresp));
         g_net.ai_connected = false;
     }
-    if ((g_ai.sock != INVALID_SOCKET && g_ai.sock != 0) || g_ai.wsa_init) {
+    if (yyh_sock_is_valid(g_ai.sock) || g_ai.wsa_init) {
         ai_socket_close();
     }
 
@@ -9509,11 +9845,12 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         g_net_victory_total = 5.5f;
 
         int lt = net_local_team();
+        int t2_fin = (g_net.cfg.player_count == 2) ? g_net.rounds_won[4] : g_net.rounds_won[2];
         char vtitle[256];
         snprintf(vtitle, sizeof(vtitle), "YYH NETPLAY [%s] — %s (%d - %d) | Press Enter / Space / ESC",
                  g_net.cfg.ranked ? "RANKED" : "ROOM",
                  (lt <= 0) ? "MATCH COMPLETE" : ((g_net.winner_team == lt) ? "VICTORY!" : "DEFEAT"),
-                 g_net.rounds_won[1], g_net.rounds_won[4]);
+                 g_net.rounds_won[1], t2_fin);
         g_sdl.SetWindowTitle(win, vtitle);
 
         uint64_t vt0 = net_now_us();
@@ -9552,7 +9889,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
 
             render_frame_to_fbo();
             int ww = init_w, wh = init_h;
-            g_sdl.GetWindowSize(win, &ww, &wh);
+            get_gl_drawable_size(win, &ww, &wh);
             present_fbo_to_window(ww, wh);
             g_sdl.GL_SwapWindow(win);
             g_sdl.Delay(16);
@@ -9564,16 +9901,18 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
         /* 2.5s visual notice hold so players clearly see WHY a match ended instead of an abrupt silent close */
         g_net.ko_pending = false;
         g_net.banner_round_frames = 0;
+        g_net_esc_confirm_until_us = 0;
         g_net_notice_kind = (strcmp(g_net.end_status, "desync") == 0) ? 1
-                          : ((strcmp(g_net.end_status, "disconnect") == 0) ? 2 : 3);
+                          : ((strcmp(g_net.end_status, "disconnect") == 0) ? (g_net_peer_left_bye ? 4 : 2) : 3);
         g_net_notice_active = true;
         g_net_notice_sec = 0.0f;
         g_net_notice_total = 2.5f;
 
         const char *ntitle = (g_net_notice_kind == 1)
             ? "YYH NETPLAY — SYNC LOST (DESYNC) | Returning to Lobby..."
+            : ((g_net_notice_kind == 4) ? "YYH NETPLAY — OPPONENT LEFT MATCH | Returning to Lobby..."
             : ((g_net_notice_kind == 2) ? "YYH NETPLAY — PEER DISCONNECTED | Returning to Lobby..."
-                                        : "YYH NETPLAY — HANDSHAKE TIMEOUT | Returning to Lobby...");
+                                        : "YYH NETPLAY — HANDSHAKE TIMEOUT | Returning to Lobby..."));
         g_sdl.SetWindowTitle(win, ntitle);
 
         uint64_t nt0 = net_now_us();
@@ -9612,7 +9951,7 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
 
             render_frame_to_fbo();
             int ww = init_w, wh = init_h;
-            g_sdl.GetWindowSize(win, &ww, &wh);
+            get_gl_drawable_size(win, &ww, &wh);
             present_fbo_to_window(ww, wh);
             g_sdl.GL_SwapWindow(win);
             g_sdl.Delay(16);
@@ -9633,38 +9972,33 @@ static int run_netplay_session(SDL_Window *win, int init_w, int init_h, double t
 /* ============================================================================
  * Path Discovery & Core Loading
  * ==========================================================================*/
+#ifdef _WIN32
 static HMODULE get_self_module(void) {
     HMODULE hm = NULL;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        (LPCWSTR)&get_self_module, &hm);
     return hm ? hm : GetModuleHandleW(NULL);
 }
+#endif
 
 static void resolve_dirs(void) {
-    GetModuleFileNameW(get_self_module(), g_bin_dir, MAX_PATH);
-    wchar_t *sl = wcsrchr(g_bin_dir, L'\\');
-    if (sl) *sl = L'\0';
-
-    wcscpy(g_client_dir, g_bin_dir);
-    sl = wcsrchr(g_client_dir, L'\\');
-    if (sl) *sl = L'\0';
-
-    wcscpy(g_root_dir, g_client_dir);
-    sl = wcsrchr(g_root_dir, L'\\');
-    if (sl) *sl = L'\0';
-
-    WideCharToMultiByte(CP_UTF8, 0, g_bin_dir, -1, g_sys_dir_utf8, sizeof(g_sys_dir_utf8), NULL, NULL);
+    yyh_get_self_dir_utf8(g_bin_dir, sizeof(g_bin_dir), (const void *)&resolve_dirs);
+    yyh_path_parent(g_bin_dir, g_client_dir, sizeof(g_client_dir));
+    yyh_path_parent(g_client_dir, g_root_dir, sizeof(g_root_dir));
+    strncpy(g_sys_dir_utf8, g_bin_dir, sizeof(g_sys_dir_utf8) - 1);
+    g_sys_dir_utf8[sizeof(g_sys_dir_utf8) - 1] = '\0';
 }
 
 static bool load_gpgx_core(void) {
-    wchar_t dll_path[MAX_PATH];
-    swprintf(dll_path, MAX_PATH, L"%ls\\genesis_plus_gx_hd.dll", g_bin_dir);
-    g_core.dll = LoadLibraryW(dll_path);
+    char lib_path[YYH_PATH_MAX];
+    snprintf(lib_path, sizeof(lib_path), "%s/%s", g_bin_dir, YYH_CORE_LIB_NAME);
+    g_core.dll = yyh_dlopen_utf8(lib_path);
     if (!g_core.dll) {
-        fwprintf(stderr, L"[YYH-HD] Failed to load %ls (err=%lu)\n", dll_path, GetLastError());
+        char ebuf[256];
+        fprintf(stderr, "[YYH-HD] Failed to load %s (%s)\n", lib_path, yyh_dlerror_str(ebuf, sizeof(ebuf)));
         return false;
     }
-#define CORE_SYM(field, sym) do { *(void**)(&g_core.field) = (void*)GetProcAddress(g_core.dll, sym); if (!g_core.field) { fprintf(stderr, "[YYH-HD] Missing symbol %s\n", sym); return false; } } while (0)
+#define CORE_SYM(field, sym) do { *(void**)(&g_core.field) = yyh_dlsym(g_core.dll, sym); if (!g_core.field) { fprintf(stderr, "[YYH-HD] Missing symbol %s\n", sym); return false; } } while (0)
     CORE_SYM(init, "retro_init");
     CORE_SYM(deinit, "retro_deinit");
     CORE_SYM(set_environment, "retro_set_environment");
@@ -9682,14 +10016,14 @@ static bool load_gpgx_core(void) {
     CORE_SYM(serialize, "retro_serialize");
     CORE_SYM(unserialize, "retro_unserialize");
     CORE_SYM(get_vdp_state, "yyh_gpgx_get_vdp_state");
-    g_core.save_ext_state = (void (*)(YYH_CoreExtState *))GetProcAddress(g_core.dll, "yyh_gpgx_save_ext_state");
-    g_core.load_ext_state = (void (*)(const YYH_CoreExtState *))GetProcAddress(g_core.dll, "yyh_gpgx_load_ext_state");
+    g_core.save_ext_state = (void (*)(YYH_CoreExtState *))yyh_dlsym(g_core.dll, "yyh_gpgx_save_ext_state");
+    g_core.load_ext_state = (void (*)(const YYH_CoreExtState *))yyh_dlsym(g_core.dll, "yyh_gpgx_load_ext_state");
 #undef CORE_SYM
     return true;
 }
 
-static uint8_t *load_file_w(const wchar_t *path, size_t *out_sz) {
-    FILE *f = _wfopen(path, L"rb");
+static uint8_t *load_file_u8(const char *path, size_t *out_sz) {
+    FILE *f = yyh_fopen_utf8(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -9721,7 +10055,7 @@ static uint32_t yyh_crc32_buf(const uint8_t *data, size_t len) {
 static bool apply_yyhpatch_in_ram(
     uint8_t **rom_buf_io,
     size_t *rom_sz_io,
-    const wchar_t *patch_path,
+    const char *patch_path,
     uint32_t *patched_slot_mask_out
 ) {
     if (patched_slot_mask_out) *patched_slot_mask_out = 0;
@@ -9730,9 +10064,9 @@ static bool apply_yyhpatch_in_ram(
     size_t rom_sz = *rom_sz_io;
 
     size_t psz = 0;
-    uint8_t *pbuf = load_file_w(patch_path, &psz);
+    uint8_t *pbuf = load_file_u8(patch_path, &psz);
     if (!pbuf) {
-        fwprintf(stderr, L"[YYH-HD] Could not open Mod patch: %ls\n", patch_path);
+        fprintf(stderr, "[YYH-HD] Could not open Mod patch: %s\n", patch_path);
         return false;
     }
     if (psz < 16 || memcmp(pbuf, "YYHP", 4) != 0) {
@@ -9866,6 +10200,7 @@ static void update_window_title(SDL_Window *win, double fps) {
 }
 
 /* Apply embedded Win32 application icon (resource 101) AND detach Windows Chinese IME from our SDL2 window */
+#ifdef _WIN32
 static BOOL CALLBACK apply_win_icon_cb(HWND hwnd, LPARAM lparam) {
     HICON *icons = (HICON *)lparam;
     if (icons[0]) SendMessageW(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)icons[0]);
@@ -9913,6 +10248,12 @@ static void set_app_user_model_id(const wchar_t *app_id) {
     if (fn) fn(app_id);
     FreeLibrary(sh);
 }
+#else
+static void force_show_window_foreground(void) {
+    if (g_sdl.RaiseWindow && g_main_win) g_sdl.RaiseWindow(g_main_win);
+}
+static void apply_embedded_window_icon(void) {}
+#endif
 
 /* ============================================================================
  * Entry Point (Shared by Pure DLL Export & Optional Standalone Build)
@@ -9955,7 +10296,7 @@ static int run_preview_net_ui(const char *out_dir) {
     g_net.ko_pending = false;
     g_net_victory_active = false;
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\net_ui_round1.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/net_ui_round1.png", out_dir);
     save_scene_png(fn);
 
     /* 2. FIGHT! banner + Scoreboard (1-0, 1P orb lit) */
@@ -9963,7 +10304,7 @@ static int run_preview_net_ui(const char *out_dir) {
     g_net.rounds_won[1] = 1; g_net.rounds_won[4] = 0;
     g_net.banner_round_frames = 22;
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\net_ui_fight.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/net_ui_fight.png", out_dir);
     save_scene_png(fn);
 
     /* 3. FINAL ROUND banner (1-1 tiebreaker, both orbs lit!) */
@@ -9971,7 +10312,7 @@ static int run_preview_net_ui(const char *out_dir) {
     g_net.rounds_won[1] = 1; g_net.rounds_won[4] = 1;
     g_net.banner_round_frames = 75;
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\net_ui_final_round.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/net_ui_final_round.png", out_dir);
     save_scene_png(fn);
 
     /* 4. Mid-match K.O.! banner */
@@ -9983,7 +10324,7 @@ static int run_preview_net_ui(const char *out_dir) {
     g_net.confirmed_frame = 200;
     g_net.ko_confirmed_frame = 180;
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\net_ui_ko.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/net_ui_ko.png", out_dir);
     save_scene_png(fn);
 
     /* 5. Post-Match Celebratory VICTORY Showcase (2-0) */
@@ -9997,13 +10338,13 @@ static int run_preview_net_ui(const char *out_dir) {
     g_net_victory_sec = 0.85f;
     g_net_victory_total = 5.5f;
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\net_ui_victory.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/net_ui_victory.png", out_dir);
     save_scene_png(fn);
 
     /* 6. Post-Match DEFEAT Showcase (0-2 perspective) */
     g_net.cfg.local_seat = 1;
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\net_ui_defeat.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/net_ui_defeat.png", out_dir);
     save_scene_png(fn);
 
     g_net_victory_active = false;
@@ -10042,7 +10383,7 @@ static int run_preview_vanilla_osd(const char *out_dir) {
     bs_tap_p(0, ACT_DOWN,  25); bs_tap_p(0, ACT_START, 75); /* Practice Menu */
 
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\osd_1_practice_hub.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/osd_1_practice_hub.png", out_dir);
     save_scene_png(fn);
 
     uint8_t *prac_snap = (uint8_t *)malloc(g_savestate_sz);
@@ -10052,7 +10393,7 @@ static int run_preview_vanilla_osd(const char *out_dir) {
     bs_tap_p(0, ACT_DOWN, 25); bs_tap_p(0, ACT_START, 65);
     bs_tap_p(0, ACT_A, 30); /* P1 joins -> P2/P3/P4 AI takeover */
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\osd_2_entry_tag_p1.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/osd_2_entry_tag_p1.png", out_dir);
     save_scene_png(fn);
 
     uint8_t *entry_p1_snap = (uint8_t *)malloc(g_savestate_sz);
@@ -10060,12 +10401,12 @@ static int run_preview_vanilla_osd(const char *out_dir) {
 
     bs_tap_p(1, ACT_A, 30); /* P2 also joins -> P3/P4 AI takeover */
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\osd_3_entry_tag_p1p2.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/osd_3_entry_tag_p1p2.png", out_dir);
     save_scene_png(fn);
 
     g_ai.vanilla_ai_takeover = false; /* Simulate [F11] pause */
     render_frame_to_fbo();
-    snprintf(fn, sizeof(fn), "%s\\osd_4_entry_f11_off.png", out_dir);
+    snprintf(fn, sizeof(fn), "%s/osd_4_entry_f11_off.png", out_dir);
     save_scene_png(fn);
 
     /* 3. Re-enable AI takeover, start Tag Match 2v2 (1P + 3 CPU) and verify live WRAM binding + L4 + Toast! */
@@ -10098,7 +10439,7 @@ static int run_preview_vanilla_osd(const char *out_dir) {
                (int)g_ai.live_ai_port[0], (int)g_ai.live_ai_port[1], (int)g_ai.live_ai_port[2], (int)g_ai.live_ai_port[3],
                g_ai.live_port_target_slot[0], g_ai.live_port_target_slot[1], g_ai.live_port_target_slot[2], g_ai.live_port_target_slot[3]);
         render_frame_to_fbo();
-        snprintf(fn, sizeof(fn), "%s\\osd_5_tag2v2_battle.png", out_dir);
+        snprintf(fn, sizeof(fn), "%s/osd_5_tag2v2_battle.png", out_dir);
         save_scene_png(fn);
         printf("[PREVIEW-VANILLA] TAG2V2 L4 hits=[%d,%d,%d,%d]\n",
                (int)g_l4_draws[0].active, (int)g_l4_draws[1].active, (int)g_l4_draws[2].active, (int)g_l4_draws[3].active);
@@ -10130,7 +10471,7 @@ static int run_preview_vanilla_osd(const char *out_dir) {
                    ram_u8(vdp.work_ram, 0x8476), ram_u8(vdp.work_ram, 0x8876), ram_u8(vdp.work_ram, 0x8C76), ram_u8(vdp.work_ram, 0x9076),
                    (int)g_ai.live_ai_port[0], (int)g_ai.live_ai_port[1], (int)g_ai.live_ai_port[2], (int)g_ai.live_ai_port[3]);
             render_frame_to_fbo();
-            snprintf(fn, sizeof(fn), "%s\\osd_6_training.png", out_dir);
+            snprintf(fn, sizeof(fn), "%s/osd_6_training.png", out_dir);
             save_scene_png(fn);
         }
     }
@@ -10146,20 +10487,24 @@ static int run_preview_vanilla_osd(const char *out_dir) {
 static int yyh_hd_run_main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
+#ifdef _WIN32
     set_app_user_model_id(L"YYH.MakyouToitsusen.HD2D.1");
     timeBeginPeriod(1);
+#endif
     resolve_dirs();
 
-    wchar_t rom_path[MAX_PATH];
-    swprintf(rom_path, MAX_PATH, L"%ls\\roms\\YuYuHakusho_MakyouToitsusen_Japan.md", g_root_dir);
-    wchar_t mod_patch_path[MAX_PATH];
-    mod_patch_path[0] = L'\0';
+    char rom_path[YYH_PATH_MAX];
+    snprintf(rom_path, sizeof(rom_path), "%s/roms/YuYuHakusho_MakyouToitsusen_Japan.md", g_root_dir);
+    char mod_patch_path[YYH_PATH_MAX];
+    mod_patch_path[0] = '\0';
     const char *verify_dir = NULL;
     const char *preview_net_ui_dir = NULL;
     const char *preview_vanilla_dir = NULL;
     const char *ai_cfg_path = NULL;
     const char *net_cfg_path = NULL;
     int max_frames = 0;
+    int cli_render_mode = -1;
+    g_render_mode = 0;
     bool quick_battle = false;
     int qb_p1 = 4, qb_p2 = 11, qb_stage = -1;
 
@@ -10175,29 +10520,25 @@ static int yyh_hd_run_main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--net-cfg") == 0 && i + 1 < argc) {
             net_cfg_path = argv[++i];
         } else if (strcmp(argv[i], "--rom") == 0 && i + 1 < argc) {
-            const char *rp = argv[++i];
-            MultiByteToWideChar(CP_UTF8, 0, rp, -1, rom_path, MAX_PATH);
-            FILE *tf = _wfopen(rom_path, L"rb");
-            if (tf) { fclose(tf); }
-            else { MultiByteToWideChar(CP_ACP, 0, rp, -1, rom_path, MAX_PATH); }
+            strncpy(rom_path, argv[++i], sizeof(rom_path) - 1);
+            rom_path[sizeof(rom_path) - 1] = '\0';
         } else if (strcmp(argv[i], "--mod-patch") == 0 && i + 1 < argc) {
-            const char *mp = argv[++i];
-            MultiByteToWideChar(CP_UTF8, 0, mp, -1, mod_patch_path, MAX_PATH);
-            FILE *tf = _wfopen(mod_patch_path, L"rb");
-            if (tf) { fclose(tf); }
-            else { MultiByteToWideChar(CP_ACP, 0, mp, -1, mod_patch_path, MAX_PATH); }
+            strncpy(mod_patch_path, argv[++i], sizeof(mod_patch_path) - 1);
+            mod_patch_path[sizeof(mod_patch_path) - 1] = '\0';
         } else if (strcmp(argv[i], "--smoke-frames") == 0 && i + 1 < argc) {
             max_frames = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--render-mode") == 0 && i + 1 < argc) {
+            cli_render_mode = yyh_parse_render_mode_str(argv[++i]);
         } else if (strcmp(argv[i], "--debug-hitboxes") == 0) {
             g_debug_hitboxes = true;
         } else if (strcmp(argv[i], "--hd-inspector") == 0) {
             g_hd_inspector = true;
         } else if (strcmp(argv[i], "--hd-packs") == 0 && i + 1 < argc) {
-            MultiByteToWideChar(CP_UTF8, 0, argv[++i], -1, g_cli_hd_packs_w, 4096);
+            strncpy(g_cli_hd_packs_u8, argv[++i], sizeof(g_cli_hd_packs_u8) - 1);
+            g_cli_hd_packs_u8[sizeof(g_cli_hd_packs_u8) - 1] = '\0';
         } else if (strcmp(argv[i], "--stage-mod") == 0 && i + 1 < argc) {
-            const char *sm_arg = argv[++i];
-            if (MultiByteToWideChar(CP_UTF8, 0, sm_arg, -1, g_cli_stage_mod_w, MAX_PATH) <= 0)
-                MultiByteToWideChar(CP_ACP, 0, sm_arg, -1, g_cli_stage_mod_w, MAX_PATH);
+            strncpy(g_cli_stage_mod_u8, argv[++i], sizeof(g_cli_stage_mod_u8) - 1);
+            g_cli_stage_mod_u8[sizeof(g_cli_stage_mod_u8) - 1] = '\0';
         } else if (strcmp(argv[i], "--quick-battle") == 0 && i + 1 < argc) {
             quick_battle = true;
             sscanf(argv[++i], "%d,%d,%d", &qb_p1, &qb_p2, &qb_stage);
@@ -10215,22 +10556,41 @@ static int yyh_hd_run_main(int argc, char **argv) {
 
     if (net_cfg_path) {
         if (!net_load_cfg_file(net_cfg_path)) return 1;
-        if (g_net.cfg.rom_utf8[0])
-            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.rom_utf8, -1, rom_path, MAX_PATH);
-        if (g_net.cfg.mod_patch_utf8[0] && !g_net.cfg.ranked && mod_patch_path[0] == L'\0')
-            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.mod_patch_utf8, -1, mod_patch_path, MAX_PATH);
-        if (g_net.cfg.hd_packs_utf8[0] && g_cli_hd_packs_w[0] == L'\0')
-            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.hd_packs_utf8, -1, g_cli_hd_packs_w, 4096);
-        if (g_net.cfg.stage_mod_dir_utf8[0] && !g_net.cfg.ranked && g_cli_stage_mod_w[0] == L'\0')
-            MultiByteToWideChar(CP_UTF8, 0, g_net.cfg.stage_mod_dir_utf8, -1, g_cli_stage_mod_w, MAX_PATH);
+        if (g_net.cfg.rom_utf8[0]) {
+            strncpy(rom_path, g_net.cfg.rom_utf8, sizeof(rom_path) - 1);
+            rom_path[sizeof(rom_path) - 1] = '\0';
+        }
+        if (g_net.cfg.mod_patch_utf8[0] && !g_net.cfg.ranked && mod_patch_path[0] == '\0') {
+            strncpy(mod_patch_path, g_net.cfg.mod_patch_utf8, sizeof(mod_patch_path) - 1);
+            mod_patch_path[sizeof(mod_patch_path) - 1] = '\0';
+        }
+        if (g_net.cfg.hd_packs_utf8[0] && g_cli_hd_packs_u8[0] == '\0') {
+            strncpy(g_cli_hd_packs_u8, g_net.cfg.hd_packs_utf8, sizeof(g_cli_hd_packs_u8) - 1);
+            g_cli_hd_packs_u8[sizeof(g_cli_hd_packs_u8) - 1] = '\0';
+        }
+        if (g_net.cfg.stage_mod_dir_utf8[0] && !g_net.cfg.ranked && g_cli_stage_mod_u8[0] == '\0') {
+            strncpy(g_cli_stage_mod_u8, g_net.cfg.stage_mod_dir_utf8, sizeof(g_cli_stage_mod_u8) - 1);
+            g_cli_stage_mod_u8[sizeof(g_cli_stage_mod_u8) - 1] = '\0';
+        }
+        if (g_net.cfg.initial_render_mode >= 0 && g_net.cfg.initial_render_mode <= 2)
+            g_render_mode = g_net.cfg.initial_render_mode;
     } else if (ai_cfg_path) {
         if (!ai_load_cfg_file(ai_cfg_path)) return 1;
-        if (g_ai.rom_utf8[0])
-            MultiByteToWideChar(CP_UTF8, 0, g_ai.rom_utf8, -1, rom_path, MAX_PATH);
-        if (g_ai.mod_patch_utf8[0] && mod_patch_path[0] == L'\0')
-            MultiByteToWideChar(CP_UTF8, 0, g_ai.mod_patch_utf8, -1, mod_patch_path, MAX_PATH);
+        if (g_ai.rom_utf8[0]) {
+            strncpy(rom_path, g_ai.rom_utf8, sizeof(rom_path) - 1);
+            rom_path[sizeof(rom_path) - 1] = '\0';
+        }
+        if (g_ai.mod_patch_utf8[0] && mod_patch_path[0] == '\0') {
+            strncpy(mod_patch_path, g_ai.mod_patch_utf8, sizeof(mod_patch_path) - 1);
+            mod_patch_path[sizeof(mod_patch_path) - 1] = '\0';
+        }
         if (g_ai.debug_hitboxes)
             g_debug_hitboxes = true;
+        if (g_ai.initial_render_mode >= 0 && g_ai.initial_render_mode <= 2)
+            g_render_mode = g_ai.initial_render_mode;
+    }
+    if (cli_render_mode >= 0 && cli_render_mode <= 2) {
+        g_render_mode = cli_render_mode;
     }
     {
         const char *env_hb = getenv("YYH_DEBUG_HITBOXES");
@@ -10245,15 +10605,28 @@ static int yyh_hd_run_main(int argc, char **argv) {
     int init_w = g_net.cfg.enabled ? (MD_W * g_net.cfg.zoom) : (g_ai.enabled ? (MD_W * g_ai.zoom) : VIRT_W);
     int init_h = g_net.cfg.enabled ? (ACT_H * g_net.cfg.zoom) : (g_ai.enabled ? (ACT_H * g_ai.zoom) : VIRT_H);
 
-    /* 1. Dynamically load SDL2.dll from bin dir */
-    SetDllDirectoryW(g_bin_dir);
-    if (!sdl2_load(&g_sdl, "SDL2.dll")) {
-        fprintf(stderr, "[YYH-HD] Failed to load SDL2.dll from bin directory.\n");
+    /* 1. Dynamically load SDL2 from bin dir (SDL2.dll on Windows, libSDL2.dylib on macOS) */
+    char sdl_path[YYH_PATH_MAX];
+    snprintf(sdl_path, sizeof(sdl_path), "%s/%s", g_bin_dir, YYH_SDL2_LIB_NAME);
+#ifdef _WIN32
+    {
+        wchar_t wbin[MAX_PATH];
+        if (MultiByteToWideChar(CP_UTF8, 0, g_bin_dir, -1, wbin, MAX_PATH) > 0)
+            SetDllDirectoryW(wbin);
+    }
+#endif
+    if (!sdl2_load(&g_sdl, sdl_path)) {
+        fprintf(stderr, "[YYH-HD] Failed to load %s from bin directory.\n", YYH_SDL2_LIB_NAME);
         return 1;
     }
 
-    /* Audio uses native WinMM waveOut (works even with BizHawk's audio-stripped SDL2.dll!) */
+#ifdef _WIN32
+    /* Windows audio uses native WinMM waveOut (works even with BizHawk's audio-stripped SDL2.dll!) */
     uint32_t sdl_flags = SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER;
+#else
+    /* macOS / POSIX uses SDL2 CoreAudio/QueueAudio directly via standard libSDL2 */
+    uint32_t sdl_flags = SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER;
+#endif
     if (g_sdl.Init(sdl_flags) != 0) {
         fprintf(stderr, "[YYH-HD] SDL_Init failed: %s\n", g_sdl.GetError());
         return 1;
@@ -10267,16 +10640,29 @@ static int yyh_hd_run_main(int argc, char **argv) {
     g_sdl.GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     g_sdl.GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     g_sdl.GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#ifdef __APPLE__
+    /* macOS strictly requires Forward-Compatible Core Profile to unlock GLSL #version 330 core! */
+    g_sdl.GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+#endif
 
     uint32_t win_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
                          (headless_run ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
-    SDL_Window *win = g_sdl.CreateWindow("Yu Yu Hakusho: Makyou Toitsusen — HD-2D Remaster",
+#ifdef __APPLE__
+    win_flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
+    const char *init_title = (g_render_mode == 2)
+        ? "Yu Yu Hakusho: Makyou Toitsusen — 1994 Classic"
+        : ((g_render_mode == 1)
+            ? "Yu Yu Hakusho: Makyou Toitsusen — Sony PVM CRT"
+            : "Yu Yu Hakusho: Makyou Toitsusen — HD-2D Remaster");
+    SDL_Window *win = g_sdl.CreateWindow(init_title,
                                          SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                          init_w, init_h, win_flags);
     if (!win) {
         fprintf(stderr, "[YYH-HD] SDL_CreateWindow failed: %s\n", g_sdl.GetError());
         return 1;
     }
+    g_main_win = win;
     if (!headless_run) {
         g_sdl.StopTextInput();
         apply_embedded_window_icon();
@@ -10284,14 +10670,21 @@ static int yyh_hd_run_main(int argc, char **argv) {
     }
     SDL_GLContext glctx = g_sdl.GL_CreateContext(win);
     if (!glctx) {
-        fprintf(stderr, "[YYH-HD] SDL_GL_CreateContext failed: %s\n", g_sdl.GetError());
+        fprintf(stderr, "[YYH-HD] SDL_GL_CreateContext failed: %s (OpenGL 3.3 Core required — please install/update your GPU driver)\n", g_sdl.GetError());
         return 1;
     }
+#ifdef __APPLE__
+    /* macOS Quartz WindowServer always composites tear-free, while SDL2's Cocoa
+     * swapInterval=1 waits on CVDisplayLink and deadlocks when a Mac's display sleeps
+     * or runs headless/clamshell; our 59.92Hz pacer locks NTSC timing accurately. */
+    g_sdl.GL_SetSwapInterval(0);
+#else
     /* Netplay uses its own sub-ms QPC 59.92Hz pacer + DWM desktop composition; disabling OpenGL
      * SwapInterval(1) removes 1-3 frames (17-50ms) of GPU swap-chain latency & 60Hz/59.92Hz beat hitches! */
     const char *env_net_vsync = getenv("YYH_NET_VSYNC");
     bool want_vsync = (!headless_run) && (!g_net.cfg.enabled || (env_net_vsync && env_net_vsync[0] == '1'));
     g_sdl.GL_SetSwapInterval(want_vsync ? 1 : 0);
+#endif
 
     if (!gl33_load(&g_sdl) || !init_gl_resources()) {
         fprintf(stderr, "[YYH-HD] Failed initializing OpenGL 3.3 Core resources.\n");
@@ -10301,13 +10694,13 @@ static int yyh_hd_run_main(int argc, char **argv) {
     /* 3. Load hooked Genesis Plus GX core & ROM */
     if (!load_gpgx_core()) return 1;
     size_t rom_sz = 0;
-    uint8_t *rom_buf = load_file_w(rom_path, &rom_sz);
+    uint8_t *rom_buf = load_file_u8(rom_path, &rom_sz);
     if (!rom_buf) {
-        fwprintf(stderr, L"[YYH-HD] Could not open ROM: %ls\n", rom_path);
+        fprintf(stderr, "[YYH-HD] Could not open ROM: %s\n", rom_path);
         return 1;
     }
     g_patched_slot_mask = 0;
-    if (mod_patch_path[0] != L'\0') {
+    if (mod_patch_path[0] != '\0') {
         if (!apply_yyhpatch_in_ram(&rom_buf, &rom_sz, mod_patch_path, &g_patched_slot_mask)) {
             free(rom_buf);
             return 1;
@@ -10381,18 +10774,23 @@ static int yyh_hd_run_main(int argc, char **argv) {
         g_core.deinit();
         g_sdl.GL_DeleteContext(glctx);
         g_sdl.DestroyWindow(win);
+        g_main_win = NULL;
         g_sdl.Quit();
+#ifdef _WIN32
         timeEndPeriod(1);
+#endif
         return rc;
     }
 
-    /* 4. Open 44.1kHz Stereo WinMM Audio, Connect AI Launcher Bridge & Scan Controllers */
+    /* 4. Open 44.1kHz Stereo Audio, Connect AI Launcher Bridge & Scan Controllers */
     if (!headless_run && ((!g_ai.enabled && !g_net.cfg.enabled) || (g_ai.enabled && g_ai.sound_on) || (g_net.cfg.enabled && g_net.cfg.sound_on)))
         winmm_audio_init(audio_hz);
     else
         g_mute_audio = true;
     scan_controllers();
+#ifdef _WIN32
     SetConsoleOutputCP(65001);
+#endif
 
     /* Standalone 60fps Deterministic Rollback Netplay Mode */
     if (g_net.cfg.enabled) {
@@ -10408,8 +10806,11 @@ static int yyh_hd_run_main(int argc, char **argv) {
         g_core.deinit();
         g_sdl.GL_DeleteContext(glctx);
         g_sdl.DestroyWindow(win);
+        g_main_win = NULL;
         g_sdl.Quit();
+#ifdef _WIN32
         timeEndPeriod(1);
+#endif
         return rc;
     }
 
@@ -10424,8 +10825,11 @@ static int yyh_hd_run_main(int argc, char **argv) {
         g_core.deinit();
         g_sdl.GL_DeleteContext(glctx);
         g_sdl.DestroyWindow(win);
+        g_main_win = NULL;
         g_sdl.Quit();
+#ifdef _WIN32
         timeEndPeriod(1);
+#endif
         return rc;
     }
 
@@ -10470,7 +10874,7 @@ static int yyh_hd_run_main(int argc, char **argv) {
             g_ai.slot_pad_port[3] = -1;
             g_ai.rom_diff = 4; /* Hard CPU sparring partner */
             g_ai.record_replay = false;
-            g_ai.seed = (unsigned)GetTickCount();
+            g_ai.seed = (unsigned)yyh_tick_ms();
             srand(g_ai.seed);
             if (ai_ensure_builder_state()) {
                 ai_direct_build_match(false);
@@ -10505,7 +10909,7 @@ static int yyh_hd_run_main(int argc, char **argv) {
                 running = false;
             } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                 g_sdl.StopTextInput();
-                disable_window_ime(GetForegroundWindow());
+                disable_foreground_window_ime();
             } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
                 scan_controllers();
             } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
@@ -10684,7 +11088,7 @@ static int yyh_hd_run_main(int argc, char **argv) {
             render_frame_to_fbo();
             if (!headless_run) {
                 int ww = init_w, wh = init_h;
-                g_sdl.GetWindowSize(win, &ww, &wh);
+                get_gl_drawable_size(win, &ww, &wh);
                 present_fbo_to_window(ww, wh);
                 g_sdl.GL_SwapWindow(win);
             }
@@ -10726,30 +11130,33 @@ static int yyh_hd_run_main(int argc, char **argv) {
     g_core.deinit();
     g_sdl.GL_DeleteContext(glctx);
     g_sdl.DestroyWindow(win);
+    g_main_win = NULL;
     g_sdl.Quit();
+#ifdef _WIN32
     timeEndPeriod(1);
+#endif
     return 0;
 }
 
 #ifdef YYH_BUILD_DLL
-__declspec(dllexport) int __cdecl yyh_hd_run_ai_cfg(const char *cfg_path_utf8) {
+YYH_EXPORT int YYH_CDECL yyh_hd_run_ai_cfg(const char *cfg_path_utf8) {
     if (!cfg_path_utf8 || !cfg_path_utf8[0]) return 1;
     char *argv[3] = { "yyh_hd", "--ai-cfg", (char *)cfg_path_utf8 };
     return yyh_hd_run_main(3, argv);
 }
 
-__declspec(dllexport) int __cdecl yyh_hd_run_net_cfg(const char *cfg_path_utf8) {
+YYH_EXPORT int YYH_CDECL yyh_hd_run_net_cfg(const char *cfg_path_utf8) {
     if (!cfg_path_utf8 || !cfg_path_utf8[0]) return 1;
     char *argv[3] = { "yyh_hd", "--net-cfg", (char *)cfg_path_utf8 };
     return yyh_hd_run_main(3, argv);
 }
 
-__declspec(dllexport) int __cdecl yyh_hd_run_cli(int argc, char **argv) {
+YYH_EXPORT int YYH_CDECL yyh_hd_run_cli(int argc, char **argv) {
     return yyh_hd_run_main(argc, argv);
 }
 
 /* Pure deterministic unit-test hook for automated input-mapping & live-reload verification. */
-__declspec(dllexport) int __cdecl yyh_hd_test_map_inputs(
+YYH_EXPORT int YYH_CDECL yyh_hd_test_map_inputs(
     const char *cfg_path_utf8,
     const uint8_t *sdl_keys_512,
     const uint16_t *pad_masks_4,
@@ -10783,7 +11190,7 @@ static int16_t mock_gc_get_axis(SDL_GameController *gc, int axis) {
 }
 
 /* Pure deterministic unit-test hook for gamepad token parsing (AI cfg + Netplay cfg + live reload + fallback). */
-__declspec(dllexport) int __cdecl yyh_hd_test_pad_mapping(
+YYH_EXPORT int YYH_CDECL yyh_hd_test_pad_mapping(
     const char *cfg_path_utf8,
     int is_net_cfg,
     int pad_idx,

@@ -19,14 +19,21 @@ contextBridge.exposeInMainWorld("yyhDesktop", {
   },
 
   // Native dialogs & OS shell
-  pickRomFile: () => ipcRenderer.invoke("dialog:pick-rom"),
-  pickModFile: () => ipcRenderer.invoke("dialog:pick-mod"),
+  pickRomFile: (lang) => ipcRenderer.invoke("dialog:pick-rom", lang),
+  pickModFile: (lang) => ipcRenderer.invoke("dialog:pick-mod", lang),
   openPath: (p) => ipcRenderer.invoke("shell:open-path", p),
   showItemInFolder: (p) => ipcRenderer.invoke("shell:show-item", p),
   openExternal: (url) => ipcRenderer.invoke("shell:open-external", url),
 
+  // Native Windows icon shortcuts (zero custom .exe)
+  getShortcutStatus: () => ipcRenderer.invoke("shortcut:status"),
+  createDesktopShortcut: () => ipcRenderer.invoke("shortcut:create-desktop"),
+  ensureRootShortcut: () => ipcRenderer.invoke("shortcut:ensure-root"),
+  revealRootShortcut: () => ipcRenderer.invoke("shortcut:reveal-root"),
+
   // Multi-Studio isolated WebContentsView host
-  openStudio: (studioKey, bounds) => ipcRenderer.invoke("studio:open", studioKey, bounds),
+  openStudio: (studioKey, bounds, lang) => ipcRenderer.invoke("studio:open", studioKey, bounds, lang),
+  setStudioLang: (lang) => ipcRenderer.invoke("studio:set-lang", lang),
   hideStudios: () => ipcRenderer.invoke("studio:hide-all"),
   resizeStudios: (bounds) => ipcRenderer.invoke("studio:resize", bounds),
   reloadStudio: (studioKey) => ipcRenderer.invoke("studio:reload", studioKey),

@@ -8,8 +8,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform_compat.h"
 #ifdef CreateWindow
 #undef CreateWindow
 #endif
@@ -25,6 +24,7 @@
 #define SDL_WINDOW_SHOWN        0x00000004u
 #define SDL_WINDOW_HIDDEN       0x00000008u
 #define SDL_WINDOW_RESIZABLE    0x00000020u
+#define SDL_WINDOW_ALLOW_HIGHDPI 0x00002000u
 
 #define SDL_GL_RED_SIZE                   0
 #define SDL_GL_GREEN_SIZE                 1
@@ -32,8 +32,10 @@
 #define SDL_GL_DOUBLEBUFFER               5
 #define SDL_GL_CONTEXT_MAJOR_VERSION      17
 #define SDL_GL_CONTEXT_MINOR_VERSION      18
+#define SDL_GL_CONTEXT_FLAGS              20
 #define SDL_GL_CONTEXT_PROFILE_MASK       21
 #define SDL_GL_CONTEXT_PROFILE_CORE       0x0001
+#define SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG 0x0002
 
 #define SDL_QUIT            0x100
 #define SDL_WINDOWEVENT     0x200
@@ -182,7 +184,7 @@ typedef union {
 } SDL_Event;
 
 typedef struct {
-    HMODULE dll;
+    yyh_lib_t dll;
     int (*Init)(uint32_t flags);
     void (*Quit)(void);
     const char *(*GetError)(void);
@@ -191,11 +193,13 @@ typedef struct {
     void (*SetWindowTitle)(SDL_Window *win, const char *title);
     int (*SetWindowFullscreen)(SDL_Window *win, uint32_t flags);
     void (*GetWindowSize)(SDL_Window *win, int *w, int *h);
+    void (*RaiseWindow)(SDL_Window *win);
     int (*GL_SetAttribute)(int attr, int value);
     SDL_GLContext (*GL_CreateContext)(SDL_Window *win);
     void (*GL_DeleteContext)(SDL_GLContext ctx);
     int (*GL_SetSwapInterval)(int interval);
     void (*GL_SwapWindow)(SDL_Window *win);
+    void (*GL_GetDrawableSize)(SDL_Window *win, int *w, int *h);
     void *(*GL_GetProcAddress)(const char *proc);
     int (*PollEvent)(SDL_Event *ev);
     const uint8_t *(*GetKeyboardState)(int *numkeys);
@@ -222,10 +226,20 @@ typedef struct {
 
 static int sdl2_load(SDL2API *api, const char *dll_path) {
     memset(api, 0, sizeof(*api));
-    api->dll = LoadLibraryA(dll_path);
-    if (!api->dll) api->dll = LoadLibraryA("SDL2.dll");
+    api->dll = yyh_dlopen_utf8(dll_path);
+#ifdef _WIN32
+    if (!api->dll) api->dll = yyh_dlopen_utf8("SDL2.dll");
+#elif defined(__APPLE__)
+    if (!api->dll) api->dll = yyh_dlopen_utf8("libSDL2.dylib");
+    if (!api->dll) api->dll = yyh_dlopen_utf8("libSDL2-2.0.0.dylib");
+    if (!api->dll) api->dll = yyh_dlopen_utf8("/opt/homebrew/lib/libSDL2.dylib");
+    if (!api->dll) api->dll = yyh_dlopen_utf8("/usr/local/lib/libSDL2.dylib");
+#else
+    if (!api->dll) api->dll = yyh_dlopen_utf8("libSDL2-2.0.so.0");
+    if (!api->dll) api->dll = yyh_dlopen_utf8("libSDL2.so");
+#endif
     if (!api->dll) return 0;
-#define SDL_SYM(name) do { *(void**)(&api->name) = (void*)GetProcAddress(api->dll, "SDL_" #name); if (!api->name) return 0; } while (0)
+#define SDL_SYM(name) do { *(void**)(&api->name) = yyh_dlsym(api->dll, "SDL_" #name); if (!api->name) return 0; } while (0)
     SDL_SYM(Init);
     SDL_SYM(Quit);
     SDL_SYM(GetError);
@@ -260,8 +274,10 @@ static int sdl2_load(SDL2API *api, const char *dll_path) {
     SDL_SYM(GameControllerGetAxis);
     SDL_SYM(GameControllerUpdate);
 #undef SDL_SYM
-    *(void**)(&api->GameControllerGetPlayerIndex) = (void*)GetProcAddress(api->dll, "SDL_GameControllerGetPlayerIndex");
-    *(void**)(&api->GameControllerName) = (void*)GetProcAddress(api->dll, "SDL_GameControllerName");
+    *(void**)(&api->RaiseWindow) = yyh_dlsym(api->dll, "SDL_RaiseWindow");
+    *(void**)(&api->GL_GetDrawableSize) = yyh_dlsym(api->dll, "SDL_GL_GetDrawableSize");
+    *(void**)(&api->GameControllerGetPlayerIndex) = yyh_dlsym(api->dll, "SDL_GameControllerGetPlayerIndex");
+    *(void**)(&api->GameControllerName) = yyh_dlsym(api->dll, "SDL_GameControllerName");
     return 1;
 }
 

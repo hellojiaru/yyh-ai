@@ -16,13 +16,15 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.1.1",
+    version: "3.2.0",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
     lastStudioOpened: null,     // tracks if we just left a studio to auto-refresh mods!
     activeModTab: "hd",
     activeCharSlot: null,
+    charModalContext: "battle", // "battle" | "room"
+    roomCharSeat: null,
     activeCharFilter: "all",
     activeMapperTarget: "kb1",
     listeningAct: null,
@@ -61,7 +63,10 @@
     updateModalOpen: false,
     updatePoller: null,
     prevStudioBeforeUpdateModal: null,
+    shortcut: null,
   };
+
+  const SHORTCUT_PROMPT_KEY = "yyh_shortcut_prompt_v1";
 
   const STUDIO_META = {
     character: { zh: "角色工坊", en: "Character Studio", dot: "#dotStudioChar" },
@@ -69,92 +74,20 @@
     stage:     { zh: "地图工坊", en: "Stage Studio",     dot: "#dotStudioStage" },
   };
 
-  const I18N = {
-    zh: {
-      appTitle: "幽游白书 · 魔强统一战",
-      changeRom: "更换 ROM",
-      pickRom: "选择 ROM",
-      railPlay: "实战",
-      railStudios: "创作工坊",
-      navBattle: "实战大厅",
-      navOnline: "联机天梯",
-      navMods: "模组中心",
-      navControls: "控制器",
-      navReplays: "对局回放",
-      navSettings: "系统指南",
-      stCharShort: "角色工坊",
-      stHdShort: "高清工坊",
-      stStageShort: "地图工坊",
-      quickLabel: "快捷组合",
-      stageSelect: "对战舞台 STAGE",
-      swHd: "HD-2D 高清",
-      swSingleLane: "单线模式",
-      swReplay: "自动录像",
-      swSound: "游戏原声",
-      startFight: "启动实战",
-      startVanilla: "🕹 原版菜单",
-      modsTitle: "模组中心与创作工坊",
-      modsSub: "所有扩展纯内存加载，绝不修改原版 ROM · 在左侧工坊导出后切回大厅自动热刷新",
-      btnImportMod: "+ 导入本地 Mod / 资源包",
-      btnOpenDir: "📂 打开目录",
-      studioChar: "🎨 打开角色工坊",
-      studioCharDesc: "原创角色 / 68000 技能改写 / 181 判定框 / Z80 语音",
-      studioHd: "✨ 打开高清工坊",
-      studioHdDesc: "L4 赛璐璐精灵重绘 / 2P-4P 配色 / 8舞台高清包",
-      studioStage: "🏯 打开地图工坊",
-      studioStageDesc: "2048×1024 双层卷轴 / 60fps 天气 / 地形机关",
-      btnCopyPrompt: "🤖 复制 Agent 提示词",
-      stCopyPrompt: "🤖 复制提示词",
-      ctrlTitle: "多人控制器配对与改键中心",
-      ctrlSub: "内置 SEGA Team Player 4P 分线模拟 · 双键盘 + 4 手柄物理隔离 · 点击按键实时改键（支持真手柄按键捕获）",
-      repTitle: "对局回放库",
-      repSub: "逐帧 100% 确定性输入录像 (.yyhrep.gz) · 原画质复现历史实战对决",
-      setTitle: "渲染画质、高级选项与新手指南",
-      setSub: "实时对比 HD-2D 渲染模式 · 所有选项即时持久化到 user_settings.json",
-    },
-    en: {
-      appTitle: "Yu Yu Hakusho: Makyou Toitsusen",
-      changeRom: "Swap ROM",
-      pickRom: "Pick ROM",
-      railPlay: "PLAY",
-      railStudios: "STUDIOS",
-      navBattle: "Battle",
-      navOnline: "Online",
-      navMods: "Mods Hub",
-      navControls: "Controls",
-      navReplays: "Replays",
-      navSettings: "Settings",
-      stCharShort: "Char Studio",
-      stHdShort: "HD Studio",
-      stStageShort: "Stage Studio",
-      quickLabel: "Quick Preset",
-      stageSelect: "BATTLE STAGE",
-      swHd: "HD-2D Render",
-      swSingleLane: "Single Lane",
-      swReplay: "Auto Replay",
-      swSound: "FM Audio",
-      startFight: "START FIGHT",
-      startVanilla: "🕹 Vanilla Menu",
-      modsTitle: "Unified Mods Hub & Studios",
-      modsSub: "100% in-memory patching · Export in any Studio tab and switch back for instant refresh",
-      btnImportMod: "+ Import Mod / HD Pack",
-      btnOpenDir: "📂 Open Folder",
-      studioChar: "🎨 Open Character Studio",
-      studioCharDesc: "Custom Fighters / M68K Skill-Forge / 181 Hitboxes",
-      studioHd: "✨ Open HD Pack Studio",
-      studioHdDesc: "L4 Cel-Anime Sprites / 2P-4P Skins / 8 Stages",
-      studioStage: "🏯 Open Stage Studio",
-      studioStageDesc: "Dual-Plane Parallax / 60fps Weather / Gimmicks",
-      btnCopyPrompt: "🤖 Copy Agent Prompt",
-      stCopyPrompt: "🤖 Copy Prompt",
-      ctrlTitle: "Multi-Controller Pairing & Keybinds",
-      ctrlSub: "SEGA Team Player 4P isolated devices · Click any button to bind keyboard or live gamepad input",
-      repTitle: "Match Replay Library",
-      repSub: "Bit-exact deterministic input replays (.yyhrep.gz)",
-      setTitle: "Graphics, Advanced & Combat Guide",
-      setSub: "Live HD-2D vs CRT vs Raw comparison · Persists cleanly to user_settings.json",
-    },
+  const I18N_MOD = window.YYH_I18N || {
+    DICT: { zh: {}, en: {} },
+    t: (_l, k) => k,
+    applyDom: () => {},
+    translateRemoteError: (_l, s) => s,
+    buildStudioQuickPrompt: () => "",
   };
+  const I18N = I18N_MOD.DICT;
+  function t(key, vars) { return I18N_MOD.t(state.lang, key, vars); }
+  function trErr(raw) { return I18N_MOD.translateRemoteError(state.lang, raw); }
+  function studioName(key) {
+    const meta = STUDIO_META[key];
+    return meta ? (state.lang === "en" ? meta.en : meta.zh) : String(key || "");
+  }
 
   async function apiGet(path) {
     const res = await fetch(`${API_BASE}${path}`, {
@@ -449,10 +382,6 @@
       const running = Boolean(state.studios?.[k]?.running);
       if (dot) dot.classList.toggle("running", running);
     }
-    const c = state.studios;
-    if ($("#cardBadgeChar")) $("#cardBadgeChar").textContent = c.character?.running ? `RUNNING · PORT ${c.character.port}` : "CHARACTER STUDIO · 懒启动内置标签";
-    if ($("#cardBadgeHd"))   $("#cardBadgeHd").textContent   = c.hd?.running ? `RUNNING · PORT ${c.hd.port}` : "HD PACK STUDIO · 懒启动内置标签";
-    if ($("#cardBadgeStage")) $("#cardBadgeStage").textContent = c.stage?.running ? `RUNNING · PORT ${c.stage.port}` : "STAGE STUDIO · 懒启动内置标签";
   }
 
   // ---- 6. Render Battle Lobby -----------------------------------------------
@@ -575,7 +504,7 @@
     return `
       <div class="fighter-card ${isRight ? "side-right" : ""}" style="--seat-color:${meta.color}">
         <div class="fc-top">
-          <button class="portrait-btn" data-pick-slot="${slot}" ${compactPortrait ? 'style="width:108px;height:108px;"' : ""} title="点击打开街机选人网格">
+          <button class="portrait-btn" data-pick-slot="${slot}" ${compactPortrait ? 'style="width:108px;height:108px;"' : ""} title="${escHtml(t("pickPortraitTitle"))}">
             ${buildPortraitHTML(f)}
           </button>
           <div class="fc-meta">
@@ -586,7 +515,7 @@
             </div>
             <div class="fc-name-row">
               <div class="fc-name" ${compactPortrait ? 'style="font-size:19px;"' : ""}>${fName(f)}</div>
-              <button class="btn-dice" data-roll-slot="${slot}" title="随机抽取一位斗士">🎲 ${state.lang === "en" ? "Roll" : "随机"}</button>
+              <button class="btn-dice" data-roll-slot="${slot}" title="${escHtml(t("rollFighterTitle"))}">${t("rollBtn")}</button>
             </div>
             <div class="hud-bars">
               <div class="hud-bar-row"><span class="bar-kanji hp">体</span><div class="bar-track hp"><div class="bar-fill hp" style="width:${f.hp}%"></div></div></div>
@@ -633,7 +562,7 @@
 
     return `
       <div class="seat-mini-card" style="--seat-color:${meta.color}">
-        <button class="portrait-btn" data-pick-slot="${slot}" title="点击更换角色">
+        <button class="portrait-btn" data-pick-slot="${slot}" title="${escHtml(t("changeFighterTitle"))}">
           ${buildPortraitHTML(f)}
         </button>
         <div class="smc-body">
@@ -643,7 +572,7 @@
               <span class="ingame-badge ${badgeCls}">${badgeTxt}</span>
               <span class="smc-name">${fName(f)}</span>
             </div>
-            <button class="btn-dice" data-roll-slot="${slot}" title="随机角色">🎲</button>
+            <button class="btn-dice" data-roll-slot="${slot}" title="${escHtml(t("rollFighterShortTitle"))}">🎲</button>
           </div>
           <div class="smc-controls">
             <select class="arcade-select" data-slot="${slot}" data-field="brain">
@@ -827,18 +756,18 @@
       btnStop.disabled = true;
       if (state.aiError) {
         orb.className = "status-orb error";
-        main.textContent = `AI 引擎异常: ${state.aiError}`;
+        main.textContent = t("dockAiErr", { err: state.aiError });
       } else if (!state.rom) {
         orb.className = "status-orb warming";
-        main.textContent = state.lang === "en" ? "Please select your official MD ROM from the top bar" : "请先点击顶部状态栏选择您的原版 ROM 文件";
+        main.textContent = t("dockNoRom");
       } else if (!state.aiReady) {
         orb.className = "status-orb warming";
-        main.textContent = state.lang === "en" ? "Warming up Neural AI runtime..." : "正在后台预热神经网络 AI 推理引擎（可直接开战）...";
+        main.textContent = t("dockWarming");
       } else {
         orb.className = "status-orb ready";
         main.textContent = state.battle.state === "error" && state.battle.text
-          ? state.battle.text
-          : (state.lang === "en" ? "AI Engine & ROM Ready — Click FIGHT!" : "AI 引擎与日版 ROM 已就绪 · 随时开战");
+          ? trErr(state.battle.text)
+          : t("dockReady");
       }
     }
 
@@ -853,7 +782,7 @@
         return `${fName(f)}(${b.kind === "human" ? `${sl + 1}P` : b.badge})`;
       });
       const matchup = curMode === "1v1" ? `${parts[0]} vs ${parts[1]}` : parts.join(" · ");
-      const ren = state.settings.hd_renderer ? "HD-2D" : "1994 原版";
+      const ren = state.settings.hd_renderer ? "HD-2D" : t("renVanillaShort");
       sub.textContent = `${state.lang === "en" ? modeObj.en : modeObj.zh} · ${matchup} · ${activeStage ? sName(activeStage) : ""} · ${ren}`;
     }
   }
@@ -868,8 +797,84 @@
     renderDock();
   }
 
-  // ---- 7. Arcade Character Select Modal -------------------------------------
+  // ---- 7. Arcade Character Select Modal (Battle Lobby + Online Custom Rooms) --
+  function getRoomPickerFighters() {
+    const d = onlineState.data || {};
+    const curRoom = d.room;
+    const myPid = d.player?.player_id || "";
+    const isHost = Boolean(curRoom && myPid && curRoom.host_id === myPid);
+    const localShas = new Set((d.local_mod_shas || []).map(x => String(x).toLowerCase()));
+    const pool = curRoom?.host_mod_pool || [];
+    const poolCharById = {};
+    const poolCharBySha = {};
+    for (const m of pool) {
+      if (m && m.type === "char") {
+        poolCharById[m.id] = m;
+        if (m.sha256) poolCharBySha[String(m.sha256).toLowerCase()] = m;
+      }
+    }
+    const isLegacy = isLegacyRoomServer(curRoom);
+    const base = state.fighters.filter(f => (isLegacy ? f.kind === "vanilla" : (f.kind === "random" || f.kind === "vanilla")));
+    if (isLegacy) return base;
+    if (isHost) {
+      const catById = {};
+      for (const c of (d.host_mod_catalog || [])) {
+        if (c && c.type === "char") catById[c.id] = c;
+      }
+      const hostMods = state.fighters
+        .filter(f => f.kind === "char_mod" || f.kind === "skill_mod")
+        .map(f => {
+          const mid = f.id.startsWith("mod:") ? f.id.slice(4) : f.id;
+          const cat = catById[mid];
+          const inPool = Boolean(poolCharById[mid]);
+          return {
+            ...f,
+            _roomSizeBytes: cat?.size_bytes || 0,
+            _roomTag: inPool ? t("cmRoomInPool") : t("cmRoomAutoMount"),
+            _roomReady: true,
+          };
+        });
+      return [...base, ...hostMods];
+    }
+    // Guest: show vanilla + ONLY character mods curated in Host's room pool (zero clutter, zero full-library dump!)
+    const localCharById = {};
+    for (const f of state.fighters) {
+      if (f.kind === "char_mod" || f.kind === "skill_mod") {
+        localCharById[f.id.startsWith("mod:") ? f.id.slice(4) : f.id] = f;
+      }
+    }
+    const guestMods = pool
+      .filter(m => m && m.type === "char")
+      .map(m => {
+        const sha = String(m.sha256 || "").toLowerCase();
+        const ready = Boolean(sha && localShas.has(sha));
+        const localF = localCharById[m.id];
+        return {
+          id: `mod:${m.id}`,
+          kind: m.project_kind === "vanilla_mod" ? "skill_mod" : "char_mod",
+          is_mod: true,
+          zh: m.name || localF?.zh || m.id,
+          en: m.name || localF?.en || m.id,
+          portrait_url: (ready && localF?.portrait_url) ? localF.portrait_url : "",
+          thumb_b64: m.thumb_b64 || "",
+          pixelated: Boolean(localF?.pixelated),
+          hp: localF?.hp || 85,
+          sp: localF?.sp || 85,
+          bio_zh: m.title || localF?.bio_zh || (m.author ? `作者: ${m.author}` : ""),
+          bio_en: m.title || localF?.bio_en || (m.author ? `By ${m.author}` : ""),
+          tags_zh: [m.project_kind === "vanilla_mod" ? "原版改招" : "原创角色", fmtBytes(m.size_bytes || 0)],
+          tags_en: [m.project_kind === "vanilla_mod" ? "Skill Mod" : "Custom Fighter", fmtBytes(m.size_bytes || 0)],
+          _roomSizeBytes: m.size_bytes || 0,
+          _roomReady: ready,
+          _roomTag: ready ? t("cmRoomReady") : `⬇ ${fmtBytes(m.size_bytes || 0)}`,
+        };
+      });
+    return [...base, ...guestMods];
+  }
+
   function openCharModal(slot) {
+    state.charModalContext = "battle";
+    state.roomCharSeat = null;
     state.activeCharSlot = slot;
     const meta = state.catalog.team_meta[state.settings.mode][String(slot)];
     const pill = $("#cmSeatPill");
@@ -882,9 +887,26 @@
     updateCharPreview(getFighter(curId));
   }
 
+  function openRoomCharModal(seatIdx, seatLabel, seatColor, curSpec) {
+    state.charModalContext = "room";
+    state.activeCharSlot = null;
+    state.roomCharSeat = seatIdx;
+    const pill = $("#cmSeatPill");
+    pill.textContent = seatLabel;
+    pill.style.background = seatColor || "#38bdf8";
+    $("#charModal").classList.remove("hidden");
+    playSfx("confirm");
+    renderCharGrid();
+    const candidates = getRoomPickerFighters();
+    const curF = candidates.find(x => x.id === String(curSpec || "20")) || candidates[0];
+    updateCharPreview(curF);
+  }
+
   function closeCharModal() {
     $("#charModal").classList.add("hidden");
     state.activeCharSlot = null;
+    state.roomCharSeat = null;
+    state.charModalContext = "battle";
   }
 
   function updateCharPreview(f) {
@@ -894,6 +916,10 @@
       img.src = assetUrl(f.portrait_url);
       img.style.opacity = "1";
       img.classList.toggle("pixelated", Boolean(f.pixelated));
+    } else if (f.thumb_b64) {
+      img.src = f.thumb_b64;
+      img.style.opacity = "1";
+      img.classList.remove("pixelated");
     } else {
       img.src = assetUrl("/assets/app_icon.png");
       img.style.opacity = "0.85";
@@ -906,13 +932,23 @@
     $("#cmpSp").style.width = `${f.sp || 85}%`;
     $("#cmpBio").textContent = state.lang === "en" ? (f.bio_en || f.bio_zh || "") : (f.bio_zh || "");
     const tags = state.lang === "en" ? (f.tags_en || f.tags_zh || []) : (f.tags_zh || []);
-    $("#cmpChips").innerHTML = tags.map(t => `<span class="m-tag">${t}</span>`).join("");
+    $("#cmpChips").innerHTML = tags.map(tg => `<span class="m-tag">${escHtml(tg)}</span>`).join("");
   }
 
   function renderCharGrid() {
     const grid = $("#cmGrid");
-    const curId = state.activeCharSlot !== null ? String(state.settings.roster_by_mode[state.settings.mode][String(state.activeCharSlot)].char_id) : "";
-    const list = state.fighters.filter(f => {
+    const isRoom = state.charModalContext === "room";
+    let curId = "";
+    let sourceList = state.fighters;
+    if (isRoom) {
+      sourceList = getRoomPickerFighters();
+      const curRoom = onlineState.data?.room;
+      const seatObj = (curRoom?.seats || []).find(s => Number(s.seat) === Number(state.roomCharSeat));
+      curId = String(seatObj?.fighter_spec || "20");
+    } else {
+      curId = state.activeCharSlot !== null ? String(state.settings.roster_by_mode[state.settings.mode][String(state.activeCharSlot)].char_id) : "";
+    }
+    const list = sourceList.filter(f => {
       if (state.activeCharFilter === "vanilla") return f.kind === "vanilla" || f.kind === "random";
       if (state.activeCharFilter === "mod") return f.kind === "char_mod" || f.kind === "skill_mod";
       return true;
@@ -920,23 +956,47 @@
 
     grid.innerHTML = list.map(f => {
       const badge = f.kind === "char_mod" ? `<span class="cm-cell-badge">★ MOD</span>`
-        : (f.kind === "skill_mod" ? `<span class="cm-cell-badge skill">⚡ 技能</span>` : "");
-      const media = f.portrait_url
-        ? `<img class="cm-cell-img ${f.pixelated ? "pixelated" : ""}" src="${assetUrl(f.portrait_url)}" alt="${fName(f)}" />`
-        : `<div class="cm-cell-img portrait-random"><div class="q-mark" style="font-size:44px;">?</div><span>RANDOM</span></div>`;
+        : (f.kind === "skill_mod" ? `<span class="cm-cell-badge skill">${t("cmBadgeSkill")}</span>` : "");
+      const subBadge = (isRoom && f._roomTag)
+        ? `<span class="cm-cell-sub ${f._roomReady ? "ready" : "need"}">${escHtml(f._roomTag)}</span>`
+        : "";
+      let media = "";
+      if (f.portrait_url) {
+        media = `<img class="cm-cell-img ${f.pixelated ? "pixelated" : ""}" src="${assetUrl(f.portrait_url)}" alt="${escHtml(fName(f))}" />`;
+      } else if (f.thumb_b64) {
+        media = `<img class="cm-cell-img" src="${f.thumb_b64}" alt="${escHtml(fName(f))}" />`;
+      } else {
+        media = `<div class="cm-cell-img portrait-random"><div class="q-mark" style="font-size:44px;">?</div><span>${f.id === "random" ? "RANDOM" : escHtml(fName(f).slice(0, 2))}</span></div>`;
+      }
       return `
-        <button class="cm-cell ${f.id === curId ? "selected" : ""}" data-fid="${f.id}">
+        <button class="cm-cell ${f.id === curId ? "selected" : ""}" data-fid="${escHtml(f.id)}">
           ${badge}
           ${media}
-          <div class="cm-cell-name">${fName(f)}</div>
+          ${subBadge}
+          <div class="cm-cell-name">${escHtml(fName(f))}</div>
         </button>`;
     }).join("");
 
+    const byId = Object.fromEntries(list.map(x => [x.id, x]));
     grid.querySelectorAll(".cm-cell").forEach(cell => {
-      const f = getFighter(cell.dataset.fid);
+      const f = byId[cell.dataset.fid] || getFighter(cell.dataset.fid);
       cell.addEventListener("mouseenter", () => { updateCharPreview(f); playSfx("tick"); });
-      cell.addEventListener("click", () => {
-        if (state.activeCharSlot !== null) {
+      cell.addEventListener("click", async () => {
+        if (state.charModalContext === "room") {
+          const seatIdx = state.roomCharSeat;
+          const curRoom = onlineState.data?.room;
+          const myPid = onlineState.data?.player?.player_id;
+          const seatObj = (curRoom?.seats || []).find(s => Number(s.seat) === Number(seatIdx));
+          playSfx("confirm");
+          closeCharModal();
+          if (seatObj && normalizeRoomSeat(seatObj).kind === "human" && seatObj.player_id === myPid) {
+            const payload = { fighter_spec: f.id };
+            if (!f.is_mod && f.id !== "random") payload.fighter_id = fighterToRomIdx(f);
+            await updateOnlineRoom(payload);
+          } else if (seatObj) {
+            await updateOnlineRoom({ seat_op: { seat: seatIdx, action: "set_fighter", fighter_spec: f.id } });
+          }
+        } else if (state.activeCharSlot !== null) {
           state.settings.roster_by_mode[state.settings.mode][String(state.activeCharSlot)].char_id = f.id;
           playSfx("confirm");
           persistSettings();
@@ -960,10 +1020,10 @@
         renderModsView();
         renderBattleView();
         renderSettingsPreview();
-        if (!silent) toast("↻ 已刷新本地角色、地图与高清包列表");
+        if (!silent) toast(t("toastModsRefreshed"));
       }
     } catch (err) {
-      if (!silent) toast(`刷新失败: ${err.message}`);
+      if (!silent) toast(t("toastRefreshFail", { err: err.message }));
     }
   }
 
@@ -1044,14 +1104,14 @@
       const bar = $("#dlProgressBar");
       if (bar) {
         bar.classList.remove("hidden");
-        $("#dlText").textContent = `🔗 正在连接下载 ${itemPayload.name || "Mod"}...`;
+        $("#dlText").textContent = t("dlConnecting", { name: itemPayload.name || "Mod" });
         const metaEl = $("#dlMeta");
-        if (metaEl) metaEl.textContent = mirrorUrls.length ? `多镜像 (${1 + mirrorUrls.length} 源)` : "";
+        if (metaEl) metaEl.textContent = mirrorUrls.length ? t("dlMultiMirror", { n: 1 + mirrorUrls.length }) : "";
         $("#dlFill").style.width = "0%";
       }
-      toast(`⬇ 开始下载安装: ${itemPayload.name || "Mod"}`);
+      toast(t("toastDlStarted", { name: itemPayload.name || "Mod" }));
     } else {
-      toast(`⚠ ${res.error}`, 4500);
+      toast(`⚠ ${trErr(res.error)}`, 4500);
     }
     return res;
   }
@@ -1069,7 +1129,7 @@
 
     state.subFetching = true;
     renderModsView();
-    if (!silent) toast("🌐 正在并发拉取社区订阅列表...");
+    if (!silent) toast(t("toastSubFetching"));
     try {
       const res = await apiPost("/api/v1/mods/subs/fetch", { force: Boolean(force) });
       if (res.ok) {
@@ -1089,13 +1149,13 @@
         state.subLastFetchText = `${hh}:${mm}`;
         if (!silent) {
           const totalItems = state.subFeeds.reduce((acc, f) => acc + ((f.ok && Array.isArray(f.items)) ? f.items.length : 0), 0);
-          toast(`✅ 已拉取 ${totalItems} 个社区 Mod`);
+          toast(t("toastSubFetched", { n: totalItems }));
         }
       } else if (!silent) {
-        toast(`⚠ ${res.error || "拉取社区列表失败"}`);
+        toast(`⚠ ${trErr(res.error) || t("networkError")}`);
       }
     } catch (err) {
-      if (!silent) toast(`⚠ 拉取失败: ${err.message}`);
+      if (!silent) toast(t("toastSubFetchFail", { err: err.message }));
     } finally {
       state.subFetching = false;
       renderModsView();
@@ -1127,7 +1187,7 @@
       const btnFetch = $("#btnFetchSubs");
       if (btnFetch) {
         btnFetch.disabled = state.subFetching || !subs.length;
-        btnFetch.textContent = state.subFetching ? "⏳ 拉取中..." : "↻ 刷新列表";
+        btnFetch.textContent = state.subFetching ? t("subBtnFetching") : t("subBtnFetch");
       }
 
       const feedByUrl = new Map(state.subFeeds.map(f => [f.url, f]));
@@ -1137,17 +1197,17 @@
 
       // Layer 1: Compact Subscription Sources Strip (NOT mixed into Mod grid!)
       const lbl = $("#subsSourcesLbl");
-      if (lbl) lbl.textContent = state.lang === "en" ? `Sources (${subs.length})` : `已订阅源 (${subs.length})`;
+      if (lbl) lbl.textContent = t("subSourcesLbl", { n: subs.length });
       const srcBox = $("#subsSourcesList");
       if (!subs.length) {
-        srcBox.innerHTML = `<span class="subs-empty-hint">尚未添加订阅源 — 支持粘贴社区 feed.json（多镜像）、国内直链 (如 CNB Release) 或 GameBanana 链接</span>`;
+        srcBox.innerHTML = `<span class="subs-empty-hint">${escHtml(t("subSourcesEmpty"))}</span>`;
       } else {
         let chipsHtml = "";
         if (subs.length > 1) {
           chipsHtml += `
             <div class="sub-chip ${state.activeSubFilter === "all" ? "active" : ""}">
               <button type="button" class="sub-chip-btn" data-sub-filter="all">
-                <span>全部来源</span>
+                <span>${escHtml(t("subAllSources"))}</span>
                 <span class="sub-chip-cnt">${totalSubItems}</span>
               </button>
             </div>`;
@@ -1157,7 +1217,7 @@
           const dotCls = state.subFetching ? "loading" : (f ? (f.ok ? "ok" : "err") : "");
           const cntTxt = f && f.ok ? `${(f.items || []).length}` : (f && !f.ok ? "!" : "—");
           const active = state.activeSubFilter === s.url;
-          const titleTip = `${s.url}${f && !f.ok ? `\n拉取失败: ${f.error}` : ""}`;
+          const titleTip = `${s.url}${f && !f.ok ? `\n${t("subFetchFailedTip", { err: trErr(f.error) })}` : ""}`;
           return `
             <div class="sub-chip ${active ? "active" : ""}" title="${escHtml(titleTip)}">
               <button type="button" class="sub-chip-btn" data-sub-filter="${encodeURIComponent(s.url)}">
@@ -1165,8 +1225,8 @@
                 <span class="sub-chip-name">${escHtml(s.name || s.url)}</span>
                 <span class="sub-chip-cnt">${cntTxt}</span>
               </button>
-              <button type="button" class="sub-chip-icon" data-open-sub="${encodeURIComponent(s.url)}" title="在浏览器打开来源页">↗</button>
-              <button type="button" class="sub-chip-icon rm" data-rm-sub="${encodeURIComponent(s.url)}" title="移除此订阅源">✕</button>
+              <button type="button" class="sub-chip-icon" data-open-sub="${encodeURIComponent(s.url)}" title="${escHtml(t("subOpenSourceTitle"))}">↗</button>
+              <button type="button" class="sub-chip-icon rm" data-rm-sub="${encodeURIComponent(s.url)}" title="${escHtml(t("subRemoveSourceTitle"))}">✕</button>
             </div>`;
         }).join("");
         srcBox.innerHTML = chipsHtml;
@@ -1199,7 +1259,7 @@
               state.subFeeds = state.subFeeds.filter(f => f.url !== u);
               if (state.activeSubFilter === u) state.activeSubFilter = "all";
               renderModsView();
-              toast("🗑 已移除订阅源");
+              toast(t("toastSubRemoved"));
             }
           });
         });
@@ -1212,7 +1272,7 @@
       if (errFeeds.length) {
         errBox.classList.remove("hidden");
         errBox.innerHTML = errFeeds.map(f =>
-          `<div class="subs-error-item">⚠ 订阅源「${escHtml(f.name || f.url)}」拉取失败：${escHtml(f.error || "网络错误")}</div>`
+          `<div class="subs-error-item">${escHtml(t("subErrItem", { name: f.name || f.url, err: trErr(f.error) || t("networkError") }))}</div>`
         ).join("");
       } else {
         errBox.classList.add("hidden");
@@ -1233,12 +1293,12 @@
         const filterName = state.activeSubFilter === "all"
           ? ""
           : ` · ${subs.find(s => s.url === state.activeSubFilter)?.name || ""}`;
-        feedTitleEl.innerHTML = `📦 社区可安装 Mod <span class="m-tag">${modCards.length} 项</span>${filterName ? `<span style="font-size:11.5px;color:var(--text-sub);font-weight:600;">${escHtml(filterName)}</span>` : ""}`;
+        feedTitleEl.innerHTML = `${escHtml(t("subFeedTitle"))} <span class="m-tag">${escHtml(t("subFeedCountTag", { n: modCards.length }))}</span>${filterName ? `<span style="font-size:11.5px;color:var(--text-sub);font-weight:600;">${escHtml(filterName)}</span>` : ""}`;
       }
       if (feedMetaEl) {
-        if (state.subFetching) feedMetaEl.textContent = "正在同步社区目录（仅拉取轻量 JSON）...";
-        else if (state.subLastFetchText) feedMetaEl.textContent = `上次更新 ${state.subLastFetchText} · 进入此页自动拉取`;
-        else feedMetaEl.textContent = subs.length ? "进入此页自动拉取" : "添加订阅源后自动拉取";
+        if (state.subFetching) feedMetaEl.textContent = t("subFeedSyncing");
+        else if (state.subLastFetchText) feedMetaEl.textContent = t("subFeedUpdated", { time: state.subLastFetchText });
+        else feedMetaEl.textContent = subs.length ? t("subFeedAutoOnEnter") : t("subFeedAutoOnAdd");
       }
 
       if (modCards.length) {
@@ -1330,22 +1390,21 @@
           const match = findInstalledMatch(it, dlUrl, dlFile);
           const tags = [];
           if (it.category) tags.push({ text: it.category, cls: "" });
-          if (dlMirrors.length > 0) tags.push({ text: `⚡ ${1 + dlMirrors.length} 镜像源`, cls: "mirror" });
+          if (dlMirrors.length > 0) tags.push({ text: t("subMirrorsTag", { n: 1 + dlMirrors.length }), cls: "mirror" });
           if (it.version && it.version !== "1.0") tags.push({ text: `v${it.version}`, cls: "" });
           if (sizeTxt) tags.push({ text: sizeTxt, cls: "" });
           if (it.author) tags.push({ text: `by ${it.author}`, cls: "" });
           if (!sizeTxt && dlFile) tags.push({ text: dlFile, cls: "" });
-          const en = state.lang === "en";
           let actionHtml = "";
           if (dlUrl) {
             if (match.installed && match.hasUpdate) {
-              actionHtml = `<button class="btn-secondary" data-dl-idx="${idx}" title="${escHtml(dlFile || it.name || 'Mod')}">${en ? "⬆ Update" : "⬆ 更新"}</button>`;
+              actionHtml = `<button class="btn-secondary" data-dl-idx="${idx}" title="${escHtml(dlFile || it.name || 'Mod')}">${t("subBtnUpdate")}</button>`;
             } else if (match.installed) {
               actionHtml = `
-                <button type="button" class="btn-installed-pill" data-goto-mod-tab="${match.tab}" title="${en ? "Already installed locally — click to view" : "本地已安装，点击前往对应标签页管理"}">${en ? "✓ Installed" : "✓ 已安装"}</button>
-                <button type="button" class="btn-reinstall-mini" data-dl-idx="${idx}" title="${escHtml((en ? "Redownload & reinstall: " : "重新下载覆盖安装：") + (dlFile || it.name || 'Mod'))}">${en ? "↻ Reinstall" : "↻ 重装"}</button>`;
+                <button type="button" class="btn-installed-pill" data-goto-mod-tab="${match.tab}" title="${escHtml(t("subBtnInstalledTitle"))}">${t("subBtnInstalled")}</button>
+                <button type="button" class="btn-reinstall-mini" data-dl-idx="${idx}" title="${escHtml(t("subBtnReinstallTitle", { name: dlFile || it.name || 'Mod' }))}">${t("subBtnReinstall")}</button>`;
             } else {
-              actionHtml = `<button class="btn-secondary" data-dl-idx="${idx}" title="${escHtml(dlFile || it.name || 'Mod')}">${en ? "⬇ Install" : "⬇ 一键安装"}</button>`;
+              actionHtml = `<button class="btn-secondary" data-dl-idx="${idx}" title="${escHtml(dlFile || it.name || 'Mod')}">${t("subBtnInstall")}</button>`;
             }
           }
           return `
@@ -1354,12 +1413,12 @@
               <div class="mod-info">
                 <div class="mod-name">
                   <span>${escHtml(it.name || "Untitled Mod")}</span>
-                  ${it.page_url ? `<button type="button" class="mod-link-btn" data-open-mod="${encodeURIComponent(it.page_url)}" title="打开社区原帖">↗ 详情</button>` : ""}
-                  ${dlUrl ? `<button type="button" class="mod-link-btn dl" data-browser-dl="${encodeURIComponent(dlUrl)}" title="使用系统浏览器下载（适合配合下载器，下载后点击右上角本地导入）">🌐 浏览器下</button>` : ""}
+                  ${it.page_url ? `<button type="button" class="mod-link-btn" data-open-mod="${encodeURIComponent(it.page_url)}" title="${escHtml(t("subBtnDetailsTitle"))}">${t("subBtnDetails")}</button>` : ""}
+                  ${dlUrl ? `<button type="button" class="mod-link-btn dl" data-browser-dl="${encodeURIComponent(dlUrl)}" title="${escHtml(t("subBtnBrowserDlTitle"))}">${t("subBtnBrowserDl")}</button>` : ""}
                 </div>
                 <div class="mod-desc">${escHtml(it.summary || (dlFile ? `${dlFile} · ${feed.name}` : feed.name))}</div>
                 <div class="mod-tags">
-                  ${tags.map(t => `<span class="m-tag ${t.cls}">${escHtml(t.text)}</span>`).join("")}
+                  ${tags.map(tg => `<span class="m-tag ${tg.cls}">${escHtml(tg.text)}</span>`).join("")}
                 </div>
               </div>
               <div class="mod-actions">
@@ -1389,7 +1448,7 @@
             const u = decodeURIComponent(btn.dataset.browserDl);
             if (desktop?.openExternal) desktop.openExternal(u);
             else window.open(u, "_blank");
-            toast("🌐 已调用系统浏览器下载，完成后点击右上角「+ 导入本地 Mod / 资源包」即可安装", 5000);
+            toast(t("toastSubBrowserDl"), 5000);
           });
         });
         container.querySelectorAll("[data-dl-idx]").forEach(btn => {
@@ -1403,7 +1462,7 @@
               ? f0.mirrors
               : (Array.isArray(it.mirrors) ? it.mirrors : []);
             if (!dlUrl) {
-              toast("⚠ 该条目缺少有效下载地址");
+              toast(t("toastSubNoUrl"));
               return;
             }
             await startModDownloadJob({
@@ -1420,11 +1479,11 @@
           });
         });
       } else if (state.subFetching) {
-        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">⏳ 正在并发拉取社区 Mod 列表...</div><div class="mod-desc">仅请求轻量索引 JSON，拉取完成后支持 Range 断点续传、多镜像自动回退与一键安装。</div></div></div>`;
+        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">${escHtml(t("subEmptyLoadingTitle"))}</div><div class="mod-desc">${escHtml(t("subEmptyLoadingDesc"))}</div></div></div>`;
       } else if (!subs.length) {
-        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">暂无已订阅的社区源</div><div class="mod-desc">在上方输入国内高速 feed.json（如 CNB.cool Release 源）、Mod 文件直链或 GameBanana 链接，添加后即可自动拉取并支持断点续传安装。</div></div></div>`;
+        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">${escHtml(t("subEmptyNoSubTitle"))}</div><div class="mod-desc">${escHtml(t("subEmptyNoSubDesc"))}</div></div></div>`;
       } else {
-        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">当前筛选来源下暂无可安装的 Mod 条目</div><div class="mod-desc">可点击上方「↻ 刷新列表」重新同步，或检查订阅源链接是否有效。</div></div></div>`;
+        container.innerHTML = `<div class="mod-item" style="grid-column:1/-1;"><div class="mod-info"><div class="mod-name">${escHtml(t("subEmptyNoItemsTitle"))}</div><div class="mod-desc">${escHtml(t("subEmptyNoItemsDesc"))}</div></div></div>`;
       }
       return;
     }
@@ -1432,25 +1491,25 @@
     if (state.activeModTab === "hd") {
       container.innerHTML = hd.map((p, idx) => {
         const tags = [];
-        if (p.stages_cnt) tags.push(`${p.stages_cnt} 舞台`);
-        if (p.portraits_cnt) tags.push(`${p.portraits_cnt} 头像`);
-        if (p.l4_fighters_cnt) tags.push(`${p.l4_fighters_cnt} 角色 L4`);
-        if (p.custom_fighters_cnt) tags.push(`${p.custom_fighters_cnt} 联动 L4`);
+        if (p.stages_cnt) tags.push(t("modTagStages", { n: p.stages_cnt }));
+        if (p.portraits_cnt) tags.push(t("modTagPortraits", { n: p.portraits_cnt }));
+        if (p.l4_fighters_cnt) tags.push(t("modTagL4", { n: p.l4_fighters_cnt }));
+        if (p.custom_fighters_cnt) tags.push(t("modTagCustomL4", { n: p.custom_fighters_cnt }));
         tags.push(`${p.size_mb} MB`);
         return `
           <div class="mod-item ${p.enabled ? "enabled" : ""}">
-            <div class="mod-thumb"><img src="${assetUrl(p.thumb_url)}" alt="${p.name}" /></div>
+            <div class="mod-thumb"><img src="${assetUrl(p.thumb_url)}" alt="${escHtml(state.lang === "en" ? (p.name_en || p.name) : p.name)}" /></div>
             <div class="mod-info">
-              <div class="mod-name">${state.lang === "en" ? (p.name_en || p.name) : p.name}</div>
-              <div class="mod-desc">${state.lang === "en" ? (p.description_en || p.description || p.author) : (p.description || p.author)}</div>
-              <div class="mod-tags">${tags.map(t => `<span class="m-tag">${t}</span>`).join("")}</div>
+              <div class="mod-name">${escHtml(state.lang === "en" ? (p.name_en || p.name) : p.name)}</div>
+              <div class="mod-desc">${escHtml(state.lang === "en" ? (p.description_en || p.description || p.author) : (p.description || p.author))}</div>
+              <div class="mod-tags">${tags.map(tg => `<span class="m-tag">${escHtml(tg)}</span>`).join("")}</div>
             </div>
             <div class="mod-actions">
               <input type="checkbox" class="ios-sw" data-hd-toggle="${p.id}" ${p.enabled ? "checked" : ""} />
               <div class="prio-btns">
-                <button class="prio-btn" data-hd-move="${idx}:-1" title="提高优先级">▲</button>
-                <button class="prio-btn" data-hd-move="${idx}:1" title="降低优先级">▼</button>
-                <button class="btn-danger-sm" data-rm-kind="hd_pack" data-rm-id="${p.id}" title="删除">✕</button>
+                <button class="prio-btn" data-hd-move="${idx}:-1" title="${escHtml(t("modPrioUpTitle"))}">▲</button>
+                <button class="prio-btn" data-hd-move="${idx}:1" title="${escHtml(t("modPrioDownTitle"))}">▼</button>
+                <button class="btn-danger-sm" data-rm-kind="hd_pack" data-rm-id="${p.id}" title="${escHtml(t("modDeleteTitle"))}">✕</button>
               </div>
             </div>
           </div>`;
@@ -1484,19 +1543,19 @@
     } else if (state.activeModTab === "char") {
       container.innerHTML = cm.map(m => `
         <div class="mod-item ${m.enabled ? "enabled" : ""}">
-          <div class="mod-thumb"><img src="${assetUrl(m.portrait_url)}" alt="${m.name}" /></div>
+          <div class="mod-thumb"><img src="${assetUrl(m.portrait_url)}" alt="${escHtml(m.name)}" /></div>
           <div class="mod-info">
-            <div class="mod-name">${m.name}</div>
-            <div class="mod-desc">${m.title || ""} · 作者: ${m.author || "Community"}</div>
+            <div class="mod-name">${escHtml(m.name)}</div>
+            <div class="mod-desc">${escHtml(m.title || "")} · ${escHtml(t("modAuthor", { author: m.author || "Community" }))}</div>
             <div class="mod-tags">
-              <span class="m-tag">${m.project_kind === "vanilla_mod" ? "⚡ 原版技能 Mod" : "★ 原创角色"}</span>
-              <span class="m-tag">${m.n_frames || 0} 帧</span>
+              <span class="m-tag">${escHtml(m.project_kind === "vanilla_mod" ? t("modKindSkill") : t("modKindChar"))}</span>
+              <span class="m-tag">${escHtml(t("modFrames", { n: m.n_frames || 0 }))}</span>
               <span class="m-tag">${m.size_kb} KB</span>
             </div>
           </div>
           <div class="mod-actions">
             <input type="checkbox" class="ios-sw" data-cm-toggle="${m.id}" ${m.enabled ? "checked" : ""} />
-            <button class="btn-danger-sm" data-rm-kind="char_mod" data-rm-id="${m.id}">移除</button>
+            <button class="btn-danger-sm" data-rm-kind="char_mod" data-rm-id="${m.id}">${t("modRemoveBtn")}</button>
           </div>
         </div>
       `).join("");
@@ -1515,19 +1574,19 @@
     } else {
       container.innerHTML = sm.map(m => `
         <div class="mod-item ${m.enabled ? "enabled" : ""}">
-          <div class="mod-thumb"><img src="${assetUrl(m.thumb_url)}" alt="${m.name}" /></div>
+          <div class="mod-thumb"><img src="${assetUrl(m.thumb_url)}" alt="${escHtml(state.lang === "en" ? (m.name_en || m.name) : m.name)}" /></div>
           <div class="mod-info">
-            <div class="mod-name">${state.lang === "en" ? (m.name_en || m.name) : m.name}</div>
-            <div class="mod-desc">${state.lang === "en" ? (m.description_en || m.description) : m.description}</div>
+            <div class="mod-name">${escHtml(state.lang === "en" ? (m.name_en || m.name) : m.name)}</div>
+            <div class="mod-desc">${escHtml(state.lang === "en" ? (m.description_en || m.description) : m.description)}</div>
             <div class="mod-tags">
-              <span class="m-tag">天气: ${m.weather_type || "none"}</span>
-              ${m.has_bgm ? `<span class="m-tag">定制 BGM</span>` : ""}
+              <span class="m-tag">${escHtml(t("modWeather", { w: m.weather_type || "none" }))}</span>
+              ${m.has_bgm ? `<span class="m-tag">${escHtml(t("modCustomBgm"))}</span>` : ""}
               <span class="m-tag">${(m.size_kb / 1024).toFixed(1)} MB</span>
             </div>
           </div>
           <div class="mod-actions">
             <input type="checkbox" class="ios-sw" data-sm-toggle="${m.id}" ${m.enabled ? "checked" : ""} />
-            <button class="btn-danger-sm" data-rm-kind="stage_mod" data-rm-id="${m.id}">移除</button>
+            <button class="btn-danger-sm" data-rm-kind="stage_mod" data-rm-id="${m.id}">${t("modRemoveBtn")}</button>
           </div>
         </div>
       `).join("");
@@ -1547,10 +1606,10 @@
 
     container.querySelectorAll("[data-rm-kind]").forEach(btn => {
       btn.addEventListener("click", async () => {
-        if (!confirm(`确认移除该 Mod (${btn.dataset.rmId})？（角色 Mod 会安全归档至 archived/）`)) return;
+        if (!confirm(t("modConfirmRemove", { id: btn.dataset.rmId }))) return;
         const res = await apiPost("/api/v1/mods/remove", { kind: btn.dataset.rmKind, id: btn.dataset.rmId });
         if (res.ok) {
-          toast("🗑 已移除 Mod");
+          toast(t("toastModRemoved"));
           await refreshModsFromDisk(true);
         }
       });
@@ -1567,46 +1626,47 @@
     if (!state.settings || !state.catalog) return;
     const onlinePads = Object.entries(state.gamepads || {}).filter(([, p]) => p.connected);
     $("#padLiveDot").classList.toggle("offline", onlinePads.length === 0);
-    $("#padCountTag").textContent = `${2 + onlinePads.length} 设备就绪 (${onlinePads.length} 手柄)`;
+    $("#padCountTag").textContent = t("ctrlDevCount", { total: 2 + onlinePads.length, pads: onlinePads.length });
 
     const banner = $("#kbCollisionBanner");
     if (state.kbCollisions?.length) {
       banner.classList.remove("hidden");
-      banner.innerHTML = `<span>⚠ 检测到键盘 1 与键盘 2 存在键位冲突：${state.kbCollisions.map(c => `${c[0]} (${c[1]})`).join("、")}</span>`;
+      const sep = state.lang === "en" ? ", " : "、";
+      banner.innerHTML = `<span>${escHtml(t("ctrlCollision", { list: state.kbCollisions.map(c => `${c[0]} (${c[1]})`).join(sep) }))}</span>`;
     } else {
       banner.classList.add("hidden");
     }
 
     const devRows = [
-      { name: "⌨️ 键盘 1 (主键盘)", sub: "默认 1P · 可与 2P 键盘独立共存", online: true },
-      { name: "⌨️ 键盘 2 (副键盘)", sub: "默认 2P · 小键盘 / 方向键隔离方案", online: true },
+      { name: t("ctrlKb1Name"), sub: t("ctrlKb1Sub"), online: true },
+      { name: t("ctrlKb2Name"), sub: t("ctrlKb2Sub"), online: true },
     ];
     for (let i = 0; i < 4; i++) {
       const p = state.gamepads[String(i)];
       devRows.push({
-        name: `🎮 手柄插槽 #${i + 1}${p?.connected ? ` · ${p.name}` : ""}`,
-        sub: p?.connected ? `${p.kind || "XInput"} 已连接 · 即插即用` : "未检测到手柄（插入后自动亮灯）",
+        name: `${t("ctrlPadSlot", { idx: i + 1 })}${p?.connected ? ` · ${p.name}` : ""}`,
+        sub: p?.connected ? t("ctrlPadConnected", { kind: p.kind || "XInput" }) : t("ctrlPadStandbySub"),
         online: Boolean(p?.connected),
       });
     }
     $("#deviceList").innerHTML = devRows.map(d => `
       <div class="dev-row ${d.online ? "online" : ""}">
-        <div><div class="dev-name">${d.name}</div><div class="dev-sub">${d.sub}</div></div>
-        <span class="${d.online ? "tag-green" : "m-tag"}">${d.online ? "在线" : "待机"}</span>
+        <div><div class="dev-name">${escHtml(d.name)}</div><div class="dev-sub">${escHtml(d.sub)}</div></div>
+        <span class="${d.online ? "tag-green" : "m-tag"}">${d.online ? t("ctrlStatusOnline") : t("ctrlStatusStandby")}</span>
       </div>
     `).join("");
 
-    const t = state.activeMapperTarget;
+    const tTarget = state.activeMapperTarget;
     $$(".pad-key").forEach(btn => {
       const act = btn.dataset.act;
       btn.classList.toggle("listening", state.listeningAct === act);
       const valEl = btn.querySelector(".pk-val");
       if (state.listeningAct === act) {
-        valEl.textContent = t === "pad" ? "按手柄..." : "请按键...";
-      } else if (t === "kb1") {
+        valEl.textContent = tTarget === "pad" ? t("ctrlPressPad") : t("ctrlPressKey");
+      } else if (tTarget === "kb1") {
         valEl.textContent = formatKbDisplay(state.settings.custom_kb[act]);
         btn.title = state.settings.custom_kb[act] || "";
-      } else if (t === "kb2") {
+      } else if (tTarget === "kb2") {
         valEl.textContent = formatKbDisplay(state.settings.custom_kb2[act]);
         btn.title = state.settings.custom_kb2[act] || "";
       } else {
@@ -1614,6 +1674,76 @@
         btn.title = formatPadTokensTooltip(state.settings.custom_pad[act]);
       }
     });
+  }
+
+  // Cross-platform Web Gamepad API poller (provides native macOS / Linux controller binding & seat claiming
+  // while preserving Windows XInput/DirectInput backend priority on win32).
+  function pollWebGamepads() {
+    const out = {};
+    const raw = (typeof navigator !== "undefined" && navigator.getGamepads) ? navigator.getGamepads() : [];
+    let slot = 0;
+    for (let i = 0; i < raw.length && slot < 4; i++) {
+      const gp = raw[i];
+      if (!gp || !gp.connected) continue;
+      const prefix = `X${slot + 1}`;
+      const pressed = [];
+      const btn = (idx) => Boolean(gp.buttons?.[idx] && (gp.buttons[idx].pressed || gp.buttons[idx].value > 0.5));
+      if (btn(0))  pressed.push(`${prefix} A`);
+      if (btn(1))  pressed.push(`${prefix} B`);
+      if (btn(2))  pressed.push(`${prefix} X`);
+      if (btn(3))  pressed.push(`${prefix} Y`);
+      if (btn(4))  pressed.push(`${prefix} LeftShoulder`);
+      if (btn(5))  pressed.push(`${prefix} RightShoulder`);
+      if (btn(6))  pressed.push(`${prefix} LeftTrigger`);
+      if (btn(7))  pressed.push(`${prefix} RightTrigger`);
+      if (btn(8))  pressed.push(`${prefix} Back`);
+      if (btn(9))  pressed.push(`${prefix} Start`);
+      if (btn(10)) pressed.push(`${prefix} LeftThumb`);
+      if (btn(11)) pressed.push(`${prefix} RightThumb`);
+      if (btn(12)) pressed.push(`${prefix} DpadUp`);
+      if (btn(13)) pressed.push(`${prefix} DpadDown`);
+      if (btn(14)) pressed.push(`${prefix} DpadLeft`);
+      if (btn(15)) pressed.push(`${prefix} DpadRight`);
+      const ax = gp.axes || [];
+      if (ax.length >= 2) {
+        if (ax[1] < -0.45) pressed.push(`${prefix} LStickUp`);
+        if (ax[1] >  0.45) pressed.push(`${prefix} LStickDown`);
+        if (ax[0] < -0.45) pressed.push(`${prefix} LStickLeft`);
+        if (ax[0] >  0.45) pressed.push(`${prefix} LStickRight`);
+      }
+      if (ax.length >= 4) {
+        if (ax[3] < -0.45) pressed.push(`${prefix} RStickUp`);
+        if (ax[3] >  0.45) pressed.push(`${prefix} RStickDown`);
+        if (ax[2] < -0.45) pressed.push(`${prefix} RStickLeft`);
+        if (ax[2] >  0.45) pressed.push(`${prefix} RStickRight`);
+      }
+      const cleanName = String(gp.id || `Controller #${slot + 1}`).replace(/\s*\(STANDARD GAMEPAD.*?\)/i, "").trim().slice(0, 40);
+      out[String(slot)] = {
+        connected: true,
+        kind: "webgamepad",
+        name: cleanName || `Controller #${slot + 1}`,
+        pressed,
+      };
+      slot++;
+    }
+    return out;
+  }
+
+  function mergeGamepadsWithWebApi(backendPads) {
+    const merged = {};
+    const webPads = pollWebGamepads();
+    for (let i = 0; i < 4; i++) {
+      const k = String(i);
+      const bp = backendPads?.[k];
+      if (bp && bp.connected) {
+        merged[k] = bp;
+      } else if (webPads[k] && webPads[k].connected) {
+        merged[k] = webPads[k];
+      } else {
+        merged[k] = bp || { connected: false, kind: "", name: "", pressed: [] };
+      }
+    }
+    return merged;
   }
 
   function startPadButtonListen(act) {
@@ -1627,7 +1757,7 @@
       }
       try {
         const res = await apiGet("/api/v1/gamepad/poll");
-        const pads = res.gamepads || {};
+        const pads = mergeGamepadsWithWebApi(res.gamepads || {});
         const pressedNow = [];
         for (const p of Object.values(pads)) {
           if (p.connected && Array.isArray(p.pressed)) pressedNow.push(...p.pressed);
@@ -1649,9 +1779,9 @@
           playSfx("confirm");
           persistSettings(true);
           const lbl = formatPadTokensTooltip(boundToks);
-          const liveNote = state.battle?.running ? "（已实时同步至游戏窗口）" : "";
-          $("#rebindHint").textContent = `已捕获手柄按键: ${lbl}${liveNote}`;
-          toast(`🎮 已将 [${act}] 绑定为 ${lbl}${liveNote}`);
+          const liveNote = state.battle?.running ? t("ctrlLiveSyncNote") : "";
+          $("#rebindHint").textContent = t("ctrlSavedPad", { lbl, note: liveNote });
+          toast(t("toastPadBound", { act, lbl, note: liveNote }));
           renderControlsView();
         }
       } catch (_) {}
@@ -1661,24 +1791,24 @@
   // ---- 10. Replays Library --------------------------------------------------
   async function loadReplays() {
     try {
-      const res = await apiGet("/api/v1/replays?limit=100");
+      const res = await apiGet(`/api/v1/replays?limit=100&lang=${encodeURIComponent(state.lang)}`);
       if (res.ok) {
         state.replays = res.replays || [];
         renderReplaysView();
       }
     } catch (err) {
-      toast(`加载录像失败: ${err.message}`);
+      toast(t("toastReplaysLoadFail", { err: err.message }));
     }
   }
 
   function renderReplaysView() {
     const all = state.replays || [];
-    $("#rfAllBtn").textContent = `全部 (${all.length})`;
+    $("#rfAllBtn").textContent = t("repFltAllCnt", { n: all.length });
     const list = state.replayFilter === "star" ? all.filter(r => r.starred) : all;
     const container = $("#replayList");
 
     if (!list.length) {
-      container.innerHTML = `<div class="mod-item"><div class="mod-info"><div class="mod-name">暂无对局录像</div><div class="mod-desc">开启「自动录像」并完成对局后，录像会自动保存在 replays/ 目录中。</div></div></div>`;
+      container.innerHTML = `<div class="mod-item"><div class="mod-info"><div class="mod-name">${escHtml(t("repEmptyTitle"))}</div><div class="mod-desc">${escHtml(t("repEmptyDesc"))}</div></div></div>`;
       return;
     }
 
@@ -1687,25 +1817,25 @@
       const durS = String(Math.floor(r.duration_s % 60)).padStart(2, "0");
       return `
         <div class="rep-row">
-          <button class="star-btn ${r.starred ? "starred" : ""}" data-star-path="${encodeURIComponent(r.path)}" title="收藏 / 取消收藏">${r.starred ? "★" : "☆"}</button>
+          <button class="star-btn ${r.starred ? "starred" : ""}" data-star-path="${encodeURIComponent(r.path)}" title="${escHtml(t("repStarTitle"))}">${r.starred ? "★" : "☆"}</button>
           <div class="rep-matchup">
             <img class="rep-ava ${r.p1_pixelated ? "pixelated" : ""}" src="${assetUrl(r.p1_portrait)}" alt="" />
             <span class="rep-vs">VS</span>
             <img class="rep-ava ${r.p2_pixelated ? "pixelated" : ""}" src="${assetUrl(r.p2_portrait)}" alt="" />
             <div style="min-width:0;">
-              <div class="rep-names" title="${r.matchup}">${r.matchup}</div>
-              <div class="rep-meta">${r.mode_label} ${r.ai_badge ? `· <span class="ai-chip-inline">${r.ai_badge}</span>` : ""}</div>
+              <div class="rep-names" title="${escHtml(r.matchup)}">${escHtml(r.matchup)}</div>
+              <div class="rep-meta">${escHtml(r.mode_label)} ${r.ai_badge ? `· <span class="ai-chip-inline">${escHtml(r.ai_badge)}</span>` : ""}</div>
             </div>
           </div>
           <div>
-            <div class="rep-names" style="font-size:12.5px;">${r.stage_name}</div>
-            <div class="rep-meta">时长 ${durM}:${durS} · ${r.created_at} · ${r.size_kb} KB</div>
+            <div class="rep-names" style="font-size:12.5px;">${escHtml(r.stage_name)}</div>
+            <div class="rep-meta">${escHtml(t("repMetaLine", { dur: `${durM}:${durS}`, date: r.created_at, kb: r.size_kb }))}</div>
           </div>
-          <div class="rep-res ${r.is_win ? "win" : "lose"}">${r.result || "完成"}</div>
+          <div class="rep-res ${r.is_win ? "win" : "lose"}">${escHtml(r.result || t("repResultDone"))}</div>
           <div class="rep-actions">
-            <button class="btn-secondary" data-watch-path="${encodeURIComponent(r.path)}">▶ 播放</button>
-            <button class="btn-ghost" data-loc-path="${encodeURIComponent(r.path)}" title="在资源管理器中定位">📂</button>
-            <button class="btn-danger-sm" data-del-path="${encodeURIComponent(r.path)}" title="删除录像">✕</button>
+            <button class="btn-secondary" data-watch-path="${encodeURIComponent(r.path)}">${t("repBtnWatch")}</button>
+            <button class="btn-ghost" data-loc-path="${encodeURIComponent(r.path)}" title="${escHtml(t("repBtnLocateTitle"))}">📂</button>
+            <button class="btn-danger-sm" data-del-path="${encodeURIComponent(r.path)}" title="${escHtml(t("repBtnDeleteTitle"))}">✕</button>
           </div>
         </div>
       `;
@@ -1721,8 +1851,8 @@
       btn.addEventListener("click", async () => {
         playSfx("fight");
         const res = await apiPost("/api/v1/replays/watch", { path: decodeURIComponent(btn.dataset.watchPath) });
-        if (res.ok) toast("📼 正在启动 60fps 逐帧零偏差回放窗口...");
-        else toast(`⚠ ${res.error}`);
+        if (res.ok) toast(t("toastReplayWatching"));
+        else toast(`⚠ ${trErr(res.error)}`);
       });
     });
     container.querySelectorAll("[data-loc-path]").forEach(btn => {
@@ -1730,9 +1860,9 @@
     });
     container.querySelectorAll("[data-del-path]").forEach(btn => {
       btn.addEventListener("click", async () => {
-        if (!confirm("确认永久删除这条录像？")) return;
+        if (!confirm(t("repConfirmDelete"))) return;
         const res = await apiPost("/api/v1/replays/delete", { path: decodeURIComponent(btn.dataset.delPath) });
-        if (res.ok) { state.replays = res.replays; toast("🗑 已删除录像"); renderReplaysView(); }
+        if (res.ok) { state.replays = res.replays; toast(t("toastReplayDeleted")); renderReplaysView(); }
       });
     });
   }
@@ -1767,15 +1897,15 @@
         lA.classList.remove("pixelated");
         lB.style.backgroundImage = `url('${assetUrl(`/assets/stage/${encodeURIComponent(previewStageId)}/b?mode=hd&v=${v}`)}')`;
         lA.style.backgroundImage = `url('${assetUrl(`/assets/stage/${encodeURIComponent(previewStageId)}/a?mode=hd&v=${v}`)}')`;
-        cap.textContent = "已启用外部 HD-2D 高清扩展包：双层 2048×1024 高清舞台 + 赛璐璐高清头像与角色精灵";
+        cap.textContent = t("setCapHdActive");
       } else {
         empty.classList.remove("hidden");
         lB.style.backgroundImage = "none";
         lA.style.backgroundImage = "none";
         $("#rpEmptyText").textContent = state.settings?.hd_renderer
-          ? "当前未启用包含舞台的高清包（默认纯合规原版素材）"
-          : "当前「HD-2D 高清」开关未开启（默认纯原版像素素材）";
-        cap.textContent = "合规声明：客户端本体不含任何高清重绘素材，导入并启用外部高清包后自动切换";
+          ? t("setEmptyNoStageHd")
+          : t("setEmptyHdOff");
+        cap.textContent = t("setCapCompliance");
       }
       return;
     }
@@ -1790,9 +1920,7 @@
       lB.style.backgroundImage = "none";
       lA.style.backgroundImage = "none";
     }
-    cap.textContent = k === "crt"
-      ? "1994 原版像素叠加 CRT 显像管扫描线与荧光柔化滤镜（实时解码自您本地 ROM）"
-      : "1994 Sega Mega Drive 320×224 原生点对点像素输出（直接从您本地 ROM 实时解码）";
+    cap.textContent = k === "crt" ? t("setCapCrt") : t("setCapRaw");
   }
 
   function renderSettingsView() {
@@ -1812,14 +1940,14 @@
     if (state.missingDeps?.length) {
       depBanner.classList.remove("hidden");
       depBanner.innerHTML = `
-        <span>⚠ 检测到缺少系统运行库：${state.missingDeps.join(" / ")}（可能导致 HD-2D 或模拟器无法启动）</span>
-        ${state.missingDeps.includes("vc_redist_x64") ? `<button class="btn-secondary" id="btnInstallVc">一键安装 VC++ 运行库</button>` : ""}
+        <span>${escHtml(t("setDepsBanner", { deps: state.missingDeps.join(" / ") }))}</span>
+        ${state.missingDeps.includes("vc_redist_x64") ? `<button class="btn-secondary" id="btnInstallVc">${escHtml(t("setDepsInstallBtn"))}</button>` : ""}
       `;
       $("#btnInstallVc")?.addEventListener("click", async () => {
-        toast("⚙ 正在安装 Microsoft VC++ x64 运行库...");
+        toast(t("toastVcInstalling"));
         const r = await apiPost("/api/v1/deps/install_vc", {});
         state.missingDeps = r.missing_deps || [];
-        toast(r.message || (r.ok ? "✅ 安装完成" : "⚠ 安装失败"));
+        toast(r.message || (r.ok ? t("toastVcDone") : t("toastVcFail")));
         renderSettingsView();
       });
     } else {
@@ -1880,19 +2008,25 @@
     $("#btnRomPill").classList.toggle("hidden", isStudio);
     $("#studioToolbar").classList.toggle("hidden", !isStudio);
     $("#actionDock").classList.toggle("hidden", isStudio || tabKey === "online");
+    if (isStudio) {
+      $("#shortcutPrompt")?.classList.add("hidden");
+    } else if (tabKey === "settings") {
+      refreshShortcutState();
+    }
     renderRomBanner();
 
     if (isStudio) {
       const studioKey = tabKey.split(":")[1];
       const meta = STUDIO_META[studioKey];
       $$(".view").forEach(v => v.classList.toggle("active", v.id === "view-studio-host"));
-      $("#slTitle").textContent = `正在启动 ${meta.zh}...`;
-      $("#stTbName").textContent = state.lang === "en" ? meta.en : meta.zh;
-      $("#stTbPort").textContent = "启动中...";
+      const stLabel = studioName(studioKey);
+      $("#slTitle").textContent = t("stLoadingNamed", { name: stLabel });
+      $("#stTbName").textContent = stLabel;
+      $("#stTbPort").textContent = t("stLoadingPort");
 
       if (desktop?.openStudio) {
         const bounds = getWorkspaceRect();
-        const res = await desktop.openStudio(studioKey, bounds);
+        const res = await desktop.openStudio(studioKey, bounds, state.lang);
         if (res?.ok) {
           state.studios[studioKey] = { running: true, port: res.port, url: res.url };
           state.lastStudioOpened = studioKey;
@@ -1900,7 +2034,7 @@
           $("#stZoomLabel").textContent = `${Math.round((res.zoom || 1) * 100)}%`;
           renderStudioDots();
         } else {
-          toast(`⚠ 启动工坊失败：${res?.error || "未知错误"}`);
+          toast(t("toastStudioFail", { err: trErr(res?.error) || t("unknownError") }));
           switchTab("battle");
         }
       } else {
@@ -1909,8 +2043,9 @@
         if (res.ok) {
           state.studios[studioKey] = { running: true, port: res.port, url: res.url };
           renderStudioDots();
-          window.open(res.url, "_blank");
-          toast(`已在浏览器新标签打开 ${meta.zh} (${res.url})`);
+          const targetUrl = res.url.includes("?") ? `${res.url}&lang=${state.lang}` : `${res.url}?lang=${state.lang}`;
+          window.open(targetUrl, "_blank");
+          toast(t("toastStudioOpenedExt", { name: stLabel, url: res.url }));
         }
         switchTab("battle");
       }
@@ -1959,6 +2094,17 @@
     data: null,
     launchedMatchIds: new Set(),
     poller: null,
+    fastSyncPoller: null,
+    autoSyncSmallMods: (() => { try { return localStorage.getItem("yyh_room_autosync_small") === "1"; } catch { return false; } })(),
+    autoSyncAttemptedShas: new Set(),
+    modPoolOpen: false,
+    modPoolTab: "all",
+    modPoolSearch: "",
+    modPoolDraft: new Set(),
+    pwdJoinTarget: null,
+    lastRoomArenaSig: "",
+    lastRoomStageSig: "",
+    lastRoomModeSig: "",
   };
 
   function formatQueueElapsed() {
@@ -1977,7 +2123,7 @@
           if (onlineState.data?.in_ranked_queue && !onlineState.busyAction) {
             const btnGo = $("#btnRkQueue");
             if (btnGo && btnGo.classList.contains("is-matching")) {
-              btnGo.textContent = `⏳ 正在匹配对手 (${formatQueueElapsed()})...`;
+              btnGo.textContent = t("rkBtnMatching", { elapsed: formatQueueElapsed() });
             }
           }
         }, 1000);
@@ -2077,13 +2223,13 @@
         }
         if (!silent) {
           playSfx("confirm");
-          toast(`✔ 已连接联机服：${res.player?.nickname || ""}`);
+          toast(t("toastOnlineConnected", { nick: res.player?.nickname || "" }));
         }
       } else if (!silent) {
-        toast(`⚠ 连接失败：${res.error}`, 4000);
+        toast(t("toastOnlineConnFail", { err: trErr(res.error) }), 4000);
       }
     } catch (err) {
-      if (!silent) toast(`⚠ 连接异常：${err.message}`, 4000);
+      if (!silent) toast(t("toastOnlineConnErr", { err: err.message }), 4000);
     } finally {
       onlineState.connecting = false;
       renderOnlineConnBadge();
@@ -2114,16 +2260,16 @@
     b.classList.remove("ok", "connecting", "err");
     if (onlineState.connecting) {
       b.classList.add("connecting");
-      b.textContent = "⏳ 连接中...";
+      b.textContent = t("onlineConnConnecting");
     } else if (d && d.server_online && d.logged_in) {
       b.classList.add("ok");
-      b.textContent = "✔ 已连接";
+      b.textContent = t("onlineConnOk");
     } else if (d && d.server_online) {
       b.classList.add("connecting");
-      b.textContent = "⏳ 登录中...";
+      b.textContent = t("onlineConnAuthing");
     } else {
       b.classList.add("err");
-      b.textContent = "✕ 未连接 · 点此重试";
+      b.textContent = t("onlineConnOffline");
     }
   }
 
@@ -2169,7 +2315,8 @@
     // Fallback auto-launch netplay window for freshly matched active games (idempotent with Python backend auto-launch!)
     const am = res.active_match;
     const isFreshActive = am && (am.age_sec === undefined || Number(am.age_sec) <= 45);
-    if (am && isFreshActive && !am.settled && !res.netplay?.running && !onlineState.launchedMatchIds.has(am.match_id)) {
+    const amParticipates = am && (Number(am.local_seat ?? -1) >= 0 || Number(am.local_ai_mask ?? 0) > 0);
+    if (am && isFreshActive && amParticipates && !am.settled && !res.netplay?.running && !onlineState.launchedMatchIds.has(am.match_id)) {
       onlineState.launchedMatchIds.add(am.match_id);
       onlineState.busyAction = "launching";
       syncQueueTicker(false);
@@ -2178,8 +2325,9 @@
       const lres = await apiPost("/api/v1/online/match/launch", { match: am });
       onlineState.busyAction = "";
       if (!lres.ok) {
-        onlineState.lastRkError = `启动联机窗口失败：${lres.error}`;
-        toast(`⚠ 启动联机窗口失败：${lres.error}`, 4500);
+        const msg = t("toastOnlineLaunchFail", { err: trErr(lres.error) });
+        onlineState.lastRkError = msg;
+        toast(`⚠ ${msg}`, 4500);
       }
       try { renderOnlineView(); } catch (_) {}
     }
@@ -2200,7 +2348,7 @@
       if (reqSeq !== onlineState.stateSeq) return;
       await applyOnlineStateResponse(res);
     } catch (err) {
-      if (!silent) toast(`⚠ 拉取联机状态失败：${err.message}`);
+      if (!silent) toast(t("toastOnlineStateFail", { err: err.message }));
     } finally {
       onlineState.refreshInFlight = false;
       if (onlineState.refreshQueued) {
@@ -2213,7 +2361,13 @@
   function renderOnlineView() {
     const d = onlineState.data;
     renderOnlineConnBadge();
-    if (!d) return;
+    if (!d) {
+      if ($("#rkQueueCount")) $("#rkQueueCount").textContent = t("rkQueueCount", { n: 0 });
+      if ($("#roomListCount")) $("#roomListCount").textContent = t("roomListCount", { n: 0 });
+      if ($("#onlineNickPill") && !$("#onlineNickPill").dataset.nick) $("#onlineNickPill").textContent = t("onlineNickGen");
+      if ($("#curRoomInvite") && !$("#curRoomInvite").dataset.code) $("#curRoomInvite").textContent = t("roomInviteLabel", { code: "—" });
+      return;
+    }
 
     const dot = $("#onlineLiveDot");
     if (dot) dot.classList.toggle("offline", !(d.server_online && d.logged_in));
@@ -2223,13 +2377,13 @@
       badge.classList.remove("ok", "warn");
       if (d.ranked_rom_ok) {
         badge.classList.add("ok");
-        badge.textContent = `✔ 日版原版 ${d.rom_crc32} · 天梯就绪`;
+        badge.textContent = t("onlineRomReady", { crc: d.rom_crc32 });
       } else if (d.rom_crc32) {
         badge.classList.add("warn");
-        badge.textContent = `⚠ ROM ${d.rom_crc32} · 仅限好友房`;
+        badge.textContent = t("onlineRomRoomsOnly", { crc: d.rom_crc32 });
       } else {
         badge.classList.add("warn");
-        badge.textContent = "⚠ 未导入本地 ROM";
+        badge.textContent = t("onlineRomMissing");
       }
     }
 
@@ -2257,11 +2411,11 @@
       const rkRomTxt = $("#rkRomCalloutText");
       const rkRomBtn = $("#btnRkImportRom");
       if (showNoRom) {
-        if (rkRomTxt) rkRomTxt.textContent = "⚠ 尚未导入本地 ROM，无法解码 11 将头像或开启联机排位";
-        if (rkRomBtn) rkRomBtn.textContent = "📂 立即导入 ROM";
+        if (rkRomTxt) rkRomTxt.textContent = t("rkRomCalloutNoRom");
+        if (rkRomBtn) rkRomBtn.textContent = t("romBannerBtn");
       } else if (showWrongRom) {
-        if (rkRomTxt) rkRomTxt.textContent = `⚠ 当前 ROM (${d.rom_crc32 || "?"}) 非日版原版 (71CEAC6F)，官方天梯需切换标准日版 ROM`;
-        if (rkRomBtn) rkRomBtn.textContent = "📂 更换日版 ROM";
+        if (rkRomTxt) rkRomTxt.textContent = t("rkRomCalloutWrongRom", { crc: d.rom_crc32 || "?" });
+        if (rkRomBtn) rkRomBtn.textContent = t("rkRomSwapJp");
       }
     }
 
@@ -2288,15 +2442,13 @@
     }
     const isAiMode = (onlineState.rkOpponentMode === "ai");
     if ($("#rkSelName")) {
-      $("#rkSelName").textContent = selF ? `已选出战：${fName(selF)}` : "请点击下方头像选择出战角色";
+      $("#rkSelName").textContent = selF ? t("rkSelChosen", { name: fName(selF) }) : t("rkSelPrompt");
     }
     if ($("#rkSelSub")) {
       const curNd = Number(state.settings?.netplay_input_delay ?? 2);
       $("#rkSelSub").textContent = selF
-        ? (isAiMode
-          ? "天梯 AI 排位 FT2 (先赢2局) · 0ms 本地运行 · 胜负双向结算 ELO · 强退判负"
-          : `官方 1v1 FT2 (先赢2局) · 联机延迟 ${curNd} 帧 (可在「系统指南」调整)`)
-        : "官方天梯仅限 1994 原版 11 位角色 · 物理禁用玩家侧 AI 注入与 Mod";
+        ? (isAiMode ? t("rkSelSubAi") : t("rkSelSubPvp", { nd: curNd }))
+        : t("rkSelSubDefault");
     }
 
     const modeLock = Boolean(inMatch || queued || busy);
@@ -2316,100 +2468,103 @@
       if (busy === "ai_starting") {
         btnGo.disabled = true;
         btnGo.classList.add("is-matching");
-        btnGo.textContent = "⏳ 正在向天梯抽签匹配同分段 AI...";
+        btnGo.textContent = t("rkBtnAiDrawing");
       } else if (busy === "queueing") {
         btnGo.disabled = true;
         btnGo.classList.add("is-matching");
-        btnGo.textContent = "⏳ 正在加入天梯队列...";
+        btnGo.textContent = t("rkBtnQueueing");
       } else if (busy === "cancelling") {
         btnGo.disabled = true;
         btnGo.classList.add("is-matching");
-        btnGo.textContent = "⏳ 正在退出匹配队列...";
+        btnGo.textContent = t("rkBtnCancelling");
       } else if (busy === "launching" || inMatch) {
         btnGo.disabled = true;
         btnGo.classList.add("is-matching");
         if (d.netplay?.match_type === "pve" || (busy === "launching" && isAiMode)) {
           btnGo.textContent = activeAiOpp
-            ? `🤖 天梯 AI 激战中：vs ${activeAiOpp.nickname} (ELO ${activeAiOpp.elo})`
-            : "🤖 正在拉起 0ms 天梯 AI 对战窗口...";
+            ? t("rkBtnAiFighting", { nick: activeAiOpp.nickname, elo: activeAiOpp.elo })
+            : t("rkBtnAiLaunching");
         } else {
-          btnGo.textContent = inMatch ? "🎮 60fps 天梯对局进行中..." : "⚡ 匹配成功！正在拉起对战窗口...";
+          btnGo.textContent = inMatch ? t("rkBtnPvpFighting") : t("rkBtnPvpLaunching");
         }
       } else if (queued) {
         btnGo.disabled = true;
         btnGo.classList.add("is-matching");
-        btnGo.textContent = `⏳ 正在匹配对手 (${formatQueueElapsed()})...`;
+        btnGo.textContent = t("rkBtnMatching", { elapsed: formatQueueElapsed() });
       } else if (!connectedOk) {
         btnGo.disabled = true;
-        btnGo.textContent = "⏳ 等待连接联机服务器...";
+        btnGo.textContent = t("rkBtnWaitConn");
       } else if (!d.ranked_rom_ok) {
         btnGo.disabled = true;
-        btnGo.textContent = "⚠ 需纯净日版原版 ROM (71CEAC6F)";
+        btnGo.textContent = t("rkBtnNeedJpRom");
       } else if (onlineState.selectedRkFighter === null) {
         btnGo.disabled = true;
-        btnGo.textContent = "⚡ 请先点击上方角色头像";
+        btnGo.textContent = t("rkBtnPickFirst");
       } else {
         btnGo.disabled = !canQueue;
         btnGo.textContent = isAiMode
-          ? `🤖 挑战同分段天梯 AI (${fName(selF)} · 秒开)`
-          : `⚡ 开始天梯自动匹配 (${fName(selF)})`;
+          ? t("rkBtnGoAi", { name: fName(selF) })
+          : t("rkBtnGoPvp", { name: fName(selF) });
       }
     }
     if (btnCancel) {
       const showCancel = (queued || busy === "cancelling") && !inMatch && busy !== "launching" && busy !== "ai_starting";
       btnCancel.classList.toggle("hidden", !showCancel);
       btnCancel.disabled = (busy === "cancelling" || busy === "queueing");
-      btnCancel.textContent = (busy === "cancelling") ? "⏳ 取消中..." : "✕ 取消匹配";
+      btnCancel.textContent = (busy === "cancelling") ? t("rkBtnCancellingShort") : t("rkBtnCancel");
     }
 
     if ($("#rkQueueCount")) {
       const qn = d.server_status?.ranked_queue_size ?? 0;
       const aiCnt = d.server_status?.ai_roster_count ?? 0;
       $("#rkQueueCount").textContent = isAiMode
-        ? `在榜 AI ${aiCnt || 121} 档 · 0ms 秒开`
-        : `当前排队 ${qn} 人`;
+        ? t("rkAiPoolCount", { n: aiCnt || 121 })
+        : t("rkQueueCount", { n: qn });
     }
     const statusBox = $("#rkStatusBox");
     if (statusBox) {
       statusBox.classList.toggle("is-err", Boolean(onlineState.lastRkError));
       if (onlineState.lastRkError) {
-        statusBox.textContent = `⚠ ${onlineState.lastRkError}`;
+        statusBox.textContent = `⚠ ${trErr(onlineState.lastRkError)}`;
       } else if (busy === "ai_starting") {
-        statusBox.textContent = "🤖 正在由官方天梯服务器根据你的当前 ELO 随机抽签同分段 AI 并拉起 0ms 战局...";
+        statusBox.textContent = t("rkStatusAiStarting");
       } else if (busy === "queueing") {
-        statusBox.textContent = "⏳ 正在向官方香港节点提交天梯排位请求，请稍候...";
+        statusBox.textContent = t("rkStatusQueueing");
       } else if (busy === "cancelling") {
-        statusBox.textContent = "⏳ 正在取消排队并释放角色选择...";
+        statusBox.textContent = t("rkStatusCancelling");
       } else if (busy === "launching") {
         statusBox.textContent = activeAiOpp && isAiMode
-          ? `🤖 已抽签对手：${activeAiOpp.nickname} (ELO ${activeAiOpp.elo}) · 正在启动 0ms 天梯对战窗口！`
-          : "⚡ 已找到对手！正在同步 Frame-0 WRAM 并拉起 60fps 回滚对战窗口...";
+          ? t("rkStatusAiDrawn", { nick: activeAiOpp.nickname, elo: activeAiOpp.elo })
+          : t("rkStatusPvpMatched");
       } else if (inMatch) {
         statusBox.textContent = (d.netplay?.match_type === "pve" && activeAiOpp)
-          ? `🤖 天梯 AI 激战中：vs ${activeAiOpp.nickname} (ELO ${activeAiOpp.elo}) · 完赛双向结算 ELO 并自动归档训练回放`
-          : `🎮 天梯激战中 (${d.netplay.match_id}) · 结束后自动完成双向 WRAM 哈希结算`;
+          ? t("rkStatusAiLive", { nick: activeAiOpp.nickname, elo: activeAiOpp.elo })
+          : t("rkStatusPvpLive", { id: d.netplay.match_id });
       } else if (queued) {
-        statusBox.textContent = "⏳ 已进入官方天梯队列，匹配成功后将自动弹出对战窗口；点击右侧「✕ 取消匹配」可随时退出。";
+        statusBox.textContent = t("rkStatusQueued");
       } else if (!connectedOk) {
-        statusBox.textContent = "⏳ 尚未连上联机服务器，请等待上方绿勾亮起或点击状态重试。";
+        statusBox.textContent = t("rkStatusOffline");
       } else if (!d.ranked_rom_ok) {
-        statusBox.textContent = "⚠ 官方天梯需纯净日版原版 ROM (71CEAC6F)，其他版本可前往「好友房间」切磋。";
+        statusBox.textContent = t("rkStatusWrongRom");
       } else if (onlineState.selectedRkFighter === null) {
-        statusBox.textContent = "👆 服务器已连接！请先在上方点击任意原版角色头像，按钮亮起后即可开排。";
+        statusBox.textContent = t("rkStatusReadyPick");
       } else if (isAiMode) {
-        statusBox.textContent = `🤖 已就绪！将从你的当前分段附近随机抽签天梯 AI（含 V3.0 神经网络 7 档与原版 ROM CPU 4 档），可无限连打上分，中途强退按判负结算。`;
+        statusBox.textContent = t("rkStatusReadyAi");
       } else {
-        statusBox.textContent = `✔ 已就绪！点击上方按钮即可以 ${fName(selF)} 出战官方 FT2 (先赢2局) 真人天梯。`;
+        statusBox.textContent = t("rkStatusReadyPvp", { name: fName(selF) });
       }
     }
 
     // ---- RIGHT SECONDARY COLUMN: Profile, Settlement, Leaderboard / Logs ----
     const p = d.player;
-    $("#rkTierPill").textContent = p ? `${p.tier?.code || "E"} · ${p.tier?.zh || "见习"}` : (d.server_online ? "登录中" : "离线");
+    const tierLabel = p
+      ? `${p.tier?.code || "E"} · ${(state.lang === "en" ? (p.tier?.en || p.tier?.zh || "Novice") : (p.tier?.zh || "见习"))}`
+      : (d.server_online ? t("rkTierAuthing") : t("rkTierOffline"));
+    $("#rkTierPill").textContent = tierLabel;
     $("#rkElo").textContent = p ? String(p.elo) : "—";
     $("#rkWL").textContent = p ? `${p.wins}W / ${p.losses}L` : "—";
     $("#rkWR").textContent = p ? `${p.win_rate}%` : "—";
-    $("#rkStreak").textContent = p ? `${p.streak} 连胜` : "—";
+    $("#rkStreak").textContent = p ? t("rkStreakVal", { n: p.streak }) : "—";
 
     const stl = d.netplay?.last_settlement;
     const sc = $("#onlineSettlementCard");
@@ -2420,12 +2575,12 @@
       const dTxt = (typeof myDelta === "number")
         ? ` · ELO <b style="color:${myDelta >= 0 ? "#4ade80" : "#fb7185"}">${myDelta >= 0 ? "+" : ""}${myDelta}</b>`
         : "";
-      const rpTxt = stl.replay_saved ? ` <span class="lb-badge-replay">📼 云端已归档</span>` : "";
+      const rpTxt = stl.replay_saved ? ` <span class="lb-badge-replay">${escHtml(t("rkStlCloudReplay"))}</span>` : "";
       const locCnt = (d.netplay?.saved_local_replays || []).length;
-      const locTxt = locCnt > 0 ? ` <span class="lb-badge-replay">💾 本地已存 ${locCnt} 局</span>` : "";
+      const locTxt = locCnt > 0 ? ` <span class="lb-badge-replay">${escHtml(t("rkStlLocalReplay", { n: locCnt }))}</span>` : "";
       $("#onlineSettlementBody").innerHTML = `
-        <div>对局 <b>${stl.match_id}</b> · <b>${stl.status}</b>${dTxt}${rpTxt}${locTxt}</div>
-        <div>模式: <b>${stl.match_type === "pve" ? "🤖 天梯 AI" : "👤 联机共识"}</b> · 审计: <b>${ac.suspicious ? "⚠异常" : "✔正常"}</b></div>
+        <div>${t("rkStlMatchLine", { id: escHtml(stl.match_id), status: escHtml(stl.status) })}${dTxt}${rpTxt}${locTxt}</div>
+        <div>${t("rkStlModeLine", { mode: escHtml(stl.match_type === "pve" ? t("rkStlModeAi") : t("rkStlModePvp")), audit: escHtml(ac.suspicious ? t("rkAuditWarn") : t("rkAuditOk")) })}</div>
       `;
     }
 
@@ -2438,15 +2593,15 @@
     $("#lbFilterBar")?.querySelectorAll(".lb-filter-btn").forEach(btn => {
       const k = btn.dataset.lbkind;
       btn.classList.toggle("active", k === onlineState.lbFilter);
-      if (k === "all") btn.textContent = `全部 (${counts.all ?? rawLb.length})`;
-      else if (k === "human") btn.textContent = `👤 仅玩家 (${counts.human ?? 0})`;
-      else if (k === "ai") btn.textContent = `🤖 AI 榜 (${counts.ai ?? 0})`;
+      if (k === "all") btn.textContent = t("lbFltAllCnt", { n: counts.all ?? rawLb.length });
+      else if (k === "human") btn.textContent = t("lbFltHumanCnt", { n: counts.human ?? 0 });
+      else if (k === "ai") btn.textContent = t("lbFltAiCnt", { n: counts.ai ?? 0 });
     });
     const myRankPill = $("#rkMyRankPill");
     if (myRankPill) {
       if (d.my_rank) {
         myRankPill.classList.remove("hidden");
-        myRankPill.textContent = `我的排名 #${d.my_rank}`;
+        myRankPill.textContent = t("rkMyRank", { rank: d.my_rank });
       } else {
         myRankPill.classList.add("hidden");
       }
@@ -2464,136 +2619,1040 @@
           const dispRank = (onlineState.lbFilter === "all") ? x.rank : (idx + 1);
           const kindBadge = x.is_ai
             ? `<span class="lb-badge-ai">AI</span>`
-            : `<span class="lb-badge-human">${isMe ? "我" : "玩家"}</span>`;
+            : `<span class="lb-badge-human">${isMe ? t("lbBadgeMe") : t("lbBadgeHuman")}</span>`;
           return `
             <div class="lb-row ${isMe ? "is-me" : ""}">
-              <div><b>#${dispRank}</b> ${kindBadge}${x.nickname} <span class="m-tag">${x.tier?.code || "E"}</span></div>
+              <div><b>#${dispRank}</b> ${kindBadge}${escHtml(x.nickname)} <span class="m-tag">${escHtml(x.tier?.code || "E")}</span></div>
               <div style="font-family:var(--font-mono);color:var(--hp-gold);">ELO ${x.elo} · ${x.wins}W/${x.losses}L</div>
             </div>
           `;
         }).join("")
-      : `<div class="empty-hint">暂无排位记录，完成首场天梯后即上榜！</div>`;
+      : `<div class="empty-hint">${escHtml(t("lbEmpty"))}</div>`;
 
     const ms = d.recent_matches || [];
     $("#recentMatchesBody").innerHTML = ms.length
       ? ms.map(m => {
           const mTag = m.match_type === "pve"
-            ? `<span class="lb-badge-ai">天梯AI</span>`
-            : (m.ranked ? `<span class="m-tag">天梯PvP</span>` : `<span class="m-tag">${m.mode}</span>`);
-          const repTag = m.has_replay ? `<span class="lb-badge-replay" title="已云端归档为 AI 训练回放">📼</span>` : "";
+            ? `<span class="lb-badge-ai">${escHtml(t("logTagAi"))}</span>`
+            : (m.ranked ? `<span class="m-tag">${escHtml(t("logTagPvp"))}</span>` : `<span class="m-tag">${escHtml(m.mode)}</span>`);
+          const repTag = m.has_replay ? `<span class="lb-badge-replay" title="${escHtml(t("logReplayTitle"))}">📼</span>` : "";
           return `
             <div class="lb-row">
-              <div><b>${m.p0_name}</b> vs <b>${m.p1_name}</b> ${mTag}${repTag}</div>
-              <div style="font-family:var(--font-mono);font-size:11px;">${m.status} · ${m.audit?.suspicious ? "⚠异常" : "✔正常"}</div>
+              <div><b>${escHtml(m.p0_name)}</b> vs <b>${escHtml(m.p1_name)}</b> ${mTag}${repTag}</div>
+              <div style="font-family:var(--font-mono);font-size:11px;">${escHtml(m.status)} · ${escHtml(m.audit?.suspicious ? t("rkAuditWarn") : t("rkAuditOk"))}</div>
             </div>
           `;
         }).join("")
-      : `<div class="empty-hint">暂无战报记录</div>`;
+      : `<div class="empty-hint">${escHtml(t("logEmpty"))}</div>`;
 
-    // ---- SUB-VIEW 2: Rooms Browse vs In-Room ----
+    // ---- SUB-VIEW 2: Rooms Browse vs Battle-Lobby-Style In-Room Arena ----
     const curRoom = d.room;
     $("#lobbyBrowsePane").classList.toggle("hidden", Boolean(curRoom));
     $("#lobbyInRoomPane").classList.toggle("hidden", !curRoom);
 
     if (!curRoom) {
-      const rooms = d.rooms || [];
-      $("#roomListCount").textContent = `${rooms.length} 个房间`;
-      const body = $("#roomListBody");
-      if (!rooms.length) {
-        body.innerHTML = `<div class="empty-hint">暂无公开房间，点击左上角「+ 创建自定义房间」立即开一局！</div>`;
-      } else {
-        body.innerHTML = rooms.map(r => `
-          <div class="room-row">
-            <div class="room-row-info">
-              <div class="room-row-title">${r.name} <span class="invite-pill">${r.invite_code}</span> ${r.is_modded ? '<span class="m-tag">MOD哈希校验</span>' : '<span class="tag-green">纯净原版</span>'}</div>
-              <div class="room-row-meta">${r.mode.toUpperCase()} · ${r.occupied_seats}/${r.player_count} 人 · 观战 ${r.spectator_count} · ROM:${r.rom_crc32} · ${r.status}</div>
-            </div>
-            <div style="display:flex;gap:6px;">
-              <button class="btn-primary" data-join-room="${r.room_id}">加入</button>
-              <button class="btn-ghost" data-spec-room="${r.room_id}">观战</button>
-            </div>
-          </div>
-        `).join("");
-        body.querySelectorAll("[data-join-room]").forEach(btn => {
-          btn.addEventListener("click", () => joinOnlineRoom({ room_id: btn.dataset.joinRoom, as_spectator: false }));
-        });
-        body.querySelectorAll("[data-spec-room]").forEach(btn => {
-          btn.addEventListener("click", () => joinOnlineRoom({ room_id: btn.dataset.specRoom, as_spectator: true }));
-        });
-      }
+      onlineState.lastRoomArenaSig = "";
+      onlineState.lastRoomStageSig = "";
+      onlineState.lastRoomModeSig = "";
+      if (onlineState.modPoolOpen) closeRoomModPoolModal();
+      syncRoomFastPoller(false);
+      renderRoomsBrowseList(d);
     } else {
-      $("#curRoomTitle").textContent = curRoom.name;
-      $("#curRoomInvite").textContent = `邀请码: ${curRoom.invite_code} 📋`;
-      $("#curRoomInvite").dataset.code = curRoom.invite_code;
-      $("#curRoomMeta").textContent = `${curRoom.mode.toUpperCase()} · FT${curRoom.rounds_to_win} · ${curRoom.is_modded ? `MOD(${curRoom.mod_count})` : "纯净原版"}`;
-      const isHost = p && curRoom.host_id === p.player_id;
-      $("#btnRoomStart").classList.toggle("hidden", !isHost);
-      const meSeat = (curRoom.seats || []).find(s => p && s.player_id === p.player_id);
-      if (meSeat) onlineState.selectedRoomFighter = Number(meSeat.fighter_id || 4);
+      syncRoomFastPoller(Boolean(d.room_mod_sync?.active));
+      renderInRoomView(d, curRoom, p);
+    }
+  }
 
-      $("#roomSeatsGrid").innerHTML = (curRoom.seats || []).map(s => {
-        const f = s.player_id ? fighterByRomIdx(s.fighter_id) : null;
-        const fname = f ? fName(f) : "—";
-        const avHtml = (f && f.portrait_url)
-          ? `<img src="${assetUrl(f.portrait_url)}" alt="${escHtml(fname)}" class="${f.pixelated ? "pixelated" : ""}" />`
-          : (f ? `<span class="op-ph-kanji">${escHtml(fname.slice(0, 1))}</span>` : `<span>?</span>`);
-        return `
-          <div class="room-seat-card ${s.ready ? "ready" : ""}">
-            <div class="room-seat-avatar">${avHtml}</div>
-            <div class="room-seat-body">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <strong>${s.seat + 1}P ${s.player_id === curRoom.host_id ? "👑" : ""}</strong>
-                <span class="${s.ready ? "tag-green" : "m-tag"}">${s.player_id ? (s.ready ? "已准备" : "未准备") : "空位"}</span>
-              </div>
-              <div style="font-size:12.5px;font-weight:700;">${s.player_id ? `${s.nickname} (ELO ${s.elo})` : "等待玩家加入..."}</div>
-              <div style="font-size:11px;color:var(--reigan-cyan);">出战：${fname} · 队伍 ${s.team}</div>
-            </div>
-          </div>
-        `;
-      }).join("");
+  const ROOM_SEAT_META = {
+    "1v1": [
+      { zh: "1P 蓝方", en: "1P BLUE", color: "#38bdf8" },
+      { zh: "2P 红方", en: "2P RED",  color: "#fb7185" },
+    ],
+    "2v2": [
+      { zh: "1P 蓝队", en: "1P BLUE", color: "#38bdf8" },
+      { zh: "2P 蓝队", en: "2P BLUE", color: "#60a5fa" },
+      { zh: "3P 红队", en: "3P RED",  color: "#fb7185" },
+      { zh: "4P 红队", en: "4P RED",  color: "#f43f5e" },
+    ],
+    "1v3": [
+      { zh: "1P 魔王", en: "1P BOSS", color: "#f59e0b" },
+      { zh: "2P 围攻", en: "2P RED",  color: "#fb7185" },
+      { zh: "3P 围攻", en: "3P RED",  color: "#f43f5e" },
+      { zh: "4P 围攻", en: "4P RED",  color: "#ec4899" },
+    ],
+    "ffa": [
+      { zh: "1P 蓝", en: "1P BLUE",   color: "#38bdf8" },
+      { zh: "2P 红", en: "2P RED",    color: "#fb7185" },
+      { zh: "3P 绿", en: "3P GREEN",  color: "#34d399" },
+      { zh: "4P 黄", en: "4P GOLD",   color: "#facc15" },
+    ],
+  };
 
-      buildOnlinePortraitGrid($("#roomPortraitGrid"), onlineState.selectedRoomFighter, async (ridx) => {
-        onlineState.selectedRoomFighter = ridx;
-        playSfx("tick");
-        await apiPost("/api/v1/online/rooms/update", { fighter_id: ridx });
-        refreshOnlineState(true);
-      });
+  const ROOM_QUICK_SCENARIOS = {
+    "1v1": [
+      { id: "r_1v1_pvp",  zh: "👤 真人 1v1 (留空位)", en: "👤 Human 1v1",       brains: ["human", "human"] },
+      { id: "r_1v1_v3s",  zh: "👑 1P vs V3.0 S",       en: "👑 1P vs V3.0 S",    brains: ["human", "v22_master"] },
+      { id: "r_1v1_v3a",  zh: "⚡ 1P vs V3.0 A",       en: "⚡ 1P vs V3.0 A",    brains: ["human", "v22_pro"] },
+      { id: "r_1v1_rom",  zh: "🎮 1P vs 原版PC 困难",  en: "🎮 1P vs ROM Hard",  brains: ["human", "rom_hard"] },
+    ],
+    "2v2": [
+      { id: "r_2v2_4p",   zh: "👥 4人纯真人",          en: "👥 4P Humans",       brains: ["human", "human", "human", "human"] },
+      { id: "r_2v2_coop", zh: "🤝 双人联手 vs 双AI",   en: "🤝 2P Co-op vs 2AI", brains: ["human", "human", "v22_pro", "v22_pro"] },
+      { id: "r_2v2_solo", zh: "🤖 我+AI vs 双AI",      en: "🤖 1P+AI vs 2AI",    brains: ["human", "v22_pro", "v22_pro", "v22_pro"] },
+      { id: "r_2v2_rom",  zh: "🎮 双人 vs 双原版PC",   en: "🎮 2P vs 2 ROM CPU", brains: ["human", "human", "rom_hard", "rom_hard"] },
+    ],
+    "1v3": [
+      { id: "r_1v3_4p",   zh: "👥 4人纯真人 1v3",      en: "👥 4P Humans 1v3",   brains: ["human", "human", "human", "human"] },
+      { id: "r_1v3_boss", zh: "👑 我当魔王 vs 3AI",    en: "👑 Boss vs 3 AIs",   brains: ["human", "v50_crowd", "v50_crowd", "v50_crowd"] },
+      { id: "r_1v3_mix",  zh: "⚔ 2人联机 + 2AI",      en: "⚔ 2P + 2 AIs",       brains: ["human", "human", "v50_crowd", "v50_crowd"] },
+      { id: "r_1v3_rom",  zh: "🎮 1P魔王 vs 3原版PC",  en: "🎮 Boss vs 3 ROM",   brains: ["human", "rom_hard", "rom_hard", "rom_hard"] },
+    ],
+    "ffa": [
+      { id: "r_ffa_4p",   zh: "👥 4人纯真人混战",      en: "👥 4P Human FFA",    brains: ["human", "human", "human", "human"] },
+      { id: "r_ffa_3ai",  zh: "🤖 我 + 3AI 混战",      en: "🤖 1P + 3 AIs FFA",  brains: ["human", "v50_crowd", "v50_crowd", "v50_crowd"] },
+      { id: "r_ffa_2ai",  zh: "⚔ 2人 + 2AI 混战",     en: "⚔ 2P + 2 AIs FFA",   brains: ["human", "human", "v50_crowd", "v50_crowd"] },
+    ],
+  };
 
-      const phrases = d.server_status?.quick_phrases || {};
-      const qpBar = $("#quickPhraseBar");
-      if (qpBar && !qpBar.children.length) {
-        qpBar.innerHTML = Object.entries(phrases).map(([k, v]) => `<button class="qp-btn" data-qp="${k}">${v.zh}</button>`).join("");
-        qpBar.querySelectorAll("[data-qp]").forEach(btn => {
-          btn.addEventListener("click", async () => {
-            await apiPost("/api/v1/online/rooms/update", { quick_phrase: btn.dataset.qp });
+  function syncRoomFastPoller(active) {
+    if (active) {
+      if (!onlineState.fastSyncPoller) {
+        onlineState.fastSyncPoller = setInterval(() => {
+          if (onlineState.data?.room_mod_sync?.active) {
             refreshOnlineState(true);
+          } else {
+            syncRoomFastPoller(false);
+          }
+        }, 650);
+      }
+    } else if (onlineState.fastSyncPoller) {
+      clearInterval(onlineState.fastSyncPoller);
+      onlineState.fastSyncPoller = null;
+    }
+  }
+
+  function renderRoomsBrowseList(d) {
+    const rooms = d.rooms || [];
+    $("#roomListCount").textContent = t("roomListCount", { n: rooms.length });
+    const body = $("#roomListBody");
+    if (!rooms.length) {
+      body.innerHTML = `<div class="empty-hint">${escHtml(t("roomListEmpty"))}</div>`;
+      return;
+    }
+    body.innerHTML = rooms.map(r => {
+      const reqCnt = Number(r.required_mod_count ?? r.mod_count ?? 0);
+      const poolCnt = Number(r.pool_mod_count ?? 0);
+      const reqBytes = Number(r.required_mod_bytes ?? 0);
+      let modBadge = `<span class="tag-green">${escHtml(t("roomBadgeVanilla"))}</span>`;
+      if (reqCnt > 0) {
+        const szTxt = reqBytes > 0 ? ` · ${fmtBytes(reqBytes)}` : "";
+        modBadge = `<span class="tag-amber">${escHtml(t("roomBadgeMod", { n: reqCnt }))}${escHtml(szTxt)}</span>`;
+      } else if (poolCnt > 0) {
+        modBadge = `<span class="tag-cyan">${escHtml(t("roomBadgePoolMod", { n: poolCnt }))}</span>`;
+      }
+      const humans = Number(r.human_seats ?? r.occupied_seats ?? 0);
+      const ais = Number(r.ai_seats ?? 0);
+      const aiPart = ais > 0 ? t("roomRowAiPart", { n: ais }) : "";
+      const stTxt = r.status === "in_match" ? t("roomStatusInMatch") : t("roomStatusWaiting");
+      const lockIcon = r.has_password ? `<span>🔒</span>` : "";
+      return `
+        <div class="room-row">
+          <div class="room-row-info">
+            <div class="room-row-title">${lockIcon}${escHtml(r.name)} <span class="invite-pill">${escHtml(r.invite_code)}</span> <span class="m-tag">${escHtml(String(r.mode || "1v1").toUpperCase())}</span> ${modBadge}</div>
+            <div class="room-row-meta">${escHtml(t("roomRowMeta", { mode: String(r.mode || "1v1").toUpperCase(), humans, max: r.player_count, aiPart, spec: r.spectator_count, crc: r.rom_crc32 || "—", status: stTxt }))}</div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button class="btn-primary" data-join-room="${escHtml(r.room_id)}" data-has-pwd="${r.has_password ? "1" : "0"}" data-room-name="${escHtml(r.name)}">${t("roomBtnJoin")}</button>
+            <button class="btn-ghost" data-spec-room="${escHtml(r.room_id)}" data-has-pwd="${r.has_password ? "1" : "0"}" data-room-name="${escHtml(r.name)}">${t("roomBtnSpec")}</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+    body.querySelectorAll("[data-join-room]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.hasPwd === "1") {
+          openRoomPwdModal(btn.dataset.joinRoom, btn.dataset.roomName, false);
+        } else {
+          joinOnlineRoom({ room_id: btn.dataset.joinRoom, as_spectator: false });
+        }
+      });
+    });
+    body.querySelectorAll("[data-spec-room]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.hasPwd === "1") {
+          openRoomPwdModal(btn.dataset.specRoom, btn.dataset.roomName, true);
+        } else {
+          joinOnlineRoom({ room_id: btn.dataset.specRoom, as_spectator: true });
+        }
+      });
+    });
+  }
+
+  function resolveRoomFighterDisplay(spec, curRoom, localShas) {
+    const sp = String(spec || "20");
+    if (sp === "random") {
+      return {
+        id: "random",
+        name: state.lang === "en" ? "Random" : "随机 (原版)",
+        portrait_url: "",
+        thumb_b64: "",
+        pixelated: false,
+        is_mod: false,
+      };
+    }
+    if (sp.startsWith("mod:")) {
+      const mid = sp.slice(4);
+      const poolEnt = (curRoom.host_mod_pool || []).find(m => m && m.type === "char" && m.id === mid);
+      const localF = state.fighterMap[sp] || state.fighters.find(f => f.id === sp);
+      const sha = String(poolEnt?.sha256 || "").toLowerCase();
+      const haveLocal = Boolean(localF && (!sha || localShas.has(sha)));
+      return {
+        id: sp,
+        name: poolEnt?.name || (localF ? fName(localF) : mid),
+        portrait_url: haveLocal && localF?.portrait_url ? localF.portrait_url : "",
+        thumb_b64: poolEnt?.thumb_b64 || "",
+        pixelated: Boolean(haveLocal && localF?.pixelated),
+        is_mod: true,
+        size_bytes: poolEnt?.size_bytes || 0,
+      };
+    }
+    const vf = state.fighterMap[sp] || fighterByRomIdx(CHAR_ID_TO_ROM_IDX[Number(sp)] || Number(sp));
+    if (vf) {
+      return {
+        id: vf.id,
+        name: fName(vf),
+        portrait_url: vf.portrait_url || "",
+        thumb_b64: "",
+        pixelated: Boolean(vf.pixelated),
+        is_mod: false,
+      };
+    }
+    return { id: sp, name: sp, portrait_url: "", thumb_b64: "", pixelated: false, is_mod: false };
+  }
+
+  async function updateOnlineRoom(payload) {
+    const res = await apiPost("/api/v1/online/rooms/update", payload);
+    onlineState.stateSeq++;
+    if (res.ok) {
+      if (onlineState.data && res.room) {
+        onlineState.data.room = res.room;
+        try { renderOnlineView(); } catch (_) {}
+      }
+      refreshOnlineState(true);
+    } else {
+      toast(`⚠ ${trErr(res.error) || t("unknownError")}`, 4000);
+      refreshOnlineState(true);
+    }
+    return res;
+  }
+
+  async function triggerRoomModSync(modsToSync) {
+    const curRoom = onlineState.data?.room;
+    if (!curRoom || !modsToSync || !modsToSync.length) return;
+    const res = await apiPost("/api/v1/online/rooms/mods/sync", {
+      room_id: curRoom.room_id,
+      mods: modsToSync,
+    });
+    if (res.ok) {
+      syncRoomFastPoller(true);
+      playSfx("tick");
+      refreshOnlineState(true, true);
+    } else {
+      toast(`⚠ ${trErr(res.error)}`, 4000);
+    }
+  }
+
+  function renderRoomModSyncBar(d, curRoom, isHost, myPid) {
+    const bar = $("#roomModSyncBar");
+    if (!bar) return;
+    const reqMods = curRoom.required_mods || [];
+    const poolMods = curRoom.host_mod_pool || [];
+    if (!reqMods.length && !poolMods.length) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+
+    const localShas = new Set((d.local_mod_shas || []).map(x => String(x).toLowerCase()));
+    const libShas = new Set((d.local_library_shas || []).map(x => String(x).toLowerCase()));
+    const syncSt = d.room_mod_sync || {};
+    const uploads = d.room_mod_uploads || {};
+
+    const reqBytes = reqMods.reduce((acc, m) => acc + Number(m.size_bytes || 0), 0);
+    $("#roomModSummary").textContent = reqMods.length
+      ? t("roomModSummaryReq", { n: reqMods.length, size: fmtBytes(reqBytes) })
+      : t("roomModSummaryPoolOnly", { n: poolMods.length });
+
+    const chkAuto = $("#chkAutoSyncSmallMods");
+    const lblAuto = $("#lblAutoSyncSmallMods");
+    if (chkAuto && lblAuto) {
+      lblAuto.classList.toggle("hidden", isHost);
+      chkAuto.checked = Boolean(onlineState.autoSyncSmallMods);
+    }
+    $("#btnRoomModPoolQuick")?.classList.toggle("hidden", !isHost);
+
+    const missingReqMods = isHost ? [] : reqMods.filter(m => !localShas.has(String(m.sha256 || "").toLowerCase()));
+    const missingBytes = missingReqMods.reduce((acc, m) => acc + Number(m.size_bytes || 0), 0);
+    const btnSync = $("#btnRoomSyncMods");
+    if (btnSync) {
+      const showSyncBtn = !isHost && missingReqMods.length > 0 && !syncSt.active;
+      btnSync.classList.toggle("hidden", !showSyncBtn);
+      if (showSyncBtn) {
+        btnSync.textContent = t("roomModSyncBtn", { n: missingReqMods.length, size: fmtBytes(missingBytes) });
+      }
+    }
+
+    // Optional auto-sync ONLY for tiny <2MB required Character Mods when user opted in
+    if (!isHost && onlineState.autoSyncSmallMods && !syncSt.active && missingReqMods.length > 0) {
+      const autoCandidates = missingReqMods.filter(m =>
+        m.type === "char" &&
+        Number(m.size_bytes || 0) > 0 &&
+        Number(m.size_bytes || 0) <= 2 * 1024 * 1024 &&
+        !onlineState.autoSyncAttemptedShas.has(String(m.sha256 || "").toLowerCase())
+      );
+      if (autoCandidates.length > 0) {
+        autoCandidates.forEach(m => onlineState.autoSyncAttemptedShas.add(String(m.sha256 || "").toLowerCase()));
+        triggerRoomModSync(autoCandidates);
+      }
+    }
+
+    // Render required mod chips
+    const chipsEl = $("#roomReqModChips");
+    chipsEl.innerHTML = reqMods.map(m => {
+      const sha = String(m.sha256 || "").toLowerCase();
+      const inLib = libShas.has(sha);
+      const inCache = !inLib && localShas.has(sha);
+      const upJob = uploads[sha];
+      const isSyncingThis = Boolean(syncSt.active && String(syncSt.current_sha || "").toLowerCase() === sha);
+      let stPill = `<span class="tag-amber">${escHtml(t("roomModStatusMissing"))}</span>`;
+      let saveBtn = "";
+      let cls = "missing";
+      if (isHost && upJob && upJob.state === "uploading") {
+        const pct = upJob.total_chunks > 0 ? Math.round((upJob.sent_chunks / upJob.total_chunks) * 100) : 0;
+        stPill = `<span class="tag-cyan">${escHtml(t("roomModStatusUploading", { pct }))}</span>`;
+        cls = "synced";
+      } else if (isSyncingThis) {
+        stPill = `<span class="tag-cyan">${escHtml(t("roomModStatusSyncing"))}</span>`;
+        cls = "missing";
+      } else if (inLib || isHost) {
+        stPill = `<span class="tag-green">${escHtml(t("roomModStatusInstalled"))}</span>`;
+        cls = "synced";
+      } else if (inCache) {
+        stPill = `<span class="tag-green">${escHtml(t("roomModStatusCached"))}</span>`;
+        saveBtn = `<button type="button" class="btn-ghost btn-xs" data-save-rmod="${escHtml(sha)}" data-save-name="${escHtml(m.name || m.id)}" title="${escHtml(t("roomModSaveLocalTitle"))}">${t("roomModSaveLocal")}</button>`;
+        cls = "synced";
+      }
+      const thumbHtml = m.thumb_b64
+        ? `<img src="${m.thumb_b64}" alt="" />`
+        : `<span>${m.type === "stage" ? "🏯" : "⚡"}</span>`;
+      const typeTag = m.type === "stage" ? t("roomModStageTag") : t("roomModCharTag");
+      return `
+        <div class="rms-chip ${cls}">
+          <div class="rms-chip-thumb">${thumbHtml}</div>
+          <div class="rms-chip-body">
+            <div class="rms-chip-name">${escHtml(m.name || m.id)}</div>
+            <div class="rms-chip-sub"><span>${escHtml(typeTag)} · ${escHtml(fmtBytes(m.size_bytes || 0))}</span> ${stPill}</div>
+          </div>
+          ${saveBtn}
+        </div>
+      `;
+    }).join("");
+
+    chipsEl.querySelectorAll("[data-save-rmod]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const sha = btn.dataset.saveRmod;
+        const nm = btn.dataset.saveName || sha.slice(0, 8);
+        btn.disabled = true;
+        const res = await apiPost("/api/v1/online/rooms/mods/save_local", { sha256: sha });
+        if (res.ok) {
+          playSfx("confirm");
+          toast(t("roomModSavedToast", { name: nm }));
+          await refreshModsFromDisk(true);
+          refreshOnlineState(true, true);
+        } else {
+          btn.disabled = false;
+          toast(`⚠ ${trErr(res.error)}`, 4000);
+        }
+      });
+    });
+
+    const unusedCount = Math.max(0, poolMods.length - reqMods.length);
+    const poolHint = $("#roomPoolHint");
+    if (poolHint) {
+      poolHint.classList.toggle("hidden", unusedCount === 0);
+      if (unusedCount > 0) {
+        poolHint.textContent = t("roomModPoolUnusedHint", { n: unusedCount });
+      }
+    }
+
+    // Progress & Error bars
+    const progWrap = $("#roomModSyncProgWrap");
+    if (progWrap) {
+      progWrap.classList.toggle("hidden", !syncSt.active);
+      if (syncSt.active) {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(syncSt.current_pct || 0))));
+        const nm = syncSt.current_name || "Mod";
+        let txt = t("roomModProgDownloading", { done: (syncSt.done_count || 0) + 1, total: syncSt.total_count || 1, name: nm });
+        if (syncSt.stage === "waiting_host") txt = t("roomModProgWaiting", { name: nm });
+        else if (syncSt.stage === "verifying") txt = t("roomModProgVerifying", { name: nm });
+        $("#roomModSyncProgText").textContent = txt;
+        $("#roomModSyncProgPct").textContent = `${pct}%`;
+        $("#roomModSyncProgFill").style.width = `${pct}%`;
+      }
+    }
+    const errWrap = $("#roomModSyncErr");
+    if (errWrap) {
+      const showErr = !syncSt.active && syncSt.stage === "error" && Boolean(syncSt.error);
+      errWrap.classList.toggle("hidden", !showErr);
+      if (showErr) {
+        $("#roomModSyncErrText").textContent = `⚠ ${trErr(syncSt.error)}`;
+      }
+    }
+  }
+
+  function isLegacyRoomServer(curRoom) {
+    if (!curRoom) return false;
+    const seats = curRoom.seats || [];
+    const hasSeatKind = seats.some(s => s && typeof s.kind === "string");
+    return !(hasSeatKind && Array.isArray(curRoom.host_mod_pool));
+  }
+
+  function normalizeRoomSeat(rawSeat) {
+    const s = rawSeat || {};
+    const kind = (typeof s.kind === "string" && s.kind)
+      ? s.kind
+      : (s.player_id ? "human" : "open");
+    const fighter_spec = (typeof s.fighter_spec === "string" && s.fighter_spec)
+      ? s.fighter_spec
+      : String(ROM_IDX_TO_CHAR_ID[Number(s.fighter_id || 4)] || "20");
+    return { ...s, kind, fighter_spec };
+  }
+
+  function buildRoomSeatCardHTML(curRoom, rawSeat, { isHost, myPid, isHero, localShas, isLegacy, meSeated }) {
+    const seat = normalizeRoomSeat(rawSeat);
+    const mode = curRoom.mode || "1v1";
+    const metaList = ROOM_SEAT_META[mode] || ROOM_SEAT_META["ffa"];
+    const meta = metaList[seat.seat] || { zh: `${seat.seat + 1}P`, en: `${seat.seat + 1}P`, color: "#38bdf8" };
+    const seatLabel = state.lang === "en" ? meta.en : meta.zh;
+    const isMe = Boolean(seat.kind === "human" && myPid && seat.player_id === myPid);
+    const isSeatHost = Boolean(seat.kind === "human" && seat.player_id === curRoom.host_id);
+    const canPickFighter = isMe || (isHost && !isLegacy && seat.kind === "ai");
+    const fDisp = resolveRoomFighterDisplay(seat.fighter_spec, curRoom, localShas);
+    const missingCnt = (seat.missing_shas || []).length;
+
+    let portInner = `<div class="portrait-random"><div class="q-mark" style="font-size:${isHero ? 36 : 26}px;">?</div><span>${seat.kind === "open" ? "OPEN" : "RANDOM"}</span></div>`;
+    if (seat.kind !== "open") {
+      if (fDisp.portrait_url) {
+        portInner = `<img src="${assetUrl(fDisp.portrait_url)}" alt="${escHtml(fDisp.name)}" class="${fDisp.pixelated ? "pixelated" : ""}" />`;
+      } else if (fDisp.thumb_b64) {
+        portInner = `<img src="${fDisp.thumb_b64}" alt="${escHtml(fDisp.name)}" />`;
+      } else if (fDisp.id !== "random") {
+        portInner = `<div class="portrait-random portrait-norom"><div class="q-mark" style="font-size:${isHero ? 32 : 22}px;">${escHtml(fDisp.name.slice(0, 1))}</div></div>`;
+      }
+    }
+
+    const clsList = ["room-seat-v2"];
+    if (isHero) clsList.push("is-hero");
+    if (seat.kind === "open") clsList.push("is-open");
+    if (seat.kind !== "open" && seat.ready && missingCnt === 0) clsList.push("is-ready");
+    if (isMe) clsList.push("is-me");
+    if (missingCnt > 0) clsList.push("is-missing");
+
+    let statusPill = "";
+    let ownerLine = "";
+    let controlsHtml = "";
+
+    if (seat.kind === "open") {
+      statusPill = `<span class="m-tag">${escHtml(t("roomSeatEmpty"))}</span>`;
+      ownerLine = `<div class="rs-open-msg">${escHtml(t("roomSeatWaiting"))}</div>`;
+      if (!isLegacy) {
+        const sitLbl = meSeated ? t("roomBtnSitHere") : t("roomBtnSitEmpty");
+        controlsHtml = `
+          <div class="rs-actions">
+            <button type="button" class="btn-secondary btn-xs" data-room-claim="${seat.seat}">${sitLbl}</button>
+            ${isHost ? `<button type="button" class="btn-ghost btn-xs" data-room-add-ai="${seat.seat}">${t("roomBtnAddAi")}</button>` : ""}
+          </div>`;
+      }
+    } else if (seat.kind === "human") {
+      if (missingCnt > 0) {
+        statusPill = `<span class="tag-amber">${escHtml(t("roomSeatMissingMods", { n: missingCnt }))}</span>`;
+      } else if (isSeatHost) {
+        statusPill = `<span class="tag-cyan">${escHtml(t("roomSeatHost"))}</span>`;
+      } else if (seat.ready) {
+        statusPill = `<span class="tag-green">${escHtml(t("roomSeatReady"))}</span>`;
+      } else {
+        statusPill = `<span class="m-tag">${escHtml(t("roomSeatUnready"))}</span>`;
+      }
+      const meTag = isMe ? `<span class="lb-badge-human">${escHtml(t("roomSeatMeTag"))}</span>` : "";
+      ownerLine = `<div class="rs-owner-name">${meTag}${escHtml(seat.nickname)} <span style="font-size:10.5px;color:var(--hp-gold);font-family:var(--font-mono);">(ELO ${seat.elo || 1200})</span></div>`;
+      controlsHtml = `
+        <div class="rs-actions">
+          <div class="rs-fighter-row">
+            <span>${escHtml(fDisp.name)}</span>
+            ${fDisp.is_mod ? `<span class="tag-amber" style="font-size:9.5px;padding:1px 5px;">MOD</span>` : ""}
+            ${canPickFighter ? `<button type="button" class="btn-dice" data-room-roll="${seat.seat}" title="${escHtml(t("rollFighterShortTitle"))}">🎲</button>` : ""}
+          </div>
+          ${(!isLegacy && isMe) ? `<button type="button" class="btn-ghost btn-xs" data-room-self-spec="1" style="margin-left:auto;">${t("roomBtnMoveSpec")}</button>` : ""}
+          ${(!isLegacy && isHost && !isMe) ? `<button type="button" class="btn-ghost btn-xs" data-room-kick-spec="${seat.seat}" style="margin-left:auto;">${t("roomBtnMoveSpec")}</button>` : ""}
+        </div>`;
+    } else {
+      // AI Seat
+      const aiBrains = (state.catalog?.brains || []).filter(b => b.kind !== "human");
+      const brainObj = aiBrains.find(b => b.key === seat.brain) || { key: seat.brain, kind: String(seat.brain || "").startsWith("rom_") ? "rom_cpu" : "ai", zh: seat.nickname || "AI", en: seat.brain || "AI", badge: "AI", supports_style: false };
+      const isRom = brainObj.kind === "rom_cpu";
+      statusPill = `<span class="${isRom ? "tag-amber" : "tag-cyan"}">${escHtml(isRom ? t("roomSeatRomCpuTag") : t("roomSeatAiTag"))}</span>`;
+      ownerLine = `
+        <div class="rs-fighter-row">
+          <span>${escHtml(fDisp.name)}</span>
+          ${fDisp.is_mod ? `<span class="tag-amber" style="font-size:9.5px;padding:1px 5px;">MOD</span>` : ""}
+          ${canPickFighter ? `<button type="button" class="btn-dice" data-room-roll="${seat.seat}" title="${escHtml(t("rollFighterShortTitle"))}">🎲</button>` : ""}
+          ${isHost ? `<button type="button" class="btn-ghost btn-xs" data-room-set-open="${seat.seat}" style="margin-left:auto;">${t("roomBtnSetOpen")}</button>` : ""}
+        </div>`;
+      if (isHost) {
+        const openOpt = `<option value="__open__">${escHtml(t("roomAiOptSetOpen"))}</option>`;
+        const brainOpts = openOpt + aiBrains.map(b => `<option value="${escHtml(b.key)}" ${b.key === seat.brain ? "selected" : ""}>${escHtml(state.lang === "en" ? b.en : b.zh)}</option>`).join("");
+        const styleSel = brainObj.supports_style
+          ? `<select class="arcade-select" data-room-ai-style="${seat.seat}">${(state.catalog?.styles || []).map(st => `<option value="${st.id}" ${Number(seat.style_id ?? -1) === st.id ? "selected" : ""}>${escHtml(formatStyleShort(st))}</option>`).join("")}</select>`
+          : "";
+        controlsHtml = `
+          <div class="rs-ai-selects ${styleSel ? "" : "single"}">
+            <select class="arcade-select" data-room-ai-brain="${seat.seat}">${brainOpts}</select>
+            ${styleSel}
+          </div>`;
+      } else {
+        const stObj = (state.catalog?.styles || []).find(st => st.id === Number(seat.style_id ?? -1));
+        const bName = state.lang === "en" ? brainObj.en : brainObj.zh;
+        controlsHtml = `<div class="rs-open-msg">${escHtml(bName)}${brainObj.supports_style && stObj ? ` · ${escHtml(formatStyleShort(stObj))}` : ""}</div>`;
+      }
+    }
+
+    return `
+      <div class="${clsList.join(" ")}" style="--seat-color:${meta.color}">
+        <button type="button" class="rs-portrait-btn" data-room-pick="${seat.seat}" data-seat-label="${escHtml(seatLabel)}" data-seat-color="${meta.color}" data-cur-spec="${escHtml(seat.fighter_spec || "20")}" ${canPickFighter ? "" : "disabled"}>
+          ${portInner}
+          ${seat.kind !== "open" && fDisp.is_mod ? `<span class="rs-mod-pip">MOD</span>` : ""}
+          ${canPickFighter ? `<span class="rs-edit-hint">${state.lang === "en" ? "CHANGE" : "换将"}</span>` : ""}
+        </button>
+        <div class="rs-body">
+          <div class="rs-head">
+            <div class="rs-head-left">
+              <span class="rs-seat-badge">${escHtml(seatLabel)}</span>
+            </div>
+            ${statusPill}
+          </div>
+          ${ownerLine}
+          ${controlsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRoomArena(d, curRoom, isHost, myPid, isLegacy) {
+    const center = $("#roomArenaCenter");
+    if (!center) return;
+    const localShas = new Set((d.local_mod_shas || []).map(x => String(x).toLowerCase()));
+    const seats = (curRoom.seats || []).map(normalizeRoomSeat);
+    const meSeated = seats.some(s => s.kind === "human" && s.player_id === myPid);
+    const mode = curRoom.mode || "1v1";
+    const poolSig = (curRoom.host_mod_pool || []).map(m => `${m.id}:${m.sha256}:${m.thumb_b64 ? 1 : 0}`).join(",");
+    const arenaSig = `${mode}|${isHost ? 1 : 0}|${isLegacy ? 1 : 0}|${myPid}|${state.lang}|${state.assetRev}|${localShas.size}|${poolSig}|${JSON.stringify(seats)}`;
+    if (onlineState.lastRoomArenaSig === arenaSig) return;
+    onlineState.lastRoomArenaSig = arenaSig;
+
+    const card = (idx, isHero = false) => {
+      const s = seats[idx];
+      return s ? buildRoomSeatCardHTML(curRoom, s, { isHost, myPid, isHero, localShas, isLegacy, meSeated }) : "";
+    };
+
+    if (mode === "1v1") {
+      center.innerHTML = `
+        <div class="vs-layout-1v1">
+          ${card(0, true)}
+          <div class="vs-emblem"><div class="vs-ring"><span class="vs-text">VS</span></div><div class="vs-sub">1 VS 1</div></div>
+          ${card(1, true)}
+        </div>`;
+    } else if (mode === "2v2") {
+      center.innerHTML = `
+        <div class="vs-layout-2v2">
+          <div class="team-col">
+            <div class="team-banner blue">◆ ${state.lang === "en" ? "TEAM BLUE (1P + 2P)" : "蓝队阵营 · 1P + 2P"}</div>
+            ${card(0)}
+            ${card(1)}
+          </div>
+          <div class="vs-emblem"><div class="vs-ring" style="width:64px;height:64px;"><span class="vs-text" style="font-size:28px;">VS</span></div><div class="vs-sub">2 ON 2</div></div>
+          <div class="team-col">
+            <div class="team-banner red">◆ ${state.lang === "en" ? "TEAM RED (3P + 4P)" : "红队阵营 · 3P + 4P"}</div>
+            ${card(2)}
+            ${card(3)}
+          </div>
+        </div>`;
+    } else if (mode === "1v3") {
+      center.innerHTML = `
+        <div class="vs-layout-1v3">
+          <div class="team-col">
+            <div class="team-banner boss">👑 ${state.lang === "en" ? "SOLO BOSS (1P)" : "孤胆魔王 · 1P 迎战三人"}</div>
+            ${card(0, true)}
+          </div>
+          <div class="vs-emblem"><div class="vs-ring" style="width:64px;height:64px;"><span class="vs-text" style="font-size:28px;">VS</span></div><div class="vs-sub">1 VS 3</div></div>
+          <div class="team-col">
+            <div class="team-banner red">⚔ ${state.lang === "en" ? "CHALLENGERS (2P + 3P + 4P)" : "围攻小队 · 2P + 3P + 4P"}</div>
+            ${card(1)}
+            ${card(2)}
+            ${card(3)}
+          </div>
+        </div>`;
+    } else {
+      center.innerHTML = `<div class="vs-layout-ffa">${[0, 1, 2, 3].map(i => card(i)).join("")}</div>`;
+    }
+
+    // Wire seat interactions
+    center.querySelectorAll("[data-room-pick]:not(:disabled)").forEach(btn => {
+      btn.addEventListener("click", () => {
+        openRoomCharModal(Number(btn.dataset.roomPick), btn.dataset.seatLabel, btn.dataset.seatColor, btn.dataset.curSpec);
+      });
+    });
+    center.querySelectorAll("[data-room-roll]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const seatIdx = Number(btn.dataset.roomRoll);
+        const sObj = seats[seatIdx];
+        const vanillaPool = state.fighters.filter(f => f.kind === "vanilla");
+        const pick = vanillaPool[Math.floor(Math.random() * vanillaPool.length)];
+        if (!pick) return;
+        playSfx("tick");
+        if (sObj && sObj.kind === "human" && sObj.player_id === myPid) {
+          await updateOnlineRoom({ fighter_spec: pick.id, fighter_id: fighterToRomIdx(pick) });
+        } else {
+          await updateOnlineRoom({ seat_op: { seat: seatIdx, action: "set_fighter", fighter_spec: pick.id } });
+        }
+      });
+    });
+    center.querySelectorAll("[data-room-claim]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        playSfx("confirm");
+        await updateOnlineRoom({ claim_seat: Number(btn.dataset.roomClaim) });
+      });
+    });
+    center.querySelectorAll("[data-room-add-ai]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const defBrain = (mode === "1v3" || mode === "ffa") ? "v50_crowd" : "v22_pro";
+        playSfx("confirm");
+        await updateOnlineRoom({ seat_op: { seat: Number(btn.dataset.roomAddAi), action: "set_ai", brain: defBrain } });
+      });
+    });
+    center.querySelectorAll("[data-room-set-open]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        playSfx("tick");
+        await updateOnlineRoom({ seat_op: { seat: Number(btn.dataset.roomSetOpen), action: "set_open" } });
+      });
+    });
+    center.querySelectorAll("[data-room-self-spec]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        playSfx("tick");
+        await updateOnlineRoom({ move_to_spectator: true });
+      });
+    });
+    center.querySelectorAll("[data-room-kick-spec]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        playSfx("tick");
+        await updateOnlineRoom({ seat_op: { seat: Number(btn.dataset.roomKickSpec), action: "move_to_spec" } });
+      });
+    });
+    center.querySelectorAll("[data-room-ai-brain]").forEach(sel => {
+      sel.addEventListener("change", async () => {
+        playSfx("tick");
+        if (sel.value === "__open__") {
+          await updateOnlineRoom({ seat_op: { seat: Number(sel.dataset.roomAiBrain), action: "set_open" } });
+        } else {
+          await updateOnlineRoom({ seat_op: { seat: Number(sel.dataset.roomAiBrain), action: "set_ai", brain: sel.value } });
+        }
+      });
+    });
+    center.querySelectorAll("[data-room-ai-style]").forEach(sel => {
+      sel.addEventListener("change", async () => {
+        playSfx("tick");
+        await updateOnlineRoom({ seat_op: { seat: Number(sel.dataset.roomAiStyle), action: "set_style", style_id: Number(sel.value) } });
+      });
+    });
+  }
+
+  function renderRoomStageDock(d, curRoom, isHost, isLegacy) {
+    const strip = $("#roomStageStrip");
+    if (!strip) return;
+    const curSpec = String(curRoom.stage_spec ?? curRoom.stage ?? "6");
+    const poolStages = isLegacy ? [] : (curRoom.host_mod_pool || []).filter(m => m && m.type === "stage");
+    const localShas = new Set((d.local_mod_shas || []).map(x => String(x).toLowerCase()));
+    const catStages = (isHost && !isLegacy) ? (d.host_mod_catalog || []).filter(c => c && c.type === "stage") : [];
+
+    // Build stage item list: Random + 8 Vanilla + Room Pool Stage Mods (+ Host local Stage Mods for 1-click auto-mount)
+    const items = [];
+    for (const s of (state.stages || [])) {
+      if (!s.is_mod && (!isLegacy || !s.random)) items.push({ ...s, _sizeBytes: 0, _thumbB64: "" });
+    }
+    const seenModIds = new Set();
+    for (const pm of poolStages) {
+      seenModIds.add(pm.id);
+      const localS = (state.stages || []).find(s => s.id === `stage_mod:${pm.id}`);
+      const sha = String(pm.sha256 || "").toLowerCase();
+      const haveLocal = Boolean(localS && (!sha || localShas.has(sha)));
+      items.push({
+        id: `stage_mod:${pm.id}`,
+        zh: pm.name || localS?.zh || pm.id,
+        en: pm.name || localS?.en || pm.id,
+        is_mod: true,
+        thumb: haveLocal ? (localS.thumb || "") : "",
+        bg_b: haveLocal ? (localS.bg_b || "") : "",
+        bg_a: haveLocal ? (localS.bg_a || "") : "",
+        pixelated: Boolean(haveLocal && localS?.pixelated),
+        _thumbB64: pm.thumb_b64 || "",
+        _sizeBytes: pm.size_bytes || 0,
+      });
+    }
+    if (isHost && !isLegacy) {
+      const catById = Object.fromEntries(catStages.map(c => [c.id, c]));
+      for (const s of (state.stages || [])) {
+        if (!s.is_mod) continue;
+        const sid = s.id.startsWith("stage_mod:") ? s.id.slice(10) : s.id;
+        if (seenModIds.has(sid)) continue;
+        seenModIds.add(sid);
+        items.push({ ...s, _thumbB64: "", _sizeBytes: catById[sid]?.size_bytes || 0 });
+      }
+    }
+
+    const active = items.find(x => x.id === curSpec) || items[0];
+    if ($("#roomStageActiveName")) {
+      const sz = active?._sizeBytes ? ` (${fmtBytes(active._sizeBytes)})` : "";
+      $("#roomStageActiveName").textContent = active ? `${sName(active)}${sz}` : curSpec;
+    }
+    if ($("#roomStageHint")) {
+      $("#roomStageHint").textContent = isHost ? t("roomStageHostHint") : t("roomStageGuestHint");
+    }
+
+    const stageSig = `${curSpec}|${isHost ? 1 : 0}|${isLegacy ? 1 : 0}|${state.lang}|${state.assetRev}|${items.map(x => `${x.id}:${x._thumbB64 ? 1 : 0}:${x._sizeBytes}`).join(",")}`;
+    if (onlineState.lastRoomStageSig === stageSig) return;
+    onlineState.lastRoomStageSig = stageSig;
+
+    strip.classList.toggle("readonly", !isHost);
+    strip.innerHTML = items.map(s => {
+      if (s.random) {
+        return `
+          <button type="button" class="stage-thumb st-random ${s.id === curSpec ? "active" : ""}" data-rstage="${escHtml(s.id)}" ${isHost ? "" : "disabled"}>
+            <span class="st-dice">🎲</span>
+            <span class="st-label">${escHtml(sName(s))}</span>
+          </button>`;
+      }
+      const pixCls = s.pixelated ? "pixelated" : "";
+      let thumbImg = "";
+      if (s.thumb) {
+        thumbImg = `<img class="${pixCls}" src="${assetUrl(s.thumb)}" alt="${escHtml(sName(s))}" />`;
+      } else if (s.bg_b) {
+        thumbImg = `<img class="${pixCls}" src="${assetUrl(s.bg_b)}" alt="${escHtml(sName(s))}" />${s.bg_a ? `<img class="st-fg ${pixCls}" src="${assetUrl(s.bg_a)}" alt="" />` : ""}`;
+      } else if (s._thumbB64) {
+        thumbImg = `<img src="${s._thumbB64}" alt="${escHtml(sName(s))}" />`;
+      }
+      const szTag = s.is_mod && s._sizeBytes ? `<span class="st-size-badge">${escHtml(fmtBytes(s._sizeBytes))}</span>` : "";
+      return `
+        <button type="button" class="stage-thumb ${s.id === curSpec ? "active" : ""}" data-rstage="${escHtml(s.id)}" ${isHost ? "" : "disabled"}>
+          ${thumbImg}
+          ${szTag}
+          ${s.is_mod ? `<span class="st-mod-star">MOD</span>` : ""}
+          <span class="st-label">${escHtml(sName(s))}</span>
+        </button>`;
+    }).join("");
+
+    if (isHost) {
+      strip.querySelectorAll("[data-rstage]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          playSfx("tick");
+          const spec = btn.dataset.rstage;
+          const payload = { stage_spec: spec };
+          if (/^\d+$/.test(spec)) payload.stage = Number(spec);
+          await updateOnlineRoom(payload);
+        });
+      });
+    }
+  }
+
+  function renderInRoomView(d, curRoom, p) {
+    const myPid = p?.player_id || "";
+    const isHost = Boolean(myPid && curRoom.host_id === myPid);
+    const isLegacy = isLegacyRoomServer(curRoom);
+    const normSeats = (curRoom.seats || []).map(normalizeRoomSeat);
+    const meSeat = normSeats.find(s => s.kind === "human" && s.player_id === myPid);
+    const localShas = new Set((d.local_mod_shas || []).map(x => String(x).toLowerCase()));
+    const myMissing = (isHost || isLegacy)
+      ? []
+      : (curRoom.required_mods || []).filter(m => !localShas.has(String(m.sha256 || "").toLowerCase()));
+
+    const legBanner = $("#roomLegacyBanner");
+    if (legBanner) {
+      legBanner.classList.toggle("hidden", !isLegacy);
+      if (isLegacy && $("#roomLegacyBannerText")) {
+        $("#roomLegacyBannerText").textContent = t("roomLegacyWarn", { url: d.server_url || "https://lobby.yyh-ai.com" });
+      }
+    }
+
+    $("#curRoomTitle").textContent = curRoom.name;
+    $("#curRoomLockIcon")?.classList.toggle("hidden", !curRoom.has_password);
+    $("#curRoomInvite").textContent = `${t("roomInviteLabel", { code: curRoom.invite_code })} 📋`;
+    $("#curRoomInvite").dataset.code = curRoom.invite_code;
+    if ($("#curRoomRomBadge")) {
+      $("#curRoomRomBadge").textContent = `ROM: ${curRoom.rom_crc32 || "—"}`;
+    }
+
+    // Host Mod Pool button
+    const btnPool = $("#btnRoomModPool");
+    if (btnPool) {
+      btnPool.classList.toggle("hidden", !isHost || isLegacy);
+      const pCnt = (curRoom.host_mod_pool || []).length;
+      btnPool.textContent = pCnt > 0 ? t("roomBtnModPoolCount", { n: pCnt }) : t("roomBtnModPool");
+    }
+
+    // Ready button (for seated non-host humans)
+    const btnReady = $("#btnRoomReady");
+    if (btnReady) {
+      const showReady = Boolean(meSeat && !isHost);
+      btnReady.classList.toggle("hidden", !showReady);
+      if (showReady) {
+        if (myMissing.length > 0 && !meSeat.ready) {
+          btnReady.disabled = true;
+          btnReady.textContent = t("roomNeedSyncBeforeReady", { n: myMissing.length });
+        } else {
+          btnReady.disabled = false;
+          btnReady.textContent = meSeat.ready ? t("roomBtnUnready") : t("roomBtnReady");
+        }
+      }
+    }
+
+    // Start button (Host only)
+    const btnStart = $("#btnRoomStart");
+    if (btnStart) {
+      btnStart.classList.toggle("hidden", !isHost);
+      if (isHost) {
+        const hasOpen = normSeats.some(s => s.kind === "open");
+        const unreadyHuman = normSeats.some(s =>
+          s.kind === "human" && s.player_id !== curRoom.host_id && (!s.ready || (s.missing_shas || []).length > 0)
+        );
+        btnStart.disabled = hasOpen || unreadyHuman || Boolean(d.netplay?.running);
+        btnStart.title = hasOpen ? t("roomStartBlockedOpen") : (unreadyHuman ? t("roomStartBlockedReady") : "");
+      }
+    }
+
+    // Mode tabs (1v1 / 2v2 / 1v3 / ffa)
+    const modeTabs = $("#roomModeTabs");
+    const modeSig = `${curRoom.mode}|${isHost ? 1 : 0}|${isLegacy ? 1 : 0}|${state.lang}`;
+    if (modeTabs && onlineState.lastRoomModeSig !== modeSig) {
+      onlineState.lastRoomModeSig = modeSig;
+      const modes = state.catalog?.modes || [
+        { key: "1v1", zh: "1v1 单挑", en: "1v1 Duel" },
+        { key: "2v2", zh: "2v2 组队", en: "2v2 Team" },
+        { key: "1v3", zh: "1v3 魔王", en: "1v3 Boss" },
+        { key: "ffa", zh: "4人混战",  en: "4P FFA" },
+      ];
+      const canSwitchMode = isHost && !isLegacy;
+      modeTabs.innerHTML = modes.map(m => `
+        <button type="button" class="mode-tab ${m.key === curRoom.mode ? "active" : ""}" data-rmode="${m.key}" ${canSwitchMode ? "" : "disabled"}>
+          ${escHtml(state.lang === "en" ? m.en : m.zh)}
+        </button>
+      `).join("");
+      if (canSwitchMode) {
+        modeTabs.querySelectorAll("[data-rmode]").forEach(btn => {
+          btn.addEventListener("click", async () => {
+            if (btn.dataset.rmode === curRoom.mode) return;
+            playSfx("confirm");
+            await updateOnlineRoom({ mode: btn.dataset.rmode });
           });
         });
       }
-      const qlog = curRoom.quick_log || [];
-      $("#roomQuickLog").innerHTML = qlog.length
-        ? qlog.map(q => `<div><b>${q.nickname}:</b> ${q.zh}</div>`).join("")
-        : `<div class="empty-hint">点击上方快捷短语与房内玩家交流</div>`;
     }
+
+    // Format & Delay inline selects
+    const selRtw = $("#selRoomRtw");
+    if (selRtw) {
+      selRtw.disabled = !isHost || isLegacy;
+      if (document.activeElement !== selRtw) selRtw.value = String(curRoom.rounds_to_win || 2);
+    }
+    const selDelay = $("#selRoomDelay");
+    if (selDelay) {
+      selDelay.disabled = !isHost || isLegacy;
+      if (document.activeElement !== selDelay) selDelay.value = String(curRoom.input_delay ?? 2);
+    }
+
+    // Host Quick Scenarios strip
+    const scBar = $("#roomScenarioBar");
+    if (scBar) {
+      const scList = (isHost && !isLegacy) ? (ROOM_QUICK_SCENARIOS[curRoom.mode] || []) : [];
+      scBar.classList.toggle("hidden", !isHost || isLegacy || !scList.length);
+      if (isHost && !isLegacy && scList.length) {
+        const scSig = `${curRoom.mode}|${state.lang}`;
+        if (scBar.dataset.sig !== scSig) {
+          scBar.dataset.sig = scSig;
+          scBar.innerHTML = scList.map(sc => `<button type="button" class="sc-chip" data-rsc="${sc.id}">${escHtml(state.lang === "en" ? sc.en : sc.zh)}</button>`).join("");
+          scBar.querySelectorAll("[data-rsc]").forEach(btn => {
+            btn.addEventListener("click", async () => {
+              const sc = scList.find(x => x.id === btn.dataset.rsc);
+              if (!sc) return;
+              playSfx("confirm");
+              await updateOnlineRoom({ scenario_brains: sc.brains });
+            });
+          });
+        }
+      }
+    }
+
+    // Minimal Mod Sync Bar
+    renderRoomModSyncBar(d, curRoom, isHost, myPid);
+
+    // Arena Seats & Stage Dock
+    renderRoomArena(d, curRoom, isHost, myPid, isLegacy);
+    renderRoomStageDock(d, curRoom, isHost, isLegacy);
+
+    // Spectators Strip
+    const specs = curRoom.spectators || [];
+    const specList = $("#roomSpecList");
+    if (specList) {
+      const chips = specs.length
+        ? specs.map(sp => `<span class="room-spec-pill">${escHtml(sp.nickname)}${sp.player_id === curRoom.host_id ? " 👑" : ""}</span>`).join("")
+        : `<span style="color:var(--text-muted);">${escHtml(t("roomSpecEmpty"))}</span>`;
+      specList.innerHTML = `<strong>${escHtml(t("roomSpecTitle", { n: specs.length }))}</strong> ${chips}`;
+    }
+    $("#btnRoomGoSpec")?.classList.toggle("hidden", !meSeat || isLegacy);
+
+    // Quick phrases & log
+    const phrases = d.server_status?.quick_phrases || {};
+    const qpBar = $("#quickPhraseBar");
+    if (qpBar && qpBar.dataset.lang !== state.lang) {
+      qpBar.dataset.lang = state.lang;
+      qpBar.innerHTML = Object.entries(phrases).map(([k, v]) => `<button class="qp-btn" data-qp="${k}">${escHtml(state.lang === "en" ? (v.en || v.zh) : v.zh)}</button>`).join("");
+      qpBar.querySelectorAll("[data-qp]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          await updateOnlineRoom({ quick_phrase: btn.dataset.qp });
+        });
+      });
+    }
+    const qlog = curRoom.quick_log || [];
+    $("#roomQuickLog").innerHTML = qlog.length
+      ? qlog.map(q => `<div><b>${escHtml(q.nickname)}:</b> ${escHtml(state.lang === "en" ? (q.en || q.zh) : q.zh)}</div>`).join("")
+      : `<div class="empty-hint">${escHtml(t("roomQuickLogEmpty"))}</div>`;
+
+    if (onlineState.modPoolOpen) {
+      renderRoomModPoolModal();
+    }
+  }
+
+  // ---- Host Curated Room Mod Pool Modal -------------------------------------
+  function openRoomModPoolModal() {
+    const curRoom = onlineState.data?.room;
+    if (!curRoom) return;
+    onlineState.modPoolOpen = true;
+    onlineState.modPoolTab = "all";
+    onlineState.modPoolSearch = "";
+    onlineState.modPoolDraft = new Set((curRoom.host_mod_pool || []).map(m => `${m.type}:${m.id}`));
+    if ($("#rmpSearch")) $("#rmpSearch").value = "";
+    $("#rmpTabs")?.querySelectorAll(".mini-seg-btn").forEach(b => b.classList.toggle("active", b.dataset.rmptab === "all"));
+    $("#roomModPoolModal")?.classList.remove("hidden");
+    playSfx("confirm");
+    renderRoomModPoolModal();
+  }
+
+  function closeRoomModPoolModal() {
+    onlineState.modPoolOpen = false;
+    $("#roomModPoolModal")?.classList.add("hidden");
+  }
+
+  function renderRoomModPoolModal() {
+    const curRoom = onlineState.data?.room;
+    const catalog = onlineState.data?.host_mod_catalog || [];
+    const reqKeys = new Set((curRoom?.required_mods || []).map(m => `${m.type}:${m.id}`));
+    // Ensure required mods are always checked in draft
+    reqKeys.forEach(k => onlineState.modPoolDraft.add(k));
+
+    const q = onlineState.modPoolSearch.trim().toLowerCase();
+    const filtered = catalog.filter(c => {
+      if (onlineState.modPoolTab !== "all" && c.type !== onlineState.modPoolTab) return false;
+      if (q && !`${c.name} ${c.id} ${c.author}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    const listEl = $("#rmpList");
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="empty-hint">${escHtml(t("rmpEmpty"))}</div>`;
+    } else {
+      listEl.innerHTML = filtered.map(c => {
+        const key = `${c.type}:${c.id}`;
+        const locked = reqKeys.has(key);
+        const checked = locked || onlineState.modPoolDraft.has(key);
+        let thumbHtml = `<span>${c.type === "stage" ? "🏯" : "⚡"}</span>`;
+        if (c.type === "char") {
+          const lf = state.fighterMap[`mod:${c.id}`];
+          if (lf?.portrait_url) thumbHtml = `<img src="${assetUrl(lf.portrait_url)}" alt="" />`;
+        } else {
+          const ls = (state.stages || []).find(s => s.id === `stage_mod:${c.id}`);
+          if (ls?.thumb) thumbHtml = `<img src="${assetUrl(ls.thumb)}" alt="" />`;
+          else if (ls?.bg_b) thumbHtml = `<img src="${assetUrl(ls.bg_b)}" alt="" />`;
+        }
+        const kindTag = c.type === "stage"
+          ? `<span class="tag-cyan">${escHtml(t("roomModStageTag"))}</span>`
+          : `<span class="m-tag">${escHtml(c.project_kind === "vanilla_mod" ? t("modKindSkill") : t("modKindChar"))}</span>`;
+        return `
+          <label class="rmp-item ${checked ? "checked" : ""} ${locked ? "locked" : ""}">
+            <input type="checkbox" data-rmp-key="${escHtml(key)}" ${checked ? "checked" : ""} ${locked ? "disabled" : ""} />
+            <div class="rmp-thumb">${thumbHtml}</div>
+            <div class="rmp-info">
+              <div class="rmp-name">${escHtml(c.name || c.id)} ${kindTag} ${locked ? `<span class="tag-amber">${escHtml(t("rmpLockedReq"))}</span>` : ""}</div>
+              <div class="rmp-meta">${escHtml(fmtBytes(c.size_bytes || 0))} · ${escHtml(c.author || "Community")} · ${escHtml(c.id)}</div>
+            </div>
+          </label>
+        `;
+      }).join("");
+
+      listEl.querySelectorAll("input[data-rmp-key]").forEach(chk => {
+        chk.addEventListener("change", () => {
+          const key = chk.dataset.rmpKey;
+          if (chk.checked) onlineState.modPoolDraft.add(key);
+          else onlineState.modPoolDraft.delete(key);
+          playSfx("tick");
+          renderRoomModPoolModal();
+        });
+      });
+    }
+
+    $("#rmpSummary").textContent = t("rmpSummaryTxt", { sel: onlineState.modPoolDraft.size, req: reqKeys.size });
+  }
+
+  // ---- Password Modal for Private Rooms -------------------------------------
+  function openRoomPwdModal(roomId, roomName, asSpectator) {
+    onlineState.pwdJoinTarget = { room_id: roomId, room_name: roomName, as_spectator: Boolean(asSpectator) };
+    if ($("#rpwdRoomName")) $("#rpwdRoomName").textContent = `${t("rpwdTitle")} · ${roomName || ""}`;
+    if ($("#rpwdInput")) {
+      $("#rpwdInput").value = "";
+      setTimeout(() => $("#rpwdInput")?.focus(), 40);
+    }
+    $("#roomPwdModal")?.classList.remove("hidden");
+    playSfx("tick");
+  }
+
+  function closeRoomPwdModal() {
+    onlineState.pwdJoinTarget = null;
+    $("#roomPwdModal")?.classList.add("hidden");
   }
 
   async function joinOnlineRoom(opts) {
     const res = await apiPost("/api/v1/online/rooms/join", {
       ...opts,
       fighter_id: onlineState.selectedRoomFighter || 4,
-      use_local_mods: false,
     });
     if (res.ok) {
       onlineState.stateSeq++;
+      onlineState.autoSyncAttemptedShas.clear();
       if (onlineState.data && res.room) {
         onlineState.data.room = res.room;
         try { renderOnlineView(); } catch (_) {}
       }
       playSfx("confirm");
-      toast("✔ 已进入房间");
+      toast(t("toastRoomJoined"));
       refreshOnlineState(true, true);
     } else {
-      toast(`⚠ 进房失败：${res.error}`, 4500);
+      toast(t("toastRoomJoinFail", { err: trErr(res.error) }), 4500);
     }
   }
 
@@ -2645,7 +3704,7 @@
       const nick = $("#onlineNickPill")?.dataset.nick;
       if (nick && navigator.clipboard) {
         navigator.clipboard.writeText(nick).catch(() => {});
-        toast(`📋 已复制我的天梯称号：${nick}`);
+        toast(t("toastOnlineNickCopied", { nick }));
       }
     });
 
@@ -2716,12 +3775,12 @@
           refreshOnlineState(true);
         } else {
           onlineState.busyAction = "";
-          onlineState.lastRkError = `无法排位：${res.error || "未知错误"}`;
+          onlineState.lastRkError = t("toastRkQueueFail", { err: trErr(res.error) || t("unknownError") });
           renderOnlineView();
         }
       } catch (err) {
         onlineState.busyAction = "";
-        onlineState.lastRkError = `网络请求异常：${err.message}`;
+        onlineState.lastRkError = t("toastRkNetErr", { err: err.message });
         renderOnlineView();
       }
     });
@@ -2749,94 +3808,204 @@
         refreshOnlineState(true);
       } catch (err) {
         onlineState.busyAction = "";
-        onlineState.lastRkError = `取消失败：${err.message}`;
+        onlineState.lastRkError = t("toastRkCancelFail", { err: err.message });
         renderOnlineView();
       }
     });
 
     $("#btnToggleCreateRoom")?.addEventListener("click", () => {
-      $("#createRoomDrawer")?.classList.toggle("hidden");
+      const dr = $("#createRoomDrawer");
+      dr?.classList.toggle("hidden");
+      if (dr && !dr.classList.contains("hidden")) {
+        setTimeout(() => $("#inpRoomName")?.focus(), 40);
+      }
       playSfx("tick");
     });
 
-    $("#btnCreateRoom")?.addEventListener("click", async () => {
-      await withButtonBusy($("#btnCreateRoom"), "⏳ 建房中...", async () => {
+    const submitCreateRoom = async () => {
+      await withButtonBusy($("#btnCreateRoom"), t("busyCreating"), async () => {
         const delay = Number(state.settings?.netplay_input_delay ?? 2);
         const res = await apiPost("/api/v1/online/rooms/create", {
-          name: $("#inpRoomName").value.trim() || "魔强切磋房",
-          mode: $("#selRoomMode").value,
-          rounds_to_win: Number($("#selRoomRtw").value || 2),
-          input_delay: delay,
+          name: $("#inpRoomName").value.trim() || t("roomNameDefault"),
           password: $("#inpRoomPwd").value.trim(),
-          transport: "relay",
-          use_local_mods: false,
-          fighter_id: onlineState.selectedRoomFighter || 4,
-          stage: Number($("#selRoomStage")?.value || 6),
+          input_delay: delay,
         });
         if (res.ok) {
           $("#createRoomDrawer")?.classList.add("hidden");
+          if ($("#inpRoomPwd")) $("#inpRoomPwd").value = "";
           onlineState.stateSeq++;
+          onlineState.autoSyncAttemptedShas.clear();
           if (onlineState.data && res.room) {
             onlineState.data.room = res.room;
             try { renderOnlineView(); } catch (_) {}
           }
           playSfx("confirm");
-          toast(`✔ 房间已创建！邀请码：${res.room?.invite_code}`);
+          toast(t("toastRoomCreated", { code: res.room?.invite_code || "" }));
           refreshOnlineState(true, true);
         } else {
-          toast(`⚠ 建房失败：${res.error}`, 4000);
+          toast(t("toastRoomCreateFail", { err: trErr(res.error) }), 4000);
         }
       });
-    });
+    };
+    $("#btnCreateRoom")?.addEventListener("click", submitCreateRoom);
+    $("#inpRoomName")?.addEventListener("keydown", (e) => { if (e.key === "Enter") submitCreateRoom(); });
+    $("#inpRoomPwd")?.addEventListener("keydown", (e) => { if (e.key === "Enter") submitCreateRoom(); });
 
     $("#curRoomInvite")?.addEventListener("click", () => {
       const code = $("#curRoomInvite")?.dataset.code;
       if (code && navigator.clipboard) {
         navigator.clipboard.writeText(code).catch(() => {});
-        toast(`📋 已复制邀请码：${code}`);
+        toast(t("toastRoomInviteCopied", { code }));
       }
     });
 
     $("#btnJoinInvite")?.addEventListener("click", () => {
       const code = $("#inpInviteCode").value.trim().toUpperCase();
-      if (!code) return toast("请输入 6 位邀请码");
-      withButtonBusy($("#btnJoinInvite"), "⏳ 进房中...", () =>
+      if (!code) return toast(t("toastRoomEnterCode"));
+      withButtonBusy($("#btnJoinInvite"), t("busyJoining"), () =>
         joinOnlineRoom({ invite_code: code, password: $("#inpJoinPwd").value.trim(), as_spectator: false })
       );
     });
     $("#btnSpecInvite")?.addEventListener("click", () => {
       const code = $("#inpInviteCode").value.trim().toUpperCase();
-      if (!code) return toast("请输入 6 位邀请码");
-      withButtonBusy($("#btnSpecInvite"), "⏳ 进入中...", () =>
+      if (!code) return toast(t("toastRoomEnterCode"));
+      withButtonBusy($("#btnSpecInvite"), t("busyEntering"), () =>
         joinOnlineRoom({ invite_code: code, password: $("#inpJoinPwd").value.trim(), as_spectator: true })
       );
     });
 
     $("#btnRoomReady")?.addEventListener("click", async () => {
-      await withButtonBusy($("#btnRoomReady"), "⏳ 更新中...", async () => {
+      await withButtonBusy($("#btnRoomReady"), t("busyUpdating"), async () => {
         const cur = onlineState.data?.room;
         const pid = onlineState.data?.player?.player_id;
-        const me = (cur?.seats || []).find(s => s.player_id === pid);
-        await apiPost("/api/v1/online/rooms/update", { ready: !(me?.ready) });
+        const me = (cur?.seats || []).map(normalizeRoomSeat).find(s => s.kind === "human" && s.player_id === pid);
         playSfx("tick");
-        onlineState.stateSeq++;
-        await refreshOnlineState(true);
+        await updateOnlineRoom({ ready: !(me?.ready) });
       });
     });
-    $("#selRoomStage")?.addEventListener("change", async (e) => {
+    $("#btnStartLocalTestSrv")?.addEventListener("click", async () => {
+      await withButtonBusy($("#btnStartLocalTestSrv"), t("roomLegacyStarting"), async () => {
+        const stRes = await apiPost("/api/v1/online/server/start_local", {});
+        if (!stRes.ok) {
+          toast(`⚠ ${trErr(stRes.error)}`, 4500);
+          return;
+        }
+        const localUrl = stRes.server_url || "http://127.0.0.1:19990";
+        if ($("#inputOnlineServer")) $("#inputOnlineServer").value = localUrl;
+        await doOnlineConnect(true);
+        toast(t("roomLegacySwitched"), 4500);
+      });
+    });
+    $("#selRoomRtw")?.addEventListener("change", async (e) => {
       if (!onlineState.data?.room) return;
-      await apiPost("/api/v1/online/rooms/update", { stage: Number(e.target.value) });
+      playSfx("tick");
+      await updateOnlineRoom({ rounds_to_win: Number(e.target.value || 2) });
+    });
+    $("#selRoomDelay")?.addEventListener("change", async (e) => {
+      if (!onlineState.data?.room) return;
+      playSfx("tick");
+      await updateOnlineRoom({ input_delay: Number(e.target.value ?? 2) });
+    });
+    $("#btnRoomGoSpec")?.addEventListener("click", async () => {
+      playSfx("tick");
+      await updateOnlineRoom({ move_to_spectator: true });
+    });
+    $("#btnRoomModPool")?.addEventListener("click", openRoomModPoolModal);
+    $("#btnRoomModPoolQuick")?.addEventListener("click", openRoomModPoolModal);
+
+    // Minimal Mod Sync Bar events
+    $("#chkAutoSyncSmallMods")?.addEventListener("change", (e) => {
+      onlineState.autoSyncSmallMods = Boolean(e.target.checked);
+      try { localStorage.setItem("yyh_room_autosync_small", onlineState.autoSyncSmallMods ? "1" : "0"); } catch {}
+      onlineState.autoSyncAttemptedShas.clear();
+      playSfx("tick");
+      renderOnlineView();
+    });
+    $("#btnRoomSyncMods")?.addEventListener("click", () => {
+      const d = onlineState.data;
+      const curRoom = d?.room;
+      if (!curRoom) return;
+      const localShas = new Set((d.local_mod_shas || []).map(x => String(x).toLowerCase()));
+      const missing = (curRoom.required_mods || []).filter(m => !localShas.has(String(m.sha256 || "").toLowerCase()));
+      triggerRoomModSync(missing);
+    });
+    $("#btnRoomModSyncRetry")?.addEventListener("click", () => {
+      const d = onlineState.data;
+      const curRoom = d?.room;
+      if (!curRoom) return;
+      const localShas = new Set((d.local_mod_shas || []).map(x => String(x).toLowerCase()));
+      const missing = (curRoom.required_mods || []).filter(m => !localShas.has(String(m.sha256 || "").toLowerCase()));
+      onlineState.autoSyncAttemptedShas.clear();
+      triggerRoomModSync(missing);
+    });
+    $("#btnRoomModSyncCancel")?.addEventListener("click", async () => {
+      await apiPost("/api/v1/online/rooms/mods/cancel", {});
+      playSfx("tick");
       refreshOnlineState(true);
     });
+
+    // Host Curated Mod Pool Modal events
+    $("#rmpClose")?.addEventListener("click", closeRoomModPoolModal);
+    $("#rmpBtnCancel")?.addEventListener("click", closeRoomModPoolModal);
+    $("#roomModPoolModal")?.addEventListener("click", (e) => { if (e.target.id === "roomModPoolModal") closeRoomModPoolModal(); });
+    $("#rmpTabs")?.querySelectorAll(".mini-seg-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        onlineState.modPoolTab = btn.dataset.rmptab || "all";
+        $("#rmpTabs").querySelectorAll(".mini-seg-btn").forEach(b => b.classList.toggle("active", b === btn));
+        playSfx("tick");
+        renderRoomModPoolModal();
+      });
+    });
+    $("#rmpSearch")?.addEventListener("input", (e) => {
+      onlineState.modPoolSearch = e.target.value || "";
+      renderRoomModPoolModal();
+    });
+    $("#rmpBtnClear")?.addEventListener("click", () => {
+      const curRoom = onlineState.data?.room;
+      const reqKeys = new Set((curRoom?.required_mods || []).map(m => `${m.type}:${m.id}`));
+      onlineState.modPoolDraft = new Set(reqKeys);
+      playSfx("tick");
+      renderRoomModPoolModal();
+    });
+    $("#rmpBtnSave")?.addEventListener("click", async () => {
+      const keys = Array.from(onlineState.modPoolDraft).map(k => {
+        const idx = k.indexOf(":");
+        return { type: k.slice(0, idx), id: k.slice(idx + 1) };
+      });
+      await withButtonBusy($("#rmpBtnSave"), t("busyUpdating"), async () => {
+        const res = await updateOnlineRoom({ pool_mod_keys: keys });
+        if (res.ok) {
+          playSfx("confirm");
+          closeRoomModPoolModal();
+        }
+      });
+    });
+
+    // Password Prompt Modal events
+    $("#rpwdClose")?.addEventListener("click", closeRoomPwdModal);
+    $("#rpwdBtnCancel")?.addEventListener("click", closeRoomPwdModal);
+    $("#roomPwdModal")?.addEventListener("click", (e) => { if (e.target.id === "roomPwdModal") closeRoomPwdModal(); });
+    const submitPwdJoin = async () => {
+      const tgt = onlineState.pwdJoinTarget;
+      if (!tgt) return;
+      const pwd = ($("#rpwdInput")?.value || "").trim();
+      closeRoomPwdModal();
+      await joinOnlineRoom({ room_id: tgt.room_id, password: pwd, as_spectator: tgt.as_spectator });
+    };
+    $("#rpwdBtnConfirm")?.addEventListener("click", submitPwdJoin);
+    $("#rpwdInput")?.addEventListener("keydown", (e) => { if (e.key === "Enter") submitPwdJoin(); });
+
     $("#btnRoomLeave")?.addEventListener("click", async () => {
-      await withButtonBusy($("#btnRoomLeave"), "⏳ 退出中...", async () => {
+      await withButtonBusy($("#btnRoomLeave"), t("busyLeaving"), async () => {
+        syncRoomFastPoller(false);
+        closeRoomModPoolModal();
         await apiPost("/api/v1/online/rooms/leave", {});
         onlineState.stateSeq++;
         await refreshOnlineState(true);
       });
     });
     $("#btnRoomStart")?.addEventListener("click", async () => {
-      await withButtonBusy($("#btnRoomStart"), "⏳ 启动中...", async () => {
+      await withButtonBusy($("#btnRoomStart"), t("busyStarting"), async () => {
         const res = await apiPost("/api/v1/online/rooms/start", {});
         if (res.ok) {
           if (res.match?.match_id) onlineState.launchedMatchIds.add(res.match.match_id);
@@ -2844,7 +4013,7 @@
           onlineState.stateSeq++;
           refreshOnlineState(true);
         } else {
-          toast(`⚠ 无法开始：${res.error}`, 4000);
+          toast(t("toastRoomStartFail", { err: trErr(res.error) }), 4000);
         }
       });
     });
@@ -2873,7 +4042,7 @@
         state.aiReady = Boolean(res.ai_ready);
         state.aiError = res.ai_error || "";
         state.battle = res.battle || state.battle;
-        state.gamepads = res.gamepads || {};
+        state.gamepads = mergeGamepadsWithWebApi(res.gamepads || {});
         const curPadSig = getGamepadSig(state.gamepads);
         state.studios = res.studios || state.studios;
         state.download = res.download || { active: false };
@@ -2919,25 +4088,27 @@
           const spd = fmtSpeed(dl.speed_bps);
           if (spd) metaParts.push(spd);
           const eta = fmtEta(dl.eta_sec);
-          if (eta) metaParts.push(`剩余 ${eta}`);
+          if (eta) metaParts.push(t("dlEta", { eta }));
           if (Number(dl.mirror_total || 1) > 1) {
-            metaParts.push(`源 ${dl.mirror_idx || 1}/${dl.mirror_total}${dl.host ? ` · ${dl.host}` : ""}`);
+            metaParts.push(`${t("dlMirrorProgress", { idx: dl.mirror_idx || 1, total: dl.mirror_total })}${dl.host ? ` · ${dl.host}` : ""}`);
           } else if (dl.host) {
             metaParts.push(dl.host);
           }
 
           if (dl.stage === "installing" || dl.stage === "verifying") {
-            $("#dlText").textContent = `📦 ${dl.stage === "verifying" ? "正在校验完整性与安全性" : "正在安装"} ${dl.title}...`;
+            $("#dlText").textContent = dl.stage === "verifying"
+              ? t("dlVerifying", { title: dl.title })
+              : t("dlInstalling", { title: dl.title });
             $("#dlFill").style.width = "100%";
           } else if (dl.stage === "retrying" || dl.stage === "failover") {
-            $("#dlText").textContent = `↻ ${dl.title} · ${dl.status_msg || "正在自动重试..."}`;
+            $("#dlText").textContent = t("dlRetrying", { title: dl.title, msg: trErr(dl.status_msg) || t("dlRetryingFallback") });
             $("#dlFill").style.width = `${Math.max(0, Math.min(100, Number(dl.pct) || 0))}%`;
           } else if (dl.stage === "connecting") {
-            $("#dlText").textContent = `🔗 正在连接 ${dl.title}...${dl.resumed ? " [断点续传]" : ""}`;
+            $("#dlText").textContent = t("dlConnectingStage", { title: dl.title, resume: dl.resumed ? ` ${t("dlResumeTag")}` : "" });
             $("#dlFill").style.width = `${Math.max(0, Math.min(100, Number(dl.pct) || 0))}%`;
           } else {
-            const resumeTag = dl.resumed ? "[断点续传] " : "";
-            $("#dlText").textContent = `⬇ ${resumeTag}正在下载 ${dl.title}... ${dl.pct || 0}%`;
+            const resumeTag = dl.resumed ? `${t("dlResumeTag")} ` : "";
+            $("#dlText").textContent = t("dlDownloadingStage", { resume: resumeTag, title: dl.title, pct: dl.pct || 0 });
             $("#dlFill").style.width = `${Math.max(0, Math.min(100, Number(dl.pct) || 0))}%`;
           }
           if (metaEl) metaEl.textContent = metaParts.join(" · ");
@@ -2948,11 +4119,11 @@
             if (dl.done) {
               lastDlReportedJobId = jid;
               if (errBar) errBar.classList.add("hidden");
-              toast(`✅ 安装成功：${dl.title}，已刷新可用列表！`, 4500);
+              toast(t("toastDlInstalled", { title: dl.title }), 4500);
               refreshModsFromDisk(true);
             } else if (dl.error) {
               lastDlReportedJobId = jid;
-              toast(`⚠ 下载失败：${dl.error}`, 5500);
+              toast(t("toastDlFailed", { err: trErr(dl.error) }), 5500);
             }
           }
           if (errBar) {
@@ -2960,7 +4131,7 @@
             errBar.classList.toggle("hidden", !showErr);
             if (showErr) {
               const errTxt = $("#dlErrText");
-              if (errTxt) errTxt.textContent = `⚠ 「${dl.title || "Mod"}」下载失败：${dl.error}`;
+              if (errTxt) errTxt.textContent = t("dlErrBanner", { title: dl.title || "Mod", err: trErr(dl.error) });
               const btnRetry = $("#btnRetryDl");
               if (btnRetry) btnRetry.classList.toggle("hidden", !(dl.retry_item && dl.file_url));
               const btnBr = $("#btnBrowserDl");
@@ -2974,17 +4145,178 @@
 
   // ---- 14. Language & Event Wiring ------------------------------------------
   function applyLang() {
-    const dict = I18N[state.lang];
-    $$("[data-i18n]").forEach(el => {
-      const k = el.dataset.i18n;
-      if (dict[k]) el.textContent = dict[k];
-    });
+    I18N_MOD.applyDom(state.lang);
     $("#langZh").classList.toggle("active", state.lang === "zh");
     $("#langEn").classList.toggle("active", state.lang === "en");
+    if (state.activeTab.startsWith("studio:")) {
+      const sk = state.activeTab.split(":")[1];
+      $("#stTbName").textContent = studioName(sk);
+    }
+    desktop?.setStudioLang?.(state.lang);
     renderRomPill();
     renderBattleView();
     renderModsView();
+    renderControlsView();
+    renderReplaysView();
     renderSettingsView();
+    renderOnlineView();
+    renderShortcutUi();
+    if (state.updateModalOpen) renderUpdateModal();
+    if (!$("#charModal")?.classList.contains("hidden") && state.activeCharSlot !== null) {
+      const meta = state.catalog?.team_meta?.[state.settings.mode]?.[String(state.activeCharSlot)];
+      if (meta) $("#cmSeatPill").textContent = state.lang === "en" ? meta.en : meta.zh;
+      renderCharGrid();
+      const curId = state.settings.roster_by_mode[state.settings.mode][String(state.activeCharSlot)].char_id;
+      updateCharPreview(getFighter(curId));
+    }
+  }
+
+  // ---- 14a. Native Windows Icon Shortcut UI (Strategy A) --------------------
+  function renderShortcutUi() {
+    const info = state.shortcut;
+    const supported = Boolean(info?.supported && desktop?.createDesktopShortcut);
+    const tbBtn = $("#btnDesktopShortcut");
+    const setRow = $("#shortcutSetRow");
+    if (!supported) {
+      tbBtn?.classList.add("hidden");
+      setRow?.classList.add("hidden");
+      $("#shortcutPrompt")?.classList.add("hidden");
+      return;
+    }
+
+    const en = state.lang === "en";
+    const name = info.name || "YYH-AI 3.0";
+    const desktopReady = Boolean(info.desktopExists && info.desktopUpToDate);
+    const desktopExists = Boolean(info.desktopExists);
+
+    if (tbBtn) {
+      tbBtn.classList.remove("hidden");
+      tbBtn.classList.toggle("shortcut-ready", desktopReady);
+      if (desktopReady) {
+        tbBtn.title = en
+          ? `Desktop shortcut "${name}" is ready (click to refresh)`
+          : `桌面快捷方式「${name}」已就绪（点击可刷新修复）`;
+      } else if (desktopExists) {
+        tbBtn.title = en
+          ? `Refresh desktop shortcut "${name}" to match current folder`
+          : `刷新桌面快捷方式「${name}」以指向当前目录`;
+      } else {
+        tbBtn.title = en
+          ? `Create "${name}" desktop shortcut with icon`
+          : `一键创建「${name}」带图标桌面快捷方式`;
+      }
+    }
+
+    if (setRow) {
+      setRow.classList.remove("hidden");
+      const titleEl = $("#srShortcutTitle");
+      const descEl = $("#srShortcutDesc");
+      const deskBtn = $("#btnSetDesktopShortcut");
+      const rootBtn = $("#btnSetRevealRootShortcut");
+      if (titleEl) {
+        titleEl.textContent = en
+          ? `Icon Launcher Shortcut (${name})`
+          : `带图标启动快捷方式 (${name})`;
+      }
+      if (descEl) {
+        if (en) {
+          const rootTag = info.rootExists ? `Folder "${name}" ready` : `Folder shortcut pending`;
+          const deskTag = desktopReady ? " · Desktop created ✓" : (desktopExists ? " · Desktop outdated" : " · Not on Desktop yet");
+          descEl.textContent = `${rootTag}${deskTag} — launches Electron directly with icon & zero black console flash; right-click taskbar icon to pin.`;
+        } else {
+          const rootTag = info.rootExists ? `根目录「${name}」已就绪` : `根目录快捷方式待生成`;
+          const deskTag = desktopReady ? " · 桌面已创建 ✓" : (desktopExists ? " · 桌面路径待刷新" : " · 桌面暂未创建");
+          descEl.textContent = `${rootTag}${deskTag}。双击直启无黑框 .bat，搬移目录自动修复，也支持右键任务栏图标固定。`;
+        }
+      }
+      if (deskBtn) {
+        deskBtn.textContent = desktopReady
+          ? (en ? "↻ Refresh Desktop Shortcut" : "↻ 刷新桌面快捷方式")
+          : (en ? "📌 Create Desktop Shortcut" : "📌 创建桌面快捷方式");
+      }
+      if (rootBtn) {
+        rootBtn.textContent = en ? "📂 Show Folder Shortcut" : "📂 定位目录快捷方式";
+      }
+    }
+
+    const spTitle = $("#spTitle");
+    const spDesc = $("#spDesc");
+    const spCreate = $("#btnSpCreate");
+    const spDismiss = $("#btnSpDismiss");
+    if (spTitle) {
+      spTitle.textContent = en
+        ? `Create "${name}" desktop shortcut?`
+        : `创建「${name}」带图标桌面快捷方式？`;
+    }
+    if (spDesc) {
+      spDesc.textContent = en
+        ? `A direct-launch icon shortcut is ready in the app folder (no .bat console window). Add one to your Desktop too?`
+        : `解压目录内已自动生成带图标启动入口（直启无黑框 .bat），是否同步发送到桌面？`;
+    }
+    if (spCreate) {
+      spCreate.textContent = en ? "📌 Add to Desktop" : "📌 一键创建到桌面";
+    }
+    if (spDismiss) {
+      spDismiss.textContent = en ? "Not now" : "暂不";
+    }
+  }
+
+  async function refreshShortcutState() {
+    if (!desktop?.getShortcutStatus) return null;
+    try {
+      state.shortcut = await desktop.getShortcutStatus();
+      renderShortcutUi();
+      return state.shortcut;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function dismissShortcutPrompt(reason = "dismissed") {
+    try { localStorage.setItem(SHORTCUT_PROMPT_KEY, reason); } catch (_) {}
+    $("#shortcutPrompt")?.classList.add("hidden");
+  }
+
+  function maybeShowShortcutPrompt() {
+    const info = state.shortcut;
+    if (!info?.supported || info.desktopExists) return;
+    if (state.activeTab.startsWith("studio:") || state.updateModalOpen) return;
+    let pref = "";
+    try { pref = localStorage.getItem(SHORTCUT_PROMPT_KEY) || ""; } catch (_) {}
+    if (pref) return;
+    renderShortcutUi();
+    $("#shortcutPrompt")?.classList.remove("hidden");
+  }
+
+  async function handleCreateDesktopShortcut() {
+    if (!desktop?.createDesktopShortcut) return;
+    const en = state.lang === "en";
+    const res = await desktop.createDesktopShortcut();
+    if (res?.status) state.shortcut = res.status;
+    renderShortcutUi();
+    if (res?.ok) {
+      dismissShortcutPrompt("created");
+      playSfx("confirm");
+      const name = state.shortcut?.name || "YYH-AI 3.0";
+      toast(
+        en
+          ? `✅ Desktop shortcut "${name}" created (direct icon launch, no .bat flash)`
+          : `✅ 已在桌面创建「${name}」带图标快捷方式（双击直启无黑框）`,
+        3600
+      );
+    } else {
+      toast(`⚠ ${res?.error || (en ? "Failed to create desktop shortcut" : "创建桌面快捷方式失败")}`, 4000);
+    }
+  }
+
+  async function handleRevealRootShortcut() {
+    if (!desktop?.revealRootShortcut) return;
+    playSfx("tick");
+    const res = await desktop.revealRootShortcut();
+    if (res?.status) {
+      state.shortcut = res.status;
+      renderShortcutUi();
+    }
   }
 
   function wireEvents() {
@@ -3005,53 +4337,7 @@
     }
 
     function buildStudioQuickPrompt(studioKey) {
-      const base = getStudioBaseUrl(studioKey);
-      if (studioKey === "character") {
-        return [
-          `请作为我的《幽游白书 · 魔强统一战》角色工坊共创 Agent，协助完成【原创角色（.yyhchar）或原版 11 角色技能魔改】。`,
-          ``,
-          `1. 服务发现与技能规范（先读再动工）：`,
-          `- 角色工坊地址：${base}（先调用 GET ${base}/api/v1/meta、${base}/api/v1/agent-guide、${base}/api/v1/openapi.json；本地脚本可用 \`from character_studio import StudioClient; StudioClient.local()\`）`,
-          `- 原创角色请先读：.agents/skills/yyh-character-creator/SKILL.md（含 references/ 下 49 动作表、七招与语音验收表、四阶段验收模板）及 docs/角色工坊社区共创指南.md`,
-          `- 原版技能魔改请读：.agents/skills/yyh-vanilla-fighter-mod/SKILL.md；复杂 68000 机制请读：.agents/skills/yyh-skill-forge/SKILL.md`,
-          `- 合规红线：绝不修改/写出任何 .md ROM，绝不混入原版版权素材。`,
-          ``,
-          `2. 核心工作流与质量门禁：`,
-          `- 原创角色：先定打法与视觉 → 先做 5 组低分辨率小样确认再铺量 → 覆盖 117 槽/49 动作/181 判定框（normalize-batch + auto-fit + 换线#15/投技#184/HUD 灵力条复核） → 7 招+完整终极技+8 轨 Z80 DPCM 配音（排查连打语音抢断） → 静态体检≥85且 lint/validate 0 错误 + BizHawk 实测 + 连续对战录像 → 导出/安装 .yyhchar。`,
-          ``,
-          `【请先和我对齐需求！我想做原创角色还是改原版角色（可留空让你先给 3 个方案）：】`,
-        ].join("\n");
-      }
-      if (studioKey === "hd") {
-        return [
-          `请作为我的《幽游白书 · 魔强统一战》高清工坊 AI Agent，协助制作或二次精修【L4 赛璐璐高清扩展包（.yyhpack）】（支持原版 11 角色、自定义 .yyhchar 角色、256×256 头像与 8 张 2048×1024 双层舞台）。`,
-          ``,
-          `1. 服务发现与规范：`,
-          `- 高清工坊地址：${base}（先调用 GET ${base}/api/v1/agent-guide、${base}/api/v1/openapi.json、${base}/api/v1/catalog；本地可用 \`from hd_studio.studio_client import HDStudioClient; HDStudioClient("${base}")\`）`,
-          `- 若工作区存在请先阅读：.agents/skills/yyh-hd-pack-creator/SKILL.md`,
-          `- 合规红线：严禁修改原版 ROM，严禁把参考网格打入导出的 .yyhpack。`,
-          ``,
-          `2. 核心流程与门禁：`,
-          `- 新建角色高清包：导出 4×4 参考网格 → 先做头像与 Sheet 1 锁赛璐璐画风 → 护白衣智能切片（use_ref_key=true）与稳脚校准 → 可选派生 2P-4P 异色皮肤；或解包已有高清包二改导出轻量增量补丁包。`,
-          `- 必须通过：GET /audit（≥85 分）、/contact-sheet.png 视觉复检、POST /playtest OpenGL 3.3 实拍验证 l4_hits[0]==true，再导出/安装 .yyhpack（局内 Ctrl+F7 热重载）。`,
-          ``,
-          `【我想高清化或二改的目标角色/舞台/画风是：】`,
-        ].join("\n");
-      }
-      return [
-        `请作为我的《幽游白书 · 魔强统一战》地图工坊 AI Agent，协助创作或二次魔改【自定义双层舞台地图（.yyhstage）】。`,
-        ``,
-        `1. 服务发现与规范：`,
-        `- 地图工坊地址：${base}（先调用 GET ${base}/api/v1/agent-guide、${base}/api/v1/openapi.json、${base}/api/v1/catalog，安全区标尺 ${base}/api/v1/blueprint.png；本地可用 \`from stage_studio.studio_client import StageStudioClient; StageStudioClient("${base}")\`）`,
-        `- 若工作区存在请先阅读：.agents/skills/yyh-stage-creator/SKILL.md`,
-        `- 合规红线：100% 零版权 ROM 资产，仅含原创双层 2048×1024 PNG、配置 JSON 与可选循环 WAV BGM。`,
-        ``,
-        `2. 核心流程与门禁：`,
-        `- 生成或上传无缝 Plane B（远景 RGB）与 Plane A（前景透明天空 RGBA），配置 9 种 GPU 天气着色器、场地物理规则与最多 8 个真实 68000 WRAM 地形机关及循环 WAV BGM。`,
-        `- 必须通过：GET /audit（≥85 分）、POST /playtest 无头 OpenGL 3.3 抓拍（确认 tex_b/tex_a 加载且机关 triggers>0 并目视检查截图），再导出/安装至 stage_mods/（局内 Ctrl+F7 热重载）。`,
-        ``,
-        `【我想创作的舞台主题、天气氛围与地形机关是：】`,
-      ].join("\n");
+      return I18N_MOD.buildStudioQuickPrompt(state.lang, studioKey, getStudioBaseUrl(studioKey));
     }
 
     async function copyStudioQuickPrompt(studioKey) {
@@ -3073,37 +4359,13 @@
           document.body.removeChild(ta);
         } catch {}
       }
-      const meta = STUDIO_META[studioKey] || { zh: studioKey, en: studioKey };
       if (ok) {
         playSfx("confirm");
-        toast(state.lang === "en"
-          ? `📋 Copied ${meta.en} AI Agent quick-start prompt!`
-          : `📋 已复制「${meta.zh}」AI Agent 快速启动提示词！可直接粘贴给你的 Agent`);
+        toast(t("toastPromptCopied", { name: studioName(studioKey) }));
       } else {
-        toast("⚠ 剪贴板写入受限，请进入工坊页面点击「复制提示词 → 预览」手动复制");
+        toast(t("toastPromptFail"));
       }
     }
-
-    // Studio shortcut cards inside Mods Hub
-    $$("[data-open-studio]").forEach(card => {
-      card.addEventListener("click", () => {
-        playSfx("confirm");
-        switchTab(`studio:${card.dataset.openStudio}`);
-      });
-      card.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          playSfx("confirm");
-          switchTab(`studio:${card.dataset.openStudio}`);
-        }
-      });
-    });
-    $$("[data-copy-studio-prompt]").forEach(btn => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        copyStudioQuickPrompt(btn.dataset.copyStudioPrompt);
-      });
-    });
 
     // Studio Titlebar Toolbar actions
     $("#stBtnCopyPrompt")?.addEventListener("click", () => {
@@ -3138,7 +4400,7 @@
       await desktop?.closeStudio(k);
       state.studios[k] = { running: false, port: state.studios[k]?.port };
       renderStudioDots();
-      toast(`已关闭 ${STUDIO_META[k].zh} 并释放渲染进程内存`);
+      toast(t("toastStudioClosed", { name: studioName(k) }));
       await switchTab("battle");
       refreshModsFromDisk(true);
     });
@@ -3175,7 +4437,7 @@
         playSfx("confirm");
         toast(state.lang === "en" ? "✅ Update settings saved" : "✅ 更新源设置已保存");
       } else {
-        toast(`⚠ ${res.error || "保存失败"}`);
+        toast(`⚠ ${trErr(res.error) || t("toastSaveFail")}`);
       }
     });
 
@@ -3189,8 +4451,8 @@
 
     // ROM picker via Electron native dialog (shared across Titlebar, Global Banner & Online Ranked callouts)
     async function triggerRomImport() {
-      if (!desktop?.pickRomFile) { toast("请在 Electron 桌面端中选择本地 ROM"); return; }
-      const filePath = await desktop.pickRomFile();
+      if (!desktop?.pickRomFile) { toast(t("toastRomNeedElectron")); return; }
+      const filePath = await desktop.pickRomFile(state.lang);
       if (!filePath) return;
       const res = await apiPost("/api/v1/rom/import", { path: filePath });
       if (res.ok) {
@@ -3209,9 +4471,9 @@
         renderOnlineView();
         renderSettingsPreview();
         if (onlineState.data) refreshOnlineState(true);
-        toast(`✅ ROM 导入成功：${res.rom.name} (${res.rom.crc32})`);
+        toast(t("toastRomImported", { name: res.rom.name, crc: res.rom.crc32 }));
       } else {
-        toast(`⚠ ${res.error || "ROM 校验失败"}`);
+        toast(`⚠ ${trErr(res.error) || t("toastRomVerifyFail")}`);
       }
     }
     $("#btnRomPill").addEventListener("click", triggerRomImport);
@@ -3220,8 +4482,16 @@
     $("#onlineRomBadge")?.addEventListener("click", triggerRomImport);
 
     // Language & Sound
-    $("#langZh").addEventListener("click", () => { state.lang = "zh"; state.settings.lang = "zh"; playSfx("tick"); persistSettings(true); applyLang(); });
-    $("#langEn").addEventListener("click", () => { state.lang = "en"; state.settings.lang = "en"; playSfx("tick"); persistSettings(true); applyLang(); });
+    const onSwitchLang = (nextLang) => {
+      state.lang = nextLang;
+      state.settings.lang = nextLang;
+      playSfx("tick");
+      persistSettings(true);
+      applyLang();
+      if (state.activeTab === "replays") loadReplays();
+    };
+    $("#langZh").addEventListener("click", () => onSwitchLang("zh"));
+    $("#langEn").addEventListener("click", () => onSwitchLang("en"));
     $("#btnSfx").addEventListener("click", () => {
       state.sfx = !state.sfx;
       $("#btnSfx").classList.toggle("active", state.sfx);
@@ -3229,6 +4499,12 @@
       if (state.sfx) playSfx("tick");
     });
     $("#btnQuickHelp").addEventListener("click", () => switchTab("settings"));
+    $("#btnDesktopShortcut")?.addEventListener("click", handleCreateDesktopShortcut);
+    $("#btnSetDesktopShortcut")?.addEventListener("click", handleCreateDesktopShortcut);
+    $("#btnSetRevealRootShortcut")?.addEventListener("click", handleRevealRootShortcut);
+    $("#btnSpCreate")?.addEventListener("click", handleCreateDesktopShortcut);
+    $("#btnSpDismiss")?.addEventListener("click", () => { playSfx("tick"); dismissShortcutPrompt("dismissed"); });
+    $("#btnSpClose")?.addEventListener("click", () => { playSfx("tick"); dismissShortcutPrompt("dismissed"); });
 
     // Quick switches in Battle Lobby
     $("#swHd").addEventListener("change", (e) => {
@@ -3246,13 +4522,13 @@
     $("#btnStartBattle").addEventListener("click", async () => {
       playSfx("fight");
       await flushPendingSettings();
-      const res = await apiPost("/api/v1/battle/start", {});
+      const res = await apiPost("/api/v1/battle/start", { client_pads: state.gamepads });
       if (res.ok) {
         state.battle = res.battle;
         renderDock();
-        toast("🔥 正在拉起实战窗口与神经网络 AI...");
+        toast(t("toastBattleStarting"));
       } else {
-        toast(`⚠ ${res.error || "无法启动战斗"}`, 4000);
+        toast(`⚠ ${trErr(res.error) || t("toastBattleStartFail")}`, 4000);
       }
     });
     const btnStartVanilla = $("#btnStartVanilla");
@@ -3260,15 +4536,13 @@
       btnStartVanilla.addEventListener("click", async () => {
         playSfx("fight");
         await flushPendingSettings();
-        const res = await apiPost("/api/v1/battle/start", { compat_manual: true });
+        const res = await apiPost("/api/v1/battle/start", { compat_manual: true, client_pads: state.gamepads });
         if (res.ok) {
           state.battle = res.battle;
           renderDock();
-          toast(state.lang === "en"
-            ? "🕹 Launching 1994 Vanilla Menu with L4 HD & AI Auto-Pilot..."
-            : "🕹 正在启动 1994 原版菜单（L4 高清皮肤 + AI 自动托管已就绪）...");
+          toast(t("toastVanillaStarting"));
         } else {
-          toast(`⚠ ${res.error || "无法启动游戏"}`, 4000);
+          toast(`⚠ ${trErr(res.error) || t("toastGameStartFail")}`, 4000);
         }
       });
     }
@@ -3278,7 +4552,7 @@
       if (res.ok) {
         state.battle = res.battle;
         renderDock();
-        toast("■ 已安全结束对局");
+        toast(t("toastBattleStopped"));
       }
     });
 
@@ -3307,9 +4581,9 @@
       });
     });
     $("#btnImportMod").addEventListener("click", async () => {
-      const fp = await desktop?.pickModFile();
+      const fp = await desktop?.pickModFile(state.lang);
       if (!fp) return;
-      toast("📦 正在校验并导入 Mod 压缩包...");
+      toast(t("toastModImporting"));
       const res = await apiPost("/api/v1/mods/import", { path: fp });
       if (res.ok) {
         state.mods = res.mods;
@@ -3319,9 +4593,9 @@
         playSfx("confirm");
         renderModsView();
         renderBattleView();
-        toast(`✅ 导入成功：${res.info?.name || res.info?.id}`);
+        toast(t("toastModImported", { name: res.info?.name || res.info?.id || "Mod" }));
       } else {
-        toast(`⚠ 导入失败：${res.error}`, 4000);
+        toast(t("toastModImportFail", { err: trErr(res.error) }), 4000);
       }
     });
     $("#btnRefreshMods").addEventListener("click", () => refreshModsFromDisk(false));
@@ -3338,10 +4612,10 @@
         state.mods.subscriptions = res.subscriptions;
         if (state.settings) state.settings.mod_subscriptions = res.subscriptions;
         renderModsView();
-        toast("🌐 已添加订阅源，正在自动拉取列表...");
+        toast(t("toastSubAdded"));
         fetchCommunitySubs({ silent: false, force: true });
       } else {
-        toast(`⚠ ${res.error}`);
+        toast(`⚠ ${trErr(res.error)}`);
       }
     };
     $("#btnAddSub").addEventListener("click", addSubAction);
@@ -3358,9 +4632,9 @@
         if (state.settings) state.settings.mod_download_proxy = clean;
         if (state.mods) state.mods.mod_download_proxy = clean;
         updateSubProxyUi();
-        toast(clean ? `✅ 已保存下载代理：${clean}` : "✅ 已清空代理（恢复系统默认/直连）");
+        toast(clean ? t("toastProxySaved", { proxy: clean }) : t("toastProxyCleared"));
       } else {
-        toast(`⚠ ${res.error || "代理地址无效"}`, 5000);
+        toast(`⚠ ${trErr(res.error) || t("toastProxyInvalid")}`, 5000);
       }
     };
     $("#btnToggleSubProxy")?.addEventListener("click", () => {
@@ -3388,7 +4662,7 @@
       if (!u) return;
       if (desktop?.openExternal) desktop.openExternal(u);
       else window.open(u, "_blank");
-      toast("🌐 已在浏览器打开下载链接，完成后点右上角「+ 导入本地 Mod / 资源包」即可安装", 5000);
+      toast(t("toastSubBrowserDl"), 5000);
     });
     $("#btnDismissDlErr")?.addEventListener("click", () => {
       state.dlDismissedJobId = Number((state.download && state.download.job_id) || 0);
@@ -3412,10 +4686,10 @@
         state.listeningAct = act;
         playSfx("tick");
         if (state.activeMapperTarget === "pad") {
-          $("#rebindHint").textContent = `正在监听手柄 [${act}] — 请按下实体手柄任意按键（ESC 取消）`;
+          $("#rebindHint").textContent = t("ctrlListenPad", { act });
           startPadButtonListen(act);
         } else {
-          $("#rebindHint").textContent = `正在监听键盘 [${act}] — 请按下任意按键（ESC 取消）`;
+          $("#rebindHint").textContent = t("ctrlListenKb", { act });
         }
         renderControlsView();
       });
@@ -3423,10 +4697,12 @@
     window.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         if (!$("#charModal").classList.contains("hidden")) { closeCharModal(); return; }
+        if ($("#roomModPoolModal") && !$("#roomModPoolModal").classList.contains("hidden")) { closeRoomModPoolModal(); return; }
+        if ($("#roomPwdModal") && !$("#roomPwdModal").classList.contains("hidden")) { closeRoomPwdModal(); return; }
         if (state.listeningAct) {
           state.listeningAct = null;
           stopPadCapture();
-          $("#rebindHint").textContent = "已取消监听";
+          $("#rebindHint").textContent = t("ctrlListenCanceled");
           renderControlsView();
         }
         return;
@@ -3440,28 +4716,29 @@
         state.listeningAct = null;
         playSfx("confirm");
         persistSettings(true);
-        $("#rebindHint").textContent = `已保存: [${boundAct}] → ${formatKbDisplay(tok)}`;
-        toast(`⌨️ 已绑定 [${boundAct}] → ${formatKbDisplay(tok)}`);
+        const disp = formatKbDisplay(tok);
+        $("#rebindHint").textContent = t("ctrlSavedKb", { act: boundAct, key: disp });
+        toast(t("toastKbBound", { act: boundAct, key: disp }));
         renderControlsView();
       }
     });
 
     $("#btnPresetWasd").addEventListener("click", () => {
       state.settings.custom_kb = { ...state.catalog.kb_presets.wasd };
-      playSfx("confirm"); persistSettings(true); renderControlsView(); toast("已应用 1P WASD 推荐键位");
+      playSfx("confirm"); persistSettings(true); renderControlsView(); toast(t("toastPresetWasd"));
     });
     $("#btnPresetArrows").addEventListener("click", () => {
       state.settings.custom_kb = { ...state.catalog.kb_presets.arrows };
-      playSfx("confirm"); persistSettings(true); renderControlsView(); toast("已应用 1P 方向键街机键位");
+      playSfx("confirm"); persistSettings(true); renderControlsView(); toast(t("toastPresetArrows"));
     });
     $("#btnPresetKb2Num").addEventListener("click", () => {
       state.settings.custom_kb2 = { ...state.catalog.kb_presets.kb2_numpad };
-      playSfx("confirm"); persistSettings(true); renderControlsView(); toast("已应用 2P 小键盘无冲突方案");
+      playSfx("confirm"); persistSettings(true); renderControlsView(); toast(t("toastPresetKb2Num"));
     });
     $("#btnPresetPadDef").addEventListener("click", () => {
       state.settings.custom_pad = JSON.parse(JSON.stringify(state.catalog.pad_presets.default));
       state.settings.custom_pad_overrides = {};
-      playSfx("confirm"); persistSettings(true); renderControlsView(); toast("已恢复 Xbox/PS 默认手柄映射");
+      playSfx("confirm"); persistSettings(true); renderControlsView(); toast(t("toastPresetPadDef"));
     });
 
     // Replays toolbar
@@ -3495,7 +4772,7 @@
         playSfx("tick");
         persistSettings(true);
         renderSettingsView();
-        toast(`🖥 窗口缩放已设为 ${state.settings.zoom}×`);
+        toast(t("toastZoomSet", { z: state.settings.zoom }));
       });
     });
     $("#swHitboxes").addEventListener("change", (e) => { state.settings.debug_hitboxes = e.target.checked; persistSettings(true); });
@@ -3507,7 +4784,7 @@
         persistSettings(true);
         renderSettingsView();
         renderOnlineView();
-        toast(`🌐 联机输入延迟已设为 ${state.settings.netplay_input_delay} 帧`);
+        toast(t("toastNetDelaySet", { nd: state.settings.netplay_input_delay }));
       });
     });
 
@@ -3741,7 +5018,7 @@
       state.update = res.update;
       renderUpdateModal();
     } else {
-      toast(`⚠ ${res.error || "无法启动更新"}`);
+      toast(`⚠ ${trErr(res.error) || t("toastUpdStartFail")}`);
     }
   }
 
@@ -3754,13 +5031,24 @@
         API_BASE = cfg.baseUrl;
         API_TOKEN = cfg.token || "";
         cliDefaultLang = cfg.defaultLang || "";
+        if (cfg.platform === "darwin") {
+          document.body.classList.add("is-macos");
+        }
       } else {
         const qs = new URLSearchParams(location.search);
         API_BASE = qs.get("api") || "http://127.0.0.1:19930";
         API_TOKEN = qs.get("token") || "";
+        const ql = String(qs.get("lang") || "").toLowerCase();
+        if (ql === "en" || ql === "zh") cliDefaultLang = ql;
+      }
+      if (cliDefaultLang) {
+        state.lang = cliDefaultLang;
+        window.YYH_I18N?.applyDom(state.lang);
       }
 
-      $("#tbLogo").src = assetUrl("/assets/app_icon.png");
+      const logoUrl = assetUrl("/assets/app_icon.png");
+      $("#tbLogo").src = logoUrl;
+      if ($("#spIcon")) $("#spIcon").src = logoUrl;
 
       const data = await apiGet("/api/v1/bootstrap");
       if (!data.ok) throw new Error(data.error || "Bootstrap failed");
@@ -3769,6 +5057,10 @@
       state.assetRev = data.asset_rev || 1;
       state.settings = data.settings;
       state.lang = cliDefaultLang || data.settings.lang || "zh";
+      const needSyncLang = Boolean(cliDefaultLang && state.settings && state.settings.lang !== state.lang);
+      if (needSyncLang) {
+        state.settings.lang = state.lang;
+      }
       state.update = data.update || null;
       state.rom = data.rom;
       state.aiReady = Boolean(data.ai_ready);
@@ -3797,12 +5089,17 @@
       wireEvents();
       wireOnlineEvents();
       applyLang();
+      if (needSyncLang) {
+        persistSettings(true);
+      }
       renderStudioDots();
       renderControlsView();
       startStatusPoller();
+      await refreshShortcutState();
+      setTimeout(maybeShowShortcutPrompt, 1500);
     } catch (err) {
       $("#statusOrb").className = "status-orb error";
-      $("#statusMain").textContent = `连接本地 Python 引擎失败: ${err.message}`;
+      $("#statusMain").textContent = t("dockBootFail", { err: err.message });
       console.error(err);
     }
   }

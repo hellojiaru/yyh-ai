@@ -4,8 +4,9 @@
 # third-party platform/lobby integration, and rebranded redistribution are prohibited.
 """Real-time 60fps Human vs AI / 2v2 Co-op / 1v3 Takeover Launcher & AI Server.
 
-Launches BizHawk (Genesis Plus GX, 6-button controller, full Sega MD audio, keyboard + gamepad)
-and runs our trained 1v1 / 1v3 neural fighter models live on CPU at <2.5ms per 4-frame step.
+Launches the unified native Genesis Plus GX + OpenGL 3.3 client (yyh_hd.dll / libyyh_hd.dylib —
+supporting HD-2D, Sony PVM CRT, and 1994 Raw Pixel modes with F1 live toggle) and runs our trained
+1v1 / 1v3 neural fighter models live on CPU at <2.5ms per 4-frame step. Zero BizHawk dependency.
 """
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Fast-path pure-DLL HD-2D client runner (hosted inside official signed pythonw.exe — zero custom .exe!)
+# Fast-path pure shared-library native client runner (hosted inside official Python — zero custom .exe!)
 if len(sys.argv) >= 3 and sys.argv[1] == "--run-hd-cfg":
     import ctypes as _ct
     if sys.platform == "win32":
@@ -44,7 +45,12 @@ if len(sys.argv) >= 3 and sys.argv[1] == "--run-hd-cfg":
             _ct.windll.shell32.SetCurrentProcessExplicitAppUserModelID("YYH.AI.BattleLauncher.HD2D")
         except Exception:
             pass
-    _hd_dll = ROOT / "hd_client" / "bin" / "yyh_hd.dll"
+        _hd_lib_name = "yyh_hd.dll"
+    elif sys.platform == "darwin":
+        _hd_lib_name = "libyyh_hd.dylib"
+    else:
+        _hd_lib_name = "libyyh_hd.so"
+    _hd_dll = ROOT / "hd_client" / "bin" / _hd_lib_name
     if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
         os.add_dll_directory(str(_hd_dll.parent))
     _lib = _ct.CDLL(str(_hd_dll))
@@ -58,6 +64,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from platform_runtime import resolve_hd_client_lib, resolve_host_python
 from multiplayer_config import (
     BRAIN_CATALOG,
     BRAIN_DESC_PILL,
@@ -81,8 +88,8 @@ from multiplayer_config import (
 )
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 
-LAUNCHER_VERSION = "3.1.1"
-LAUNCHER_BUILD_DATE = "2026-12-09"
+LAUNCHER_VERSION = "3.2.0"
+LAUNCHER_BUILD_DATE = "2026-12-11"
 ENABLE_ONLINE_UPDATER = True
 
 
@@ -400,8 +407,16 @@ def ensure_ai_backend() -> None:
             _console(f"[错误] AI 推理引擎初始化失败：{_BACKEND_ERROR}")
             raise
 
+def _hd_client_lib_path() -> Path:
+    if sys.platform == "darwin":
+        return ROOT / "hd_client" / "bin" / "libyyh_hd.dylib"
+    if sys.platform == "win32":
+        return ROOT / "hd_client" / "bin" / "yyh_hd.dll"
+    return ROOT / "hd_client" / "bin" / "libyyh_hd.so"
+
+
 EMULATOR = ROOT / "emulator" / "EmuHawk.exe"
-HD_CLIENT_DLL = ROOT / "hd_client" / "bin" / "yyh_hd.dll"
+HD_CLIENT_DLL = resolve_hd_client_lib(ROOT)
 HD_CLIENT_EXE = ROOT / "hd_client" / "bin" / "yyh_hd.exe"
 HD_STATES_DIR = ROOT / "hd_client" / "states"
 HD_PACKS_DIR = ROOT / "hd_packs"
@@ -410,7 +425,7 @@ APP_ICON_PNG = ROOT / "hd_client" / "assets" / "yyh_icon.png"
 
 
 def _has_hd_client() -> bool:
-    return HD_CLIENT_DLL.exists() or HD_CLIENT_EXE.exists()
+    return HD_CLIENT_DLL.exists() or (sys.platform == "win32" and HD_CLIENT_EXE.exists())
 
 
 def _sanitize_pack_id(raw: str) -> str:
@@ -1084,23 +1099,64 @@ def prepare_runtime_multi_mod_patch(
     return out_patch
 
 
-def _spawn_hd_client(cfg_path: Path) -> subprocess.Popen[bytes]:
-    """Spawn L3 HD-2D OpenGL 3.3 client as pure DLL inside official signed pythonw.exe (zero custom .exe)."""
+def _spawn_hd_client(cfg_path: Path, *, log_path: Path | None = None) -> subprocess.Popen[bytes]:
+    """Spawn native OpenGL 3.3 client as pure shared library inside official Python (zero custom .exe)."""
     cflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    if HD_CLIENT_DLL.exists():
-        py_cur = Path(sys.executable)
-        py_w = py_cur.with_name("pythonw.exe")
-        host_py = str(py_w if (sys.platform == "win32" and py_w.exists()) else py_cur)
+    stdout_fh = None
+    try:
+        if log_path is not None:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            stdout_fh = log_path.open("wb")
+        if HD_CLIENT_DLL.exists():
+            host_py = resolve_host_python()
+            return subprocess.Popen(
+                [host_py, str(Path(__file__).resolve()), "--run-hd-cfg", str(cfg_path)],
+                cwd=str(HD_CLIENT_DLL.parent),
+                stdout=stdout_fh,
+                stderr=(subprocess.STDOUT if stdout_fh is not None else None),
+                creationflags=cflags,
+            )
         return subprocess.Popen(
-            [host_py, str(Path(__file__).resolve()), "--run-hd-cfg", str(cfg_path)],
-            cwd=str(HD_CLIENT_DLL.parent),
+            [str(HD_CLIENT_EXE), "--ai-cfg", str(cfg_path)],
+            cwd=str(HD_CLIENT_EXE.parent),
+            stdout=stdout_fh,
+            stderr=(subprocess.STDOUT if stdout_fh is not None else None),
             creationflags=cflags,
         )
-    return subprocess.Popen(
-        [str(HD_CLIENT_EXE), "--ai-cfg", str(cfg_path)],
-        cwd=str(HD_CLIENT_EXE.parent),
-        creationflags=cflags,
-    )
+    finally:
+        if stdout_fh is not None:
+            try:
+                stdout_fh.close()
+            except Exception:
+                pass
+
+
+def _format_hd_launch_error(rc: int, log_path: Path | None, lang: str = "zh") -> str:
+    """Turn early native client exit + stderr log into an actionable user-facing diagnosis."""
+    tail = ""
+    if log_path is not None and log_path.is_file():
+        try:
+            lines = [
+                ln.strip()
+                for ln in log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                if ln.strip()
+            ]
+            tail = " | ".join(lines[-3:])[:320]
+        except Exception:
+            tail = ""
+    low = tail.lower()
+    is_en = str(lang).lower().startswith("en")
+    if any(k in low for k in ("opengl 3.3", "sdl_gl_createcontext", "init_gl_resources", "gl33")):
+        if is_en:
+            return f"OpenGL 3.3 initialization failed (code={rc}). Please install or update your GPU driver. {tail}"
+        return f"OpenGL 3.3 渲染初始化失败（退出码 {rc}），请安装或更新显卡驱动后重试。{('详情：' + tail) if tail else ''}"
+    if any(k in low for k in ("sdl2", "vcruntime", "msvcp", "winerror 126", "module could not be found")):
+        if is_en:
+            return f"Native engine DLL failed to load (code={rc}). Please install Microsoft VC++ x64 Redistributable and verify antivirus didn't quarantine hd_client/bin/. {tail}"
+        return f"原生游戏引擎 DLL 加载失败（退出码 {rc}），请在「系统指南」安装 VC++ x64 运行库，并确认杀毒软件未误删 hd_client/bin/ 文件。{('详情：' + tail) if tail else ''}"
+    if is_en:
+        return f"Game client exited unexpectedly before connecting (code={rc}){(': ' + tail) if tail else ''}"
+    return f"游戏渲染窗口在连接前异常退出（退出码 {rc}）{('：' + tail) if tail else ''}"
 BASE_CONFIG = ROOT / "emulator" / "config.ini"
 PLAY_CONFIG = ROOT / "emulator" / "yyh_play_config.ini"
 ROMS_DIR = ROOT / "roms"
@@ -1744,14 +1800,14 @@ def save_user_settings(data: dict[str, Any]) -> None:
 
 
 def check_windows_runtime_deps() -> list[str]:
-    """Fast 5ms check for Microsoft VC++ 2015-2022 x64 & .NET Framework 4.8 required by BizHawk."""
+    """Fast 5ms check for Microsoft VC++ 2015-2022 x64 Redistributable required by yyh_hd.dll & ONNX Runtime."""
     if sys.platform != "win32":
         return []
     missing: list[str] = []
     try:
         import winreg
 
-        # 1. Check VC++ 2015-2022 x64 Redistributable
+        # Check VC++ 2015-2022 x64 Redistributable (BizHawk/.NET 4.8 is no longer required)
         vc_ok = False
         for reg_path in (
             r"SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64",
@@ -1771,18 +1827,6 @@ def check_windows_runtime_deps() -> list[str]:
                 vc_ok = True
         if not vc_ok:
             missing.append("vc_redist_x64")
-
-        # 2. Check .NET Framework 4.8 (Release >= 528040)
-        dotnet_ok = False
-        try:
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full") as k:
-                rel, _ = winreg.QueryValueEx(k, "Release")
-                if int(rel) >= 528040:
-                    dotnet_ok = True
-        except OSError:
-            pass
-        if not dotnet_ok:
-            missing.append("dotnet48")
     except Exception:
         pass
     return missing
@@ -2279,7 +2323,7 @@ I18N: dict[str, dict[str, str]] = {
         "sess_stopped": "对局已结束，可随时调整设置再次开战",
         # Dep check
         "dep_vc_title": "缺少系统运行库（一键自动安装）",
-        "dep_vc_msg": "检测到你的 Windows 缺少微软 Visual C++ 2015–2022 (x64) 运行库，模拟器需要它才能启动。\n\n是否立即从微软官网（aka.ms）自动下载、校验官方数字签名并安装？（约 24 MB，无需重启）",
+        "dep_vc_msg": "检测到你的 Windows 缺少微软 Visual C++ 2015–2022 (x64) 运行库，游戏渲染引擎需要它才能启动。\n\n是否立即从微软官网（aka.ms）自动下载、校验官方数字签名并安装？（约 24 MB，无需重启）",
         "dep_vc_installing": "正在从微软官网下载并安装 VC++ x64 运行库，请在系统弹窗点击「是」...",
         "dep_vc_done_title": "安装完成",
         "dep_vc_done_status": "运行库安装完成，现在可以启动实战！",
@@ -2637,7 +2681,7 @@ I18N: dict[str, dict[str, str]] = {
         "sess_stopped": "Session ended — adjust settings and hit Start Battle anytime.",
         # Dep check
         "dep_vc_title": "Missing Microsoft VC++ Runtime (1-Click Install)",
-        "dep_vc_msg": "BizHawk requires Microsoft Visual C++ 2015–2022 Redistributable (x64).\n\nDownload, verify Microsoft signature from aka.ms, and install automatically? (~24 MB, no reboot)",
+        "dep_vc_msg": "The native game engine requires Microsoft Visual C++ 2015–2022 Redistributable (x64).\n\nDownload, verify Microsoft signature from aka.ms, and install automatically? (~24 MB, no reboot)",
         "dep_vc_installing": "Downloading & installing Microsoft VC++ x64 Runtime (click Yes on UAC prompt)...",
         "dep_vc_done_title": "Install Complete",
         "dep_vc_done_status": "Microsoft VC++ Runtime installed — ready to play!",
@@ -3065,6 +3109,9 @@ def build_play_config(
     cfg["DisplayFps"] = False
     cfg["DisplayFrameCounter"] = False
     cfg["DisplayInput"] = False
+    cfg["FirstBoot"] = False
+    cfg["SkipOutdatedOsCheck"] = True
+    cfg["SkipSuperuserPrivsCheck"] = True
     cfg["OpposingDirPolicy"] = 1  # Forbid (Neutral SOCD: prevents 1994 MD Port-1 drop & AI/2P hijack!)
     if isinstance(cfg.get("Rewind"), dict):
         cfg["Rewind"]["Enabled"] = False
@@ -4130,7 +4177,7 @@ def launch_replay_viewer(
     verify_out: Path | None = None,
     chromeless: bool = False,
 ) -> subprocess.Popen[bytes]:
-    """Launch HD-2D OpenGL 3.3 client (when hd_renderer=True) or BizHawk in 60fps bit-exact Replay Player mode."""
+    """Launch the unified native OpenGL 3.3 client (HD-2D or 1994 Raw Pixel) in 60fps bit-exact Replay Player mode."""
     data = load_replay_data(replay_path)
     mode = str(data.get("mode", "1v1"))
     slots = [int(x) for x in data.get("slots", [0, 0, 0, 0])]
@@ -4231,12 +4278,18 @@ def launch_replay_viewer(
     bin_path = tmp_dir / "yyh_replay_inputs.bin"
     bin_path.write_bytes(raw_frames)
 
-    # Full drop-in HD-2D replay playback for direct_build & native gpgx_savestate replays!
-    # (Legacy BizHawk Waterbox 'savestate' anchors fall back seamlessly to BizHawk.)
-    use_hd_replay = _has_hd_client() and (
-        (hd_renderer and anchor != "savestate") or (anchor == "gpgx_savestate")
-    )
-    if use_hd_replay:
+    # Unified native engine plays all direct_build & gpgx_savestate replays (HD-2D or 1994 Raw Pixel!).
+    # Only ancient legacy BizHawk Waterbox 'savestate' anchors require a local dev BizHawk installation.
+    if anchor == "savestate":
+        if not EMULATOR.exists():
+            raise RuntimeError(
+                "此录像为早期旧版 BizHawk 存档格式（anchor=savestate），当前版本已全面升级为内置原生引擎并移除 BizHawk，无法回放该历史录像。"
+            )
+    else:
+        if not _has_hd_client():
+            raise FileNotFoundError(
+                f"未找到内置原生游戏引擎（{HD_CLIENT_DLL}），请确认客户端已完整解压且未被杀毒软件误删。"
+            )
         replay_start_s = ""
         if anchor == "gpgx_savestate" and data.get("start_state_b64"):
             st_path = tmp_dir / "yyh_hd_replay_start.gpgxstate"
@@ -4247,6 +4300,7 @@ def launch_replay_viewer(
         hd_state_dir.mkdir(parents=True, exist_ok=True)
         hd_cfg = tmp_dir / "yyh_hd_replay_cfg.txt"
         ai_badge = str(data.get("ai_badge", "AI"))
+        render_mode = 0 if hd_renderer else 2
         cfg_lines = [
             "replay_mode=1",
             f"replay_file={bin_path.resolve()}",
@@ -4262,6 +4316,7 @@ def launch_replay_viewer(
             f"debug_hitboxes={1 if debug_hitboxes else 0}",
             f"chromeless={1 if (chromeless or verify_out is not None) else 0}",
             f"zoom={int(zoom)}",
+            f"render_mode={render_mode}",
             f"s0={s0}",
             f"s1={s1}",
             f"s2={s2}",
@@ -4285,11 +4340,12 @@ def launch_replay_viewer(
         for mslot1, mid_val in sorted(mod_hud_ids.items()):
             if mid_val:
                 cfg_lines.append(f"mod_id_{mslot1}={mid_val}")
-        eff_packs = list(hd_pack_dirs) if hd_pack_dirs is not None else resolve_enabled_hd_pack_dirs()
-        if eff_packs:
-            cfg_lines.append("hd_packs=" + ";".join(str(Path(p).resolve()) for p in eff_packs))
+        if hd_renderer:
+            eff_packs = list(hd_pack_dirs) if hd_pack_dirs is not None else resolve_enabled_hd_pack_dirs()
+            if eff_packs:
+                cfg_lines.append("hd_packs=" + ";".join(str(Path(p).resolve()) for p in eff_packs))
         hd_cfg.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
-        _console(f"[Replay] Launching HD-2D OpenGL 3.3 replay viewer -> {replay_path.name} (flex={flexible_roster}, ports={rec_ports})")
+        _console(f"[Replay] Launching native OpenGL 3.3 replay viewer -> {replay_path.name} (render_mode={render_mode}, flex={flexible_roster}, ports={rec_ports})")
         return _spawn_hd_client(hd_cfg)
 
     ascii_rom = stage_ascii_rom(rom_path, rom_crc32 or "replay")
@@ -5101,7 +5157,7 @@ def _hide_bizhawk_lua_console(pid: int, stop_evt: threading.Event, timeout_s: fl
 
 
 class LiveBattleSession:
-    """Manages one live BizHawk process + TCP socket AI inference loop."""
+    """Manages one live native yyh_hd OpenGL 3.3 process + TCP socket AI inference loop."""
 
     def __init__(
         self,
@@ -5355,7 +5411,18 @@ class LiveBattleSession:
             if not self.rom_path.exists():
                 raise FileNotFoundError(tr(self.lang, "rom_err_notfound", path=self.rom_path))
 
-            use_hd_client = self.hd_renderer and _has_hd_client()
+            if not _has_hd_client():
+                if str(self.lang).lower().startswith("en"):
+                    raise FileNotFoundError(
+                        f"Native game engine not found ({HD_CLIENT_DLL}). "
+                        "Please extract the full archive and ensure antivirus did not quarantine hd_client/bin/."
+                    )
+                raise FileNotFoundError(
+                    f"未找到内置原生游戏引擎（{HD_CLIENT_DLL}），请确认压缩包已完整解压且未被杀毒软件误删。"
+                )
+            # Unified native engine always runs (BizHawk removed); hd_renderer selects HD-2D (0) vs 1994 Raw Pixel (2)
+            use_hd_client = True
+            render_mode = 0 if self.hd_renderer else 2
 
             slot_brains = ["none", "none", "none", "none"]
             slot_teams = list(MODE_DEFAULT_TEAMS.get(self.mode, (1, 0, 0, 4)))
@@ -5476,11 +5543,6 @@ class LiveBattleSession:
                     active_char_mods_meta.append({"slot": borrowed_slot, "mod_id": mid, "filename": mp.name})
                     live_mod_hud_names[borrowed_slot + 1] = _live_hud_label(mp)
                     live_mod_hud_ids[borrowed_slot + 1] = str(mid)
-                if len(mod_assignments) >= 2 and not use_hd_client:
-                    raise RuntimeError(
-                        "同时上场 2~4 个不同角色 Mod 需要开启 HD-2D 渲染引擎（用于 4MB 内存动态扩容）；"
-                        "经典 BizHawk 模式支持单场挂载 1 个角色 Mod（可双人对镜像）。"
-                    )
                 seat_map = alloc["seat_rom_idx"]
                 if 0 in seat_map:
                     s0 = seat_map[0]
@@ -5537,155 +5599,111 @@ class LiveBattleSession:
                 "text": tr(self.lang, "sess_launching", badge=ai_badge),
             })
 
-            if use_hd_client:
-                # Resolve active keyboard (KB1 + KB2) & gamepad bindings to pass directly into yyh_hd.dll
-                if self.key_scheme == "arrows":
-                    active_kb1 = dict(KB_PRESET_ARROWS)
-                elif self.key_scheme == "custom" and self.custom_kb:
-                    active_kb1 = {**KB_PRESET_WASD, **self.custom_kb}
-                else:
-                    active_kb1 = dict(KB_PRESET_WASD)
-                active_kb2 = {**KB2_PRESET_NUMPAD, **(self.custom_kb2 or {})}
-                active_pad = self.custom_pad if self.custom_pad else PAD_PRESET_DEFAULT
-
-                crc_tag = (self.rom_crc32 or "default").upper()
-                hd_state_dir = HD_STATES_DIR / crc_tag
-                hd_state_dir.mkdir(parents=True, exist_ok=True)
-                hd_cfg_path = Path(tempfile.gettempdir()) / "yyh_hd_ai_cfg.txt"
-                live_keys_path = Path(tempfile.gettempdir()) / f"yyh_hd_live_keys_{port}.txt"
-                self._live_keys_path = live_keys_path
-                cfg_lines = [
-                    f"port={port}",
-                    f"rom={self.rom_path.resolve()}",
-                    f"state_dir={hd_state_dir.resolve()}",
-                    f"live_keys_file={live_keys_path.resolve()}",
-                    f"mode={self.mode}",
-                    f"ai_p1={1 if ai_p1 else 0}",
-                    f"ai_p2={1 if ai_p2 else 0}",
-                    f"toggle_port={toggle_port}",
-                    f"sound_on={1 if self.sound_on else 0}",
-                    f"compat_manual={1 if self.compat_manual else 0}",
-                    f"debug_hitboxes={1 if self.debug_hitboxes else 0}",
-                    f"record_replay={1 if enable_replay else 0}",
-                    "rec_ports=4",
-                    f"chromeless={1 if self.chromeless else 0}",
-                    f"test_frames={int(self.test_frames)}",
-                    f"zoom={int(self.zoom)}",
-                    f"s0={int(s0)}",
-                    f"s1={int(s1)}",
-                    f"s2={int(s2)}",
-                    f"s3={int(s3)}",
-                    f"stage={int(stage_val)}",
-                    f"seed={random.randint(1, 2_000_000)}",
-                    f"hud_label={self.mode.upper()} {ai_badge}",
-                    f"ai_badge={ai_badge}",
-                    f"lang={self.lang}",
-                    f"duel_ai_badge={(multi_rt.duel_badge if (use_flex and multi_rt is not None) else ai_badge)}",
-                    f"crowd_ai_badge={(multi_rt.crowd_badge if (use_flex and multi_rt is not None) else ('V1.5' if (ROOT / 'models/v50_crowd.onnx').exists() else ai_badge))}",
-                ]
-                if use_flex:
-                    cfg_lines.append("flexible_roster=1")
-                    cfg_lines.append(f"rom_diff={int(rom_diff)}")
-                    for si in range(4):
-                        cfg_lines.append(f"slot_brain_{si}={slot_brains[si]}")
-                        cfg_lines.append(f"slot_team_{si}={int(slot_teams[si])}")
-                        cfg_lines.append(f"slot_dev_{si}={slot_devs[si]}")
-                        cfg_lines.append(f"slot_badge_{si}={slot_badges[si]}")
-                if self.hd_pack_dirs:
-                    cfg_lines.append("hd_packs=" + ";".join(str(Path(p).resolve()) for p in self.hd_pack_dirs))
-                if runtime_stage_mod_dir is not None:
-                    cfg_lines.append(f"stage_mod={runtime_stage_mod_dir.resolve()}")
-                if runtime_mod_patch is not None:
-                    cfg_lines.append(f"mod_patch={runtime_mod_patch.resolve()}")
-                for mslot1, mlabel in sorted(live_mod_hud_names.items()):
-                    if mlabel:
-                        cfg_lines.append(f"mod_name_{mslot1}={mlabel}")
-                for mslot1, mid_val in sorted(live_mod_hud_ids.items()):
-                    if mid_val:
-                        cfg_lines.append(f"mod_id_{mslot1}={mid_val}")
-                for act_k, key_tok in active_kb1.items():
-                    cfg_lines.append(f"kb1_{act_k}={key_tok}")
-                for act_k, key_tok in active_kb2.items():
-                    cfg_lines.append(f"kb2_{act_k}={key_tok}")
-                for act_k, toks in active_pad.items():
-                    if toks:
-                        cfg_lines.append(f"pad_{act_k}={'|'.join(toks)}")
-                for pi, ov_map in self.custom_pad_overrides.items():
-                    if 0 <= int(pi) <= 3 and isinstance(ov_map, dict):
-                        for act_k, toks in ov_map.items():
-                            if toks:
-                                cfg_lines.append(f"pad{int(pi)}_{act_k}={'|'.join(toks)}")
-                hd_cfg_path.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
-
-                _console(
-                    f"[Launch] Starting Procedural/Modular HD-2D OpenGL 3.3 client -> "
-                    f"{HD_CLIENT_DLL.name if HD_CLIENT_DLL.exists() else HD_CLIENT_EXE.name} "
-                    f"(packs={len(self.hd_pack_dirs)}, flex={use_flex})"
-                )
-                self._proc = _spawn_hd_client(hd_cfg_path)
+            # Unified native OpenGL 3.3 client (HD-2D when hd_renderer=True, 1994 Raw Pixel when hd_renderer=False)
+            if self.key_scheme == "arrows":
+                active_kb1 = dict(KB_PRESET_ARROWS)
+            elif self.key_scheme == "custom" and self.custom_kb:
+                active_kb1 = {**KB_PRESET_WASD, **self.custom_kb}
             else:
-                # Classic BizHawk path (100% preserved + flexible roster support!)
-                cfg_path = build_play_config(
-                    key_scheme=self.key_scheme,
-                    custom_kb=self.custom_kb,
-                    custom_kb2=self.custom_kb2,
-                    custom_pad=self.custom_pad,
-                    zoom=self.zoom,
-                    sound_on=self.sound_on,
-                    preserve_user_gamepad=True,
-                )
-                st_mode_key = "2v2" if self.mode == "ffa" else self.mode
-                build_state_s = "" if self.compat_manual else stage_builder_savestate(
-                    st_mode_key, rom_path=self.rom_path, rom_crc32=self.rom_crc32, on_status=self._emit, lang=self.lang,
-                )
-                write_lua_cfg(
-                    mode=self.mode,
-                    ai_p1=ai_p1,
-                    ai_p2=ai_p2,
-                    toggle_port=toggle_port,
-                    sound_on=self.sound_on,
-                    s0=s0,
-                    s1=s1,
-                    s2=s2,
-                    s3=s3,
-                    stage=stage_val,
-                    seed=random.randint(1, 2_000_000),
-                    test_frames=self.test_frames,
-                    hud_label=f"{self.mode.upper()} {ai_badge}",
-                    ai_badge=ai_badge,
-                    build_state=build_state_s,
-                    compat_manual=self.compat_manual,
-                    debug_hitboxes=self.debug_hitboxes,
-                    record_replay=enable_replay,
-                    mod_patch=(str(runtime_mod_patch.resolve()).replace("\\", "/") if runtime_mod_patch is not None else ""),
-                    flexible_roster=use_flex,
-                    rec_ports=(4 if use_flex else 2),
-                    rom_diff=rom_diff,
-                    slot_brains=slot_brains,
-                    slot_teams=slot_teams,
-                    slot_ctrls=slot_ctrls,
-                    ai_ports=ai_ports_init,
-                )
-                ascii_rom = stage_ascii_rom(self.rom_path, self.rom_crc32)
-                ascii_lua = stage_ascii_lua()
-                cmd = [
-                    str(EMULATOR),
-                    f"--config={cfg_path}",
-                    "--socket-ip=127.0.0.1",
-                    f"--socket-port={port}",
-                    f"--lua={ascii_lua}",
-                ]
-                if self.chromeless:
-                    cmd.append("--chromeless")
-                cmd.append(str(ascii_rom))
-                self._proc = subprocess.Popen(cmd, cwd=str(ROOT))
-                if not self.chromeless:
-                    threading.Thread(
-                        target=_hide_bizhawk_lua_console,
-                        args=(self._proc.pid, self._stop_evt),
-                        daemon=True,
-                    ).start()
-            conn, _ = server.accept()
+                active_kb1 = dict(KB_PRESET_WASD)
+            active_kb2 = {**KB2_PRESET_NUMPAD, **(self.custom_kb2 or {})}
+            active_pad = self.custom_pad if self.custom_pad else PAD_PRESET_DEFAULT
+
+            crc_tag = (self.rom_crc32 or "default").upper()
+            hd_state_dir = HD_STATES_DIR / crc_tag
+            hd_state_dir.mkdir(parents=True, exist_ok=True)
+            hd_cfg_path = Path(tempfile.gettempdir()) / "yyh_hd_ai_cfg.txt"
+            live_keys_path = Path(tempfile.gettempdir()) / f"yyh_hd_live_keys_{port}.txt"
+            hd_log_path = Path(tempfile.gettempdir()) / f"yyh_hd_battle_{port}.log"
+            self._live_keys_path = live_keys_path
+            cfg_lines = [
+                f"port={port}",
+                f"rom={self.rom_path.resolve()}",
+                f"state_dir={hd_state_dir.resolve()}",
+                f"live_keys_file={live_keys_path.resolve()}",
+                f"mode={self.mode}",
+                f"ai_p1={1 if ai_p1 else 0}",
+                f"ai_p2={1 if ai_p2 else 0}",
+                f"toggle_port={toggle_port}",
+                f"sound_on={1 if self.sound_on else 0}",
+                f"compat_manual={1 if self.compat_manual else 0}",
+                f"debug_hitboxes={1 if self.debug_hitboxes else 0}",
+                f"record_replay={1 if enable_replay else 0}",
+                "rec_ports=4",
+                f"chromeless={1 if self.chromeless else 0}",
+                f"test_frames={int(self.test_frames)}",
+                f"zoom={int(self.zoom)}",
+                f"render_mode={render_mode}",
+                f"s0={int(s0)}",
+                f"s1={int(s1)}",
+                f"s2={int(s2)}",
+                f"s3={int(s3)}",
+                f"stage={int(stage_val)}",
+                f"seed={random.randint(1, 2_000_000)}",
+                f"hud_label={self.mode.upper()} {ai_badge}",
+                f"ai_badge={ai_badge}",
+                f"lang={self.lang}",
+                f"duel_ai_badge={(multi_rt.duel_badge if (use_flex and multi_rt is not None) else ai_badge)}",
+                f"crowd_ai_badge={(multi_rt.crowd_badge if (use_flex and multi_rt is not None) else ('V1.5' if (ROOT / 'models/v50_crowd.onnx').exists() else ai_badge))}",
+            ]
+            if use_flex:
+                cfg_lines.append("flexible_roster=1")
+                cfg_lines.append(f"rom_diff={int(rom_diff)}")
+                for si in range(4):
+                    cfg_lines.append(f"slot_brain_{si}={slot_brains[si]}")
+                    cfg_lines.append(f"slot_team_{si}={int(slot_teams[si])}")
+                    cfg_lines.append(f"slot_dev_{si}={slot_devs[si]}")
+                    cfg_lines.append(f"slot_badge_{si}={slot_badges[si]}")
+            active_hd_packs = self.hd_pack_dirs if self.hd_renderer else []
+            if active_hd_packs:
+                cfg_lines.append("hd_packs=" + ";".join(str(Path(p).resolve()) for p in active_hd_packs))
+            if runtime_stage_mod_dir is not None:
+                cfg_lines.append(f"stage_mod={runtime_stage_mod_dir.resolve()}")
+            if runtime_mod_patch is not None:
+                cfg_lines.append(f"mod_patch={runtime_mod_patch.resolve()}")
+            for mslot1, mlabel in sorted(live_mod_hud_names.items()):
+                if mlabel:
+                    cfg_lines.append(f"mod_name_{mslot1}={mlabel}")
+            for mslot1, mid_val in sorted(live_mod_hud_ids.items()):
+                if mid_val:
+                    cfg_lines.append(f"mod_id_{mslot1}={mid_val}")
+            for act_k, key_tok in active_kb1.items():
+                cfg_lines.append(f"kb1_{act_k}={key_tok}")
+            for act_k, key_tok in active_kb2.items():
+                cfg_lines.append(f"kb2_{act_k}={key_tok}")
+            for act_k, toks in active_pad.items():
+                if toks:
+                    cfg_lines.append(f"pad_{act_k}={'|'.join(toks)}")
+            for pi, ov_map in self.custom_pad_overrides.items():
+                if 0 <= int(pi) <= 3 and isinstance(ov_map, dict):
+                    for act_k, toks in ov_map.items():
+                        if toks:
+                            cfg_lines.append(f"pad{int(pi)}_{act_k}={'|'.join(toks)}")
+            hd_cfg_path.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+
+            _console(
+                f"[Launch] Starting native OpenGL 3.3 client -> "
+                f"{HD_CLIENT_DLL.name if HD_CLIENT_DLL.exists() else HD_CLIENT_EXE.name} "
+                f"(render_mode={render_mode}, packs={len(active_hd_packs)}, flex={use_flex})"
+            )
+            self._proc = _spawn_hd_client(hd_cfg_path, log_path=hd_log_path)
+
+            # Wait for client TCP handshake while detecting early native process crash immediately
+            server.settimeout(0.25)
+            accept_deadline = time.monotonic() + 35.0
+            conn = None
+            while not self._stop_evt.is_set():
+                try:
+                    conn, _ = server.accept()
+                    break
+                except socket.timeout:
+                    rc_early = self._proc.poll()
+                    if rc_early is not None:
+                        raise RuntimeError(_format_hd_launch_error(int(rc_early), hd_log_path, self.lang))
+                    if time.monotonic() >= accept_deadline:
+                        raise TimeoutError("Timed out waiting for native game client handshake (35s)")
+            if conn is None:
+                return
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             conn.settimeout(None)
             self._conn = conn
@@ -6008,14 +6026,15 @@ class LiveBattleSession:
                 except Exception:
                     pass
                 self._live_keys_path = None
-            _console("[Session] Emulator closed, returning to launcher.")
-            if self.saved_replays:
-                self._emit({
-                    "state": "stopped",
-                    "text": tr(self.lang, "sess_stopped_saved", n=len(self.saved_replays)),
-                })
-            else:
-                self._emit({"state": "stopped", "text": tr(self.lang, "sess_stopped")})
+            _console("[Session] Game client closed, returning to launcher.")
+            if not self.error:
+                if self.saved_replays:
+                    self._emit({
+                        "state": "stopped",
+                        "text": tr(self.lang, "sess_stopped_saved", n=len(self.saved_replays)),
+                    })
+                else:
+                    self._emit({"state": "stopped", "text": tr(self.lang, "sess_stopped")})
 
 
 # ---- Electron 3.0 Desktop Client Launcher Helper ---------------------------
@@ -6058,8 +6077,8 @@ def main() -> None:
     ap.add_argument("--keys", choices=("wasd", "arrows", "custom"), default=None)
     ap.add_argument("--zoom", type=int, default=3)
     ap.add_argument("--nosound", action="store_true")
-    ap.add_argument("--hd", dest="hd_renderer", action="store_true", default=_has_hd_client(), help="Use Procedural/Modular HD-2D OpenGL client")
-    ap.add_argument("--no-hd", dest="hd_renderer", action="store_false", help="Use classic BizHawk emulator")
+    ap.add_argument("--hd", dest="hd_renderer", action="store_true", default=True, help="Start native client in HD-2D render mode (default)")
+    ap.add_argument("--no-hd", dest="hd_renderer", action="store_false", help="Start native client in 1994 Raw Pixel mode (press F1 to toggle)")
     ap.add_argument("--hd-packs", type=str, default=None, help="Semicolon-separated external HD Mod Pack directories (default: saved settings)")
     ap.add_argument("--char-mod", type=str, default=None, help="Character Mod ID in char_mods/ or path to .yyhchar (in-RAM soft-patch on verified official ROM)")
     ap.add_argument("--compat-manual", action="store_true")
