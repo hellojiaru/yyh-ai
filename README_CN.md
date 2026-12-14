@@ -2,7 +2,7 @@
 
 # 幽游白书 · 魔强统一战 — 强化学习 AI · 公网回滚联机 · 三大创作工坊 (`yyh-ai v3.2.0`)
 
-**面向 1994 世嘉 MD 经典神作《幽游白书：魔强统一战》（*Sunset Fighters*）的非官方免费开源增强平台 —— 集 V3.0 单局自适应强化学习 AI、公网 60fps GGPO 回滚联机大厅、Electron 3.0 统一桌面端、零素材 OpenGL 3.3 高清引擎与三大 AI 创作工坊于一体**
+**面向 1994 世嘉 MD 经典神作《幽游白书：魔强统一战》（*Yu Yu Hakusho: Makyou Toitsusen* / 幽遊白書 魔強統一戦 / *Sunset Fighters*）的非官方免费开源增强平台 —— 集 V3.0 单局自适应强化学习 AI、公网 60fps GGPO 回滚联机大厅、Electron 3.0 统一桌面端、零素材 OpenGL 3.3 高清引擎与三大 AI 创作工坊于一体**
 
 *全 11 角色 · V3.0「事不过三」单局自适应四档纯净 AI (`4f/8f/12f/16f`) · 公网 60fps 回滚联机 (`lobby.yyh-ai.com`) · 角色/高清/地图三大内置工坊 + `.agents/skills` · 原版菜单自动 AI 托管 · Ed25519 签名在线增量热更 · 纯 CPU 零显卡*
 

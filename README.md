@@ -1,6 +1,8 @@
 <div align="center">
 
-# Yu Yu Hakusho: Makyō Tōitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.2.0`)
+# Yu Yu Hakusho: Makyou Toitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.2.0`)
+
+**幽游白书·魔强统一战 AI · 幽遊白書 魔強統一戦 · *Yu Yu Hakusho: Makyo Toitsusen* (*Sunset Fighters*)**
 
 **An unofficial, non-commercial, source-available desktop platform for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (*Sunset Fighters*) — featuring V3.0 In-Round Adaptive RL AI, Live 60fps GGPO Rollback Netplay, Procedural HD-2D OpenGL 3.3, and 3 Embedded AI Mod Studios.**
 
