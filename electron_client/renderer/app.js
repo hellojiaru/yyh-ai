@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.3.0",
+    version: "3.3.1",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -2521,7 +2521,7 @@
       const qn = d.server_status?.ranked_queue_size ?? 0;
       const aiCnt = d.server_status?.ai_roster_count ?? 0;
       $("#rkQueueCount").textContent = isAiMode
-        ? t("rkAiPoolCount", { n: aiCnt || 121 })
+        ? t("rkAiPoolCount", { n: aiCnt || 132 })
         : t("rkQueueCount", { n: qn });
     }
     const statusBox = $("#rkStatusBox");

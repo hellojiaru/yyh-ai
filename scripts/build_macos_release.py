@@ -10,7 +10,7 @@ Usage on macOS:
        python3 scripts/build_macos_release.py --compile-only
 
   2. Full portable macOS release folder + .zip (requires bundled relocatable python runtime or --skip-runtime):
-       python3 scripts/build_macos_release.py --version 3.3.0 --python-runtime /path/to/python312-macos-arm64
+       python3 scripts/build_macos_release.py --version 3.3.1 --python-runtime /path/to/python312-macos-arm64
 """
 from __future__ import annotations
 
@@ -201,7 +201,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Build & stage YYH-AI macOS native release")
     ap.add_argument("--compile-only", action="store_true", help="Only compile libgenesis_plus_gx_hd.dylib & libyyh_hd.dylib")
     ap.add_argument("--skip-compile", action="store_true", help="Skip C compilation (reuse existing hd_client/bin/*.dylib)")
-    ap.add_argument("--version", default="3.3.0", help="Release version string")
+    ap.add_argument("--version", default="3.3.1", help="Release version string")
     ap.add_argument("--python-runtime", default="", help="Optional relocatable macOS Python 3.12 runtime dir to bundle as runtime/")
     ap.add_argument("--zip", action="store_true", help="Also build distributable ZIP archive")
     args = ap.parse_args()

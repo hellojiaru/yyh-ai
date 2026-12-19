@@ -195,6 +195,7 @@ class UnifiedLauncherController:
         self.netplay_proc: subprocess.Popen[bytes] | None = None
         self._net_live_keys_path: Path | None = None
         self._ranked_ai_model: Any = None
+        self._ranked_ai_models: dict[str, Any] = {}
         self._ranked_ai_srv: Any = None
         self._room_ai_srv: Any = None
         self._launched_match_ids: set[str] = set()
@@ -1651,7 +1652,7 @@ class UnifiedLauncherController:
 
         def _run_slow() -> None:
             try:
-                f_lb = self._online_pool.submit(self.online_client.leaderboard, 160, "all", 10.0)
+                f_lb = self._online_pool.submit(self.online_client.leaderboard, 200, "all", 10.0)
                 f_ms = self._online_pool.submit(self.online_client.recent_matches, 20, 10.0)
                 lb_res = f_lb.result()
                 matches_res = f_ms.result()
@@ -2468,24 +2469,53 @@ class UnifiedLauncherController:
                 except Exception:
                     pass
 
+    def detect_supported_ranked_ai_models(self) -> list[str]:
+        """Detect which local ranked AI model families exist on disk so the server only matches runnable AIs."""
+        supported: list[str] = ["rom_cpu"]
+        try:
+            p30 = pva.PRESET_MAP.get("v22_master") or pva.PRESETS[0]
+            for rel in (p30.duel_onnx_rel, p30.duel_ckpt_rel, p30.duel_fallback_ckpt_rel):
+                if rel and (pva.ROOT / rel).is_file():
+                    supported.append("v30")
+                    break
+        except Exception:
+            pass
+        try:
+            p35 = pva.PRESET_MAP.get("v35_release")
+            if p35 is not None:
+                for rel in (p35.duel_onnx_rel, p35.duel_ckpt_rel, p35.duel_fallback_ckpt_rel):
+                    if rel and (pva.ROOT / rel).is_file():
+                        supported.append("v35")
+                        break
+        except Exception:
+            pass
+        return supported
+
     def _start_ranked_ai_server(self, ai_cfg: dict[str, Any]) -> int:
         """Start an ephemeral 127.0.0.1 TCP AI server pinned to exact server-assigned tier parameters."""
         import socket
 
         self._stop_ranked_ai_server()
         pva.ensure_ai_backend()
+        ai_kind = str(ai_cfg.get("kind") or "v30").strip().lower()
+        cache_key = "v35" if (ai_kind == "v35" and "v35_release" in pva.PRESET_MAP) else "v30"
         with self.lock:
-            if self._ranked_ai_model is None:
-                # Reuses flagship V3.0 model (works seamlessly with both v30final_4tier.pt & v30_duel.onnx!)
-                ckpt_path, _ = pva.PRESETS[0].resolve_ckpt_and_tag("1v1")
+            model = self._ranked_ai_models.get(cache_key)
+            if model is None:
+                if cache_key == "v35":
+                    ckpt_path, _ = pva.PRESET_MAP["v35_release"].resolve_ckpt_and_tag("1v1")
+                else:
+                    # Reuses classic V3.0 model (works seamlessly with both v30final_4tier.pt & v30_duel.onnx!)
+                    ckpt_path, _ = pva.PRESETS[0].resolve_ckpt_and_tag("1v1")
                 model, _kind = pva.load_ai_model(ckpt_path)
-                self._ranked_ai_model = model
-            model = self._ranked_ai_model
+                self._ranked_ai_models[cache_key] = model
+                if cache_key == "v30":
+                    self._ranked_ai_model = model
 
-        freq = max(4, min(48, int(ai_cfg.get("decision_freq") or 8)))
-        temp = max(0.1, min(3.0, float(ai_cfg.get("temperature") or 0.35)))
+        freq = max(4, min(48, int(ai_cfg.get("decision_freq") or (4 if cache_key == "v35" else 8))))
+        temp = max(0.1, min(3.0, float(ai_cfg.get("temperature") or (0.25 if cache_key == "v35" else 0.35))))
         clean_rules = bool(ai_cfg.get("clean_rules", True))
-        badge = str(ai_cfg.get("tier_badge") or "V3.0")
+        badge = str(ai_cfg.get("tier_badge") or ("V3.5" if cache_key == "v35" else "V3.0"))
 
         srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -3947,6 +3977,7 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
                         "rom_sha256": rom_sha,
                         "rounds_to_win": max(1, min(3, int(body.get("rounds_to_win", 2)))),
                         "mod_manifest": [],
+                        "supported_ai_models": ctrl.detect_supported_ranked_ai_models(),
                     }
                     res = ctrl.online_client.start_ranked_ai(**payload)
                     if res.get("ok") and res.get("matched") and res.get("match"):

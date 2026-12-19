@@ -1,6 +1,6 @@
 <div align="center">
 
-# Yu Yu Hakusho: Makyou Toitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.3.0`)
+# Yu Yu Hakusho: Makyou Toitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.3.1`)
 
 **幽游白书·魔强统一战 AI · 幽遊白書 魔強統一戦 · *Yu Yu Hakusho: Makyo Toitsusen* (*Sunset Fighters*)**
 
@@ -35,6 +35,10 @@
 ## ✨ What's New in 3.3 (`v3.3.0` Latest)
 
 > **Live Public Infrastructure**: Official Site **[yyh-ai.com](https://yyh-ai.com)** · Public Rollback Lobby **`https://lobby.yyh-ai.com`** (`relay-hk.yyh-ai.com:19991`) · Ed25519 Delta Update CDN **`https://updates.yyh-ai.com`**
+>
+> **`v3.3.1` Ranked Ladder V3.5 Update (132 Calibrated Tiers + Model-Capability Gating · Windows x64 + macOS Apple Silicon)** (existing `v3.3.0` users upgrade in-app via a ~3.59 MB Ed25519 core-only OTA — zero `.onnx` redownloads):
+> - **👑 V3.5 Champion AI Joins the Official Ranked AI Ladder**: Calibrated via **1,518 symmetric bouts** anchored strictly onto the frozen 121-fighter Elo scale — 11 new V3.5 fighters average **1904.5 Elo** (`S+ Demon King` tier, topped by `V3.5 Sensui 2074` & `V3.5 Chu 2057`, **70.66%** win rate vs V3.0S across all 11 roles).
+> - **🛡️ Strict Model-Capability Gating & Dual-Model Switching**: Clients verify local `models/v35_duel.onnx` before advertising `supported_ai_models` so older or model-less installs never match V3.5; local ranked AI server caches and switches seamlessly between V3.5 and V3.0 per opponent.
 >
 > **`v3.3.0` Dual-Flagship Milestone (V3.5 Champion AI + Mod Studio v2.2 Co-Creation · Windows x64 + macOS Apple Silicon)** (existing `v3.x` users upgrade in-app via Ed25519 delta OTA — unchanged models and native cores are skipped automatically):
 > - **👑 New Flagship `V3.5 Champion` AI (Classic `V3.0S/A/B/C` Fully Preserved)**: Trained on 1,064 real human ladder replays (626 strictly bot-free human matches) and 664M self-play steps — achieves the project's first **385/385 (100%) anti-cheese & in-round adaptation sweep**, strongest 11-fighter balance to date, and **68.75% (+137 Elo)** symmetric H2H win rate over classic V3.0S (with P2-seat dominance). Runs zero-PyTorch via `models/v35_duel.onnx` at **~0.92 ms/step** on CPU while keeping classic V3.0S/A/B/C selectable anytime.

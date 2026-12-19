@@ -55,7 +55,7 @@ from online_server.name_policy import derive_player_nickname  # noqa: E402
 
 LOGIN_SIGN_DOMAIN = b"YYH-ONLINE-LOGIN-V1\n"
 DEFAULT_KEY_FILE = ROOT / "online_server" / "data" / "client_identity.json"
-DEFAULT_CLIENT_VERSION = "3.3.0"
+DEFAULT_CLIENT_VERSION = "3.3.1"
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -437,7 +437,7 @@ class NetplayClient:
     def ranked_status(self) -> dict[str, Any]:
         return self._http_auth("GET", "/api/net/ranked/status")
 
-    def leaderboard(self, limit: int = 160, kind: str = "all", timeout: float = 10.0) -> dict[str, Any]:
+    def leaderboard(self, limit: int = 200, kind: str = "all", timeout: float = 10.0) -> dict[str, Any]:
         return self._http("GET", f"/api/net/leaderboard?limit={limit}&kind={urllib.parse.quote(kind)}", timeout=timeout)
 
     def recent_matches(self, limit: int = 20, timeout: float = 10.0) -> dict[str, Any]:

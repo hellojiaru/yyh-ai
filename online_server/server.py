@@ -2430,18 +2430,46 @@ class OnlineLobbyServer:
         )
         return web.json_response({"ok": True, "queue_size": len(self.ranked_queue)})
 
-    def _pick_nearby_ranked_ai(self, human_id: str, human_elo: int) -> dict[str, Any] | None:
-        """Select a calibrated per-role AI opponent near `human_elo`, avoiding recent repeats."""
+    def _pick_nearby_ranked_ai(
+        self,
+        human_id: str,
+        human_elo: int,
+        *,
+        supported_models: set[str] | None = None,
+    ) -> dict[str, Any] | None:
+        """Select a calibrated per-role AI opponent near `human_elo`, gated by client-supported local models.
+
+        Clients that do not explicitly advertise `"v35"` in `supported_ai_models` (including older
+        clients without `models/v35_duel.onnx`) will NEVER be matched against `kind == "v35"` fighters.
+        """
         rows = self.conn.execute("SELECT * FROM players WHERE is_ai = 1").fetchall()
         if not rows:
             return None
+        allowed = {str(m).strip().lower() for m in (supported_models or {"v30", "rom_cpu"}) if str(m).strip()}
+        if not allowed:
+            allowed = {"v30", "rom_cpu"}
+
+        pool: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            kind = "v30"
+            raw_cfg = d.get("ai_config_json")
+            if raw_cfg:
+                try:
+                    kind = str(json.loads(raw_cfg).get("kind") or "v30").strip().lower()
+                except Exception:
+                    kind = "v30"
+            if kind in allowed:
+                pool.append(d)
+        if not pool:
+            return None
+
         recent_rows = self.conn.execute(
             "SELECT p1_id FROM matches WHERE match_type = 'pve' AND p0_id = ? ORDER BY created_at DESC LIMIT 2",
             (human_id,),
         ).fetchall()
         recent_ais = {str(r["p1_id"]) for r in recent_rows if r["p1_id"]}
 
-        pool = [dict(r) for r in rows]
         non_recent = [a for a in pool if str(a["player_id"]) not in recent_ais]
         if len(non_recent) >= 6:
             pool = non_recent
@@ -2513,7 +2541,15 @@ class OnlineLobbyServer:
         self.conn.execute("UPDATE players SET favorite_fighter = ? WHERE player_id = ?", (fighter_id, pid))
         self.conn.commit()
 
-        ai_opp = self._pick_nearby_ranked_ai(pid, int(p["elo"]))
+        raw_models = body.get("supported_ai_models")
+        if isinstance(raw_models, list) and raw_models:
+            supported_models = {str(m).strip().lower() for m in raw_models if str(m).strip()}
+            supported_models.add("rom_cpu")
+        else:
+            # Legacy clients (<= v3.3.0 without supported_ai_models) never receive v35 opponents
+            supported_models = {"v30", "rom_cpu"}
+
+        ai_opp = self._pick_nearby_ranked_ai(pid, int(p["elo"]), supported_models=supported_models)
         if not ai_opp or not ai_opp.get("ai_config"):
             return web.json_response({
                 "ok": False,
@@ -3473,7 +3509,7 @@ class OnlineLobbyServer:
 
     # ---- Leaderboard & Public Match Transparency ----------------------------
     async def handle_leaderboard(self, request: web.Request) -> web.Response:
-        lim = max(1, min(200, int(request.query.get("limit", "150"))))
+        lim = max(1, min(260, int(request.query.get("limit", "180"))))
         kind = str(request.query.get("kind") or "all").strip().lower()
         where = ""
         if kind == "human":
