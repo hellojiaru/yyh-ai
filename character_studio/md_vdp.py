@@ -134,13 +134,23 @@ def indexed_to_rgba(idx_arr: np.ndarray, pal: list[list[int]] | list[tuple[int, 
     return Image.fromarray(rgba, mode="RGBA")
 
 
+BODY_SAFE_PALETTE_INDICES: tuple[int, ...] = (1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+
+
 def rgba_to_indexed_exact_or_nearest(
     im_rgba: Image.Image,
     pal: list[list[int]] | list[tuple[int, int, int]],
     *,
     strip_greenscreen: bool = False,
+    exclude_hud_slots: bool = False,
+    allowed_indices: tuple[int, ...] | list[int] | None = None,
 ) -> np.ndarray:
-    """Convert RGBA image to 4-bit indexed array (0=transparent, 1..15=nearest MD palette entry)."""
+    """Convert RGBA image to 4-bit indexed array (0=transparent, 1..15=nearest MD palette entry).
+
+    Setting `exclude_hud_slots=True` enforces the 1994 Treasure 10+2 Body Palette Law: body pixels
+    quantize strictly into indices `[1, 2, 6..15]`, keeping HUD/FX warm slots `[3..5]` clean for
+    intact HP/SP bars and HUD-safe 2P–4P swaps.
+    """
     arr = np.array(im_rgba.convert("RGBA"), dtype=np.uint8)
     rgb = arr[:, :, :3].astype(np.int32)
     alpha = arr[:, :, 3] > 127
@@ -155,31 +165,58 @@ def rgba_to_indexed_exact_or_nearest(
     if not np.any(alpha):
         return out
 
-    pal_arr = np.array(pal[1:16], dtype=np.int32)  # shape (15, 3)
+    if allowed_indices is not None:
+        valid_idxs = [int(i) for i in allowed_indices if 1 <= int(i) < min(16, len(pal))]
+    elif exclude_hud_slots:
+        valid_idxs = [int(i) for i in BODY_SAFE_PALETTE_INDICES if 1 <= int(i) < min(16, len(pal))]
+    else:
+        valid_idxs = list(range(1, min(16, len(pal))))
+    if not valid_idxs:
+        valid_idxs = list(range(1, min(16, len(pal))))
+
+    idx_lut = np.array(valid_idxs, dtype=np.uint8)
+    pal_arr = np.array([pal[i] for i in valid_idxs], dtype=np.int32)  # shape (K, 3)
     # Perceptual RGB distance weighting (2*dR^2 + 4*dG^2 + 3*dB^2)
     fg_rgb = rgb[alpha]  # (N, 3)
-    diff = fg_rgb[:, None, :] - pal_arr[None, :, :]  # (N, 15, 3)
+    diff = fg_rgb[:, None, :] - pal_arr[None, :, :]  # (N, K, 3)
     dist = 2 * diff[:, :, 0] ** 2 + 4 * diff[:, :, 1] ** 2 + 3 * diff[:, :, 2] ** 2
-    best_idx = np.argmin(dist, axis=1).astype(np.uint8) + 1
-    out[alpha] = best_idx
+    best_pos = np.argmin(dist, axis=1)
+    out[alpha] = idx_lut[best_pos]
     return out
 
 
-def _despill_and_key_ai_concept(arr: np.ndarray) -> np.ndarray:
+def _despill_and_key_ai_concept(
+    arr: np.ndarray,
+    *,
+    strip_magenta: bool = False,
+    despill_2px: bool = False,
+) -> np.ndarray:
     """Clean AI concept art RGBA array for 1994 Mega Drive sprites:
-    1) Removes chroma-key green (#00FF00) AND uniform solid corner backdrops via border flood-fill.
-    2) Removes semi-transparent anti-aliased fringe (alpha < 175) and despills green halo edges.
+    1) Removes chroma-key green (#00FF00), optional magenta (#FF00FF, incl. JPEG noise),
+       AND uniform solid corner backdrops via border BFS flood-fill.
+    2) Removes semi-transparent anti-aliased fringe and despills green/magenta halo edges
+       (2px neighbor replacement when `despill_2px=True`).
     """
     out = arr.copy()
     h, w, _ = out.shape
     r = out[:, :, 0].astype(np.int32)
     g = out[:, :, 1].astype(np.int32)
     b = out[:, :, 2].astype(np.int32)
-    a = out[:, :, 3]
 
     # Step 1: Strip vivid green-screen pixels
     is_green = (g > 135) & (g - np.maximum(r, b) > 42)
     out[is_green, 3] = 0
+
+    # Optional magenta chroma-key removal (ideal for AI sprite sheets with #FF00FF flat backdrops)
+    if strip_magenta:
+        is_mag = (r > 135) & (b > 135) & (r - g > 55) & (b - g > 55)
+        soft_mag = (r > 110) & (b > 110) & (r - g > 32) & (b - g > 32) & (np.abs(r - b) < 85)
+        mag_bg = is_mag.copy()
+        for _ in range(4):
+            pad_m = np.pad(mag_bg, 1, mode="constant", constant_values=True)
+            adj_m = pad_m[:-2, 1:-1] | pad_m[2:, 1:-1] | pad_m[1:-1, :-2] | pad_m[1:-1, 2:]
+            mag_bg = mag_bg | (soft_mag & adj_m)
+        out[mag_bg, 3] = 0
 
     # Step 2: If corners are opaque & mutually consistent (solid white/gray/studio backdrop), flood-fill remove
     corners = [out[0, 0], out[0, w - 1], out[h - 1, 0], out[h - 1, w - 1]]
@@ -218,19 +255,134 @@ def _despill_and_key_ai_concept(arr: np.ndarray) -> np.ndarray:
                         q.append((ny, nx))
             out[visited, 3] = 0
 
-    # Step 3: Crisp binary alpha + 1px green-halo edge despill
+    # Step 3: Crisp binary alpha + 1px/2px green & magenta halo edge despill
     out[out[:, :, 3] < 175, 3] = 0
     fg = out[:, :, 3] > 0
     if np.any(fg):
-        # Detect foreground pixels adjacent to transparent background
         pad = np.pad(fg, 1, mode="constant", constant_values=False)
-        edge = fg & (~(pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:]))
+        edge1 = fg & (~(pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:]))
+        if despill_2px:
+            pad_e1 = np.pad(edge1, 1, mode="constant", constant_values=False)
+            edge2 = fg & (~edge1) & (pad_e1[:-2, 1:-1] | pad_e1[2:, 1:-1] | pad_e1[1:-1, :-2] | pad_e1[1:-1, 2:])
+            rim = edge1 | edge2
+        else:
+            rim = edge1
+
         r2 = out[:, :, 0].astype(np.int32)
         g2 = out[:, :, 1].astype(np.int32)
         b2 = out[:, :, 2].astype(np.int32)
-        halo = edge & (g2 > np.maximum(r2, b2) + 18)
-        out[halo, 1] = np.maximum(r2[halo], b2[halo]).astype(np.uint8)
+        green_halo = rim & (g2 > np.maximum(r2, b2) + 18)
+        out[green_halo, 1] = np.maximum(r2[green_halo], b2[green_halo]).astype(np.uint8)
+
+        if strip_magenta or despill_2px:
+            mag_spill = rim & (r2 > g2 + 16) & (b2 > g2 + 14) & (b2 > 78)
+            if np.any(mag_spill):
+                ys, xs = np.where(mag_spill)
+                interior = fg & (~rim)
+                for y, x in zip(ys, xs):
+                    y0, y1 = max(0, y - 2), min(h, y + 3)
+                    x0, x1 = max(0, x - 2), min(w, x + 3)
+                    patch_m = interior[y0:y1, x0:x1]
+                    if np.any(patch_m):
+                        med_col = np.median(out[y0:y1, x0:x1, :3][patch_m], axis=0)
+                        out[y, x, :3] = med_col.astype(np.uint8)
+                    else:
+                        out[y, x, 2] = np.uint8(min(int(out[y, x, 2]), int(out[y, x, 1])))
     return out
+
+
+def _polish_treasure_1994_indexed(
+    canvas: np.ndarray,
+    pal: list[list[int]],
+    *,
+    sel_out: bool = True,
+    despeckle: bool = True,
+    exclude_hud_slots: bool = True,
+) -> np.ndarray:
+    """Apply authentic 1994 Treasure MD pixel polish:
+    1) 1px orphan despeckle inside flat foreground planes (eliminates noisy quantization speckles).
+    2) Selective Colored Outlines (sel-out): shades bright perimeter pixels down to their
+       material's darker ramp tone instead of leaving glowing white edges or muddy pure-black halos.
+    """
+    out = canvas.copy()
+
+    if despeckle:
+        fg = out > 0
+        up = np.pad(out[:-1, :], ((1, 0), (0, 0)), mode="constant")
+        dn = np.pad(out[1:, :], ((0, 1), (0, 0)), mode="constant")
+        lf = np.pad(out[:, :-1], ((0, 0), (1, 0)), mode="constant")
+        rt = np.pad(out[:, 1:], ((0, 0), (0, 1)), mode="constant")
+        all_fg_nb = (up > 0) & (dn > 0) & (lf > 0) & (rt > 0) & fg
+        diff_all = all_fg_nb & (up != out) & (dn != out) & (lf != out) & (rt != out)
+        ys, xs = np.where(diff_all)
+        for y, x in zip(ys, xs):
+            nbs = [int(up[y, x]), int(dn[y, x]), int(lf[y, x]), int(rt[y, x])]
+            best = max(set(nbs), key=nbs.count)
+            if nbs.count(best) >= 3:
+                out[y, x] = best
+
+    if sel_out:
+        valid_body = [i for i in (BODY_SAFE_PALETTE_INDICES if exclude_hud_slots else range(1, 16)) if i < len(pal)]
+        lumas = {i: (0.299 * pal[i][0] + 0.587 * pal[i][1] + 0.114 * pal[i][2]) for i in valid_body}
+        sel_map: dict[int, int] = {}
+        for i in valid_body:
+            if lumas[i] < 135.0:
+                continue
+            ri, gi, bi = pal[i]
+            best_dark = None
+            best_score = 1e18
+            for j in valid_body:
+                if j == i or lumas[j] >= lumas[i] - 28.0 or lumas[j] < 18.0:
+                    continue
+                rj, gj, bj = pal[j]
+                scale = max(1.0, lumas[i]) / max(1.0, lumas[j])
+                dr = ri - rj * min(2.2, scale)
+                dg = gi - gj * min(2.2, scale)
+                db = bi - bj * min(2.2, scale)
+                hue_err = 2.0 * dr * dr + 4.0 * dg * dg + 3.0 * db * db
+                luma_gap = abs((lumas[i] - lumas[j]) - 75.0) * 18.0
+                sc = hue_err + luma_gap
+                if sc < best_score:
+                    best_score = sc
+                    best_dark = j
+            if best_dark is not None:
+                sel_map[i] = best_dark
+
+        if sel_map:
+            fg = out > 0
+            pad = np.pad(fg, 1, mode="constant", constant_values=False)
+            perim = fg & (~(pad[:-2, 1:-1] & pad[2:, 1:-1] & pad[1:-1, :-2] & pad[1:-1, 2:]))
+            ys, xs = np.where(perim)
+            for y, x in zip(ys, xs):
+                v = int(out[y, x])
+                if v in sel_map:
+                    out[y, x] = sel_map[v]
+
+    return out
+
+
+def measure_keyed_foreground_bbox(
+    im_rgba: Image.Image,
+    *,
+    strip_greenscreen: bool = False,
+    preset: str = "standard",
+) -> tuple[int, int, int, int] | None:
+    """Return tight `(xmin, ymin, xmax, ymax)` of foreground pixels after applying the requested keying preset."""
+    p_norm = str(preset or "standard").strip().lower()
+    use_treasure = p_norm in ("treasure_1994", "treasure", "1994")
+    use_ai = use_treasure or (p_norm == "ai_concept")
+    arr = np.array(im_rgba.convert("RGBA"), dtype=np.uint8)
+    if use_ai:
+        arr = _despill_and_key_ai_concept(arr, strip_magenta=use_treasure, despill_2px=use_treasure)
+    elif strip_greenscreen:
+        r, g, b = arr[:, :, 0].astype(np.int32), arr[:, :, 1].astype(np.int32), arr[:, :, 2].astype(np.int32)
+        is_green = (g > 150) & (g - np.maximum(r, b) > 55)
+        arr[is_green, 3] = 0
+    alpha = arr[:, :, 3] > 127
+    if not np.any(alpha):
+        return None
+    ys, xs = np.where(alpha)
+    return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
 
 
 def import_png_to_112_canvas(
@@ -243,27 +395,58 @@ def import_png_to_112_canvas(
     auto_fit: bool = True,
     max_tiles: int = MAX_TILES_SAFE,
     preset: str = "standard",
+    fixed_scale: float | None = None,
+    exclude_hud_slots: bool | None = None,
+    sel_out: bool | None = None,
+    despeckle: bool | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Import an arbitrary PNG (pixel art, transparent cutout, green-screen sheet crop, or AI concept art)
+    """Import an arbitrary PNG (pixel art, transparent cutout, green/magenta sheet crop, or AI concept art)
     into a clean, centered, foot-aligned 112x112 MD indexed sprite with strict <= max_tiles VRAM safety.
 
-    `preset='ai_concept'` enables automatic green-screen/solid-backdrop flood-fill keying, green-fringe
-    edge despill, crisp alpha cutout, bottom-anchor at Y=78, locked 15-color CRAM snap & <=56t auto-fit.
+    Presets:
+      - `standard`: crisp nearest/Lanczos import (preserves exact <=112x112 coordinates when auto_fit=False).
+      - `ai_concept`: green-screen & solid-backdrop BFS keying + 1px green despill + <=56t auto-fit.
+      - `treasure_1994` (RECOMMENDED): full 1994 Treasure quality pipeline — green/magenta/solid keying,
+        2px edge despill, strict 10+2 body palette lock (forbids HUD indices 3..5 on character body),
+        1px orphan despeckle, selective colored outlines (`sel-out`), and optional `fixed_scale` locking!
     """
     im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
-    use_ai_preset = str(preset or "standard").strip().lower() == "ai_concept"
+    p_norm = str(preset or "standard").strip().lower()
+    use_treasure = p_norm in ("treasure_1994", "treasure", "1994")
+    use_ai_preset = use_treasure or (p_norm == "ai_concept")
+    lock_hud_body = use_treasure if exclude_hud_slots is None else bool(exclude_hud_slots)
+    do_sel_out = use_treasure if sel_out is None else bool(sel_out)
+    do_despeckle = use_treasure if despeckle is None else bool(despeckle)
 
-    # Fast path: already an exact 112x112 frame with auto_fit=False
-    if im.size == (CANVAS_W, CANVAS_H) and not auto_fit and not use_ai_preset:
-        idx = rgba_to_indexed_exact_or_nearest(im, pal, strip_greenscreen=strip_greenscreen)
-        return idx, analyze_frame_vdp(idx)
+    # Fast path: already <= 112x112 with auto_fit=False and standard preset (no unexpected recrop/shrink!)
+    if not auto_fit and not use_ai_preset and fixed_scale is None and im.width <= CANVAS_W and im.height <= CANVAS_H:
+        if im.size == (CANVAS_W, CANVAS_H):
+            idx = rgba_to_indexed_exact_or_nearest(
+                im, pal, strip_greenscreen=strip_greenscreen, exclude_hud_slots=lock_hud_body,
+            )
+            diag = analyze_frame_vdp(idx)
+            diag["applied_scale"] = 1.0
+            diag["hud_slots_locked"] = bool(lock_hud_body)
+            return idx, diag
+        padded = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
+        ox = max(0, (CANVAS_W - im.width) // 2)
+        oy = max(0, min(CANVAS_H - im.height, CANVAS_GROUND_Y - im.height)) if mode == "ground" else max(0, (CANVAS_H - im.height) // 2)
+        padded.paste(im, (ox, oy))
+        idx = rgba_to_indexed_exact_or_nearest(
+            padded, pal, strip_greenscreen=strip_greenscreen, exclude_hud_slots=lock_hud_body,
+        )
+        diag = analyze_frame_vdp(idx)
+        diag["applied_scale"] = 1.0
+        diag["hud_slots_locked"] = bool(lock_hud_body)
+        return idx, diag
 
-    # First strip green screen / AI backdrop if requested, then tight-crop foreground
+    # First strip green/magenta/solid backdrop if requested, then tight-crop foreground
     arr = np.array(im, dtype=np.uint8)
     if use_ai_preset:
-        arr = _despill_and_key_ai_concept(arr)
+        arr = _despill_and_key_ai_concept(arr, strip_magenta=use_treasure, despill_2px=use_treasure)
         im = Image.fromarray(arr, mode="RGBA")
-        auto_fit = True
+        if fixed_scale is None:
+            auto_fit = True
     elif strip_greenscreen:
         r, g, b = arr[:, :, 0].astype(np.int32), arr[:, :, 1].astype(np.int32), arr[:, :, 2].astype(np.int32)
         is_green = (g > 150) & (g - np.maximum(r, b) > 55)
@@ -273,7 +456,9 @@ def import_png_to_112_canvas(
     alpha = arr[:, :, 3] > 127
     if not np.any(alpha):
         empty = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
-        return empty, analyze_frame_vdp(empty)
+        diag = analyze_frame_vdp(empty)
+        diag["applied_scale"] = 1.0
+        return empty, diag
 
     ys, xs = np.where(alpha)
     crop = im.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1))
@@ -281,8 +466,10 @@ def import_png_to_112_canvas(
 
     # Fit within safe margin inside 112x112 (ground: bottom at y=78, top >= 4; air: centered in y=6..96)
     max_w = 100
-    max_h = 74 if mode == "ground" else 88
-    if auto_fit:
+    max_h = 76 if mode == "ground" else 88
+    if fixed_scale is not None and fixed_scale > 0:
+        scale = min(float(fixed_scale), max_w / max(1, cw), max_h / max(1, ch))
+    elif auto_fit:
         scale = min(target_height / max(1, ch), max_w / max(1, cw), max_h / max(1, ch))
         if not use_ai_preset and cw <= max_w and ch <= max_h and abs(ch - target_height) <= 10:
             # Already MD pixel-scale: keep 1:1 crisp pixels
@@ -292,17 +479,21 @@ def import_png_to_112_canvas(
 
     # Iteratively fit under max_tiles hardware cap if oversized
     best_idx = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
+    final_scale = scale
     for attempt in range(8):
         s = scale * (0.94 ** attempt)
+        final_scale = s
         nw = max(4, int(round(cw * s)))
         nh = max(4, int(round(ch * s)))
-        resample = Image.NEAREST if s == 1.0 else Image.LANCZOS
+        resample = Image.NEAREST if abs(s - 1.0) < 1e-4 else Image.LANCZOS
         resized = crop.resize((nw, nh), resample)
         if use_ai_preset:
             rarr = np.array(resized, dtype=np.uint8)
-            rarr[rarr[:, :, 3] < 145, 3] = 0
+            rarr[rarr[:, :, 3] < (135 if use_treasure else 145), 3] = 0
             resized = Image.fromarray(rarr, mode="RGBA")
-        sub_idx = rgba_to_indexed_exact_or_nearest(resized, pal, strip_greenscreen=False)
+        sub_idx = rgba_to_indexed_exact_or_nearest(
+            resized, pal, strip_greenscreen=False, exclude_hud_slots=lock_hud_body,
+        )
 
         canvas = np.zeros((CANVAS_H, CANVAS_W), dtype=np.uint8)
         ox = max(4, min(CANVAS_W - 4 - nw, CANVAS_CENTER_X - nw // 2))
@@ -311,12 +502,19 @@ def import_png_to_112_canvas(
         else:
             oy = max(4, min(CANVAS_H - 4 - nh, 48 - nh // 2))
         canvas[oy : oy + nh, ox : ox + nw] = sub_idx
+        if do_despeckle or do_sel_out:
+            canvas = _polish_treasure_1994_indexed(
+                canvas, pal, sel_out=do_sel_out, despeckle=do_despeckle, exclude_hud_slots=lock_hud_body,
+            )
         best_idx = canvas
         diag = analyze_frame_vdp(canvas)
         if diag["tiles"] <= max_tiles:
             break
 
-    return best_idx, analyze_frame_vdp(best_idx)
+    final_diag = analyze_frame_vdp(best_idx)
+    final_diag["applied_scale"] = round(float(final_scale), 4)
+    final_diag["hud_slots_locked"] = bool(lock_hud_body)
+    return best_idx, final_diag
 
 
 def analyze_frame_vdp(canvas: np.ndarray) -> dict[str, Any]:
@@ -541,10 +739,32 @@ def render_kanji_nameplate_32x16(text: str) -> np.ndarray:
     return out
 
 
-def encode_portrait_png_to_32x32(png_bytes: bytes, pal: list[list[int]]) -> tuple[np.ndarray, bytes]:
-    """Quantize an uploaded portrait image into a crisp 32x32 4bpp column-major MD HUD portrait (512B)."""
-    im = Image.open(io.BytesIO(png_bytes)).convert("RGBA").resize((32, 32), Image.LANCZOS)
-    idx = rgba_to_indexed_exact_or_nearest(im, pal, strip_greenscreen=False)
-    # Force opaque dark backdrop on transparent corners
-    idx[idx == 0] = 1
+def encode_portrait_png_to_32x32(
+    png_bytes: bytes,
+    pal: list[list[int]],
+    *,
+    exclude_hud_slots: bool = True,
+    add_treasure_border: bool = False,
+) -> tuple[np.ndarray, bytes]:
+    """Quantize an uploaded portrait image into a crisp 32x32 4bpp column-major MD HUD portrait (512B).
+
+    When `add_treasure_border=True`, frames the portrait with the authentic 1994 Treasure double border
+    (1px black `idx=1` outer + 1px white `idx=2` inner) while keeping portrait pixels HUD-safe (`[1,2,6..15]`).
+    """
+    im = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+    if add_treasure_border:
+        inner = im.resize((28, 28), Image.LANCZOS)
+        inner_idx = rgba_to_indexed_exact_or_nearest(
+            inner, pal, strip_greenscreen=False, exclude_hud_slots=exclude_hud_slots,
+        )
+        inner_idx[inner_idx == 0] = 1
+        idx = np.ones((32, 32), dtype=np.uint8)
+        idx[1:31, 1:31] = 2
+        idx[2:30, 2:30] = inner_idx
+    else:
+        im32 = im.resize((32, 32), Image.LANCZOS)
+        idx = rgba_to_indexed_exact_or_nearest(
+            im32, pal, strip_greenscreen=False, exclude_hud_slots=exclude_hud_slots,
+        )
+        idx[idx == 0] = 1
     return idx, encode_col_major_4bpp(idx)

@@ -211,7 +211,8 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
                         flush=True,
                     )
                 ep.addr = addr
-                ep.last_seen = now
+                if msg_type != NET_MSG_BYE:
+                    ep.last_seen = now
             ep.packets_in += 1
             ep.bytes_in += len(data)
             if msg_type == NET_MSG_BYE:
@@ -246,13 +247,17 @@ class YYHUdpRelayProtocol(asyncio.DatagramProtocol):
                 if is_new_spec and sess.input_history:
                     for hist_pkt in sess.input_history:
                         self.transport.sendto(hist_pkt, addr)
-            elif sender_seat < 4 and sess.cached_hellos and (ep_changed or not sess.input_history):
+            elif sender_seat < 4 and sess.cached_hellos and (ep_changed or (not sess.input_history and (now - sess.created_at) <= 25.0)):
                 for other_s, h_pkt in list(sess.cached_hellos.items()):
                     other_ep = sess.seats.get(other_s)
-                    if other_s != sender_seat and (other_ep is None or other_ep.addr != addr):
-                        self.transport.sendto(h_pkt, addr)
-                        self.total_packets_forwarded += 1
-                        self.total_bytes_forwarded += len(h_pkt)
+                    if other_s == sender_seat:
+                        continue
+                    if other_ep is not None:
+                        if other_ep.addr == addr or other_ep.saw_bye or (now - other_ep.last_seen) > 5.0:
+                            continue
+                    self.transport.sendto(h_pkt, addr)
+                    self.total_packets_forwarded += 1
+                    self.total_bytes_forwarded += len(h_pkt)
             return
 
         # Spectators are receive-only

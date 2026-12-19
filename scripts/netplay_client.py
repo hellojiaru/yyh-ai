@@ -55,7 +55,7 @@ from online_server.name_policy import derive_player_nickname  # noqa: E402
 
 LOGIN_SIGN_DOMAIN = b"YYH-ONLINE-LOGIN-V1\n"
 DEFAULT_KEY_FILE = ROOT / "online_server" / "data" / "client_identity.json"
-DEFAULT_CLIENT_VERSION = "3.2.0"
+DEFAULT_CLIENT_VERSION = "3.3.0"
 
 
 def compute_file_sha256(path: Path) -> str:

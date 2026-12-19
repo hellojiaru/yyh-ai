@@ -100,7 +100,57 @@
     nativeSimPaused: false,
     nativeSimLastTs: 0,
     nativeFxImgCache: new Map(), // metaSlot -> HTMLImageElement
+
+    // v2.2 Co-Creation, Revision Merge, Snapshots, Review & Honest Acceptance
+    revision: "",
+    contentHash: "",
+    isExample: false,
+    baseProjSnapshot: null,
+    lastAcceptance: null,
+    reviewState: { status: "pending", approved_items: [], feedback_history: [] },
+    snapshots: [],
+    viewMode: "cocreate", // "cocreate" | "editor"
+    ccRoute: "vanilla_tuning",
+    loadSeq: 0,
+    accReqSeq: 0,
+    taskReqSeq: 0,
+    pendingConflict: null,
+    lastCopiedRevision: null,
+    animComparison: null,
+    diffSummary: null,
+    hbEditScopeMode: "isolate", // "isolate" | "linked_confirmed" (B01)
+    hbIsolationNotice: null,
+    approvedConflictPending: null, // (B05)
+    damageTargetMode: "config_damage", // "config_damage" | "runtime_hp_drop" (B02)
+    visualCompare: { mode: "vanilla", data: null, tick: 0, playing: false, timer: null, loading: false },
+    pendingRound2Spec: null,
+    feedbackRelativeChoice: "",
+    deliveryInfo: null,
+
+    // v2.2.1 Unified Co-Creation Draft Store, Target Resolver & Cross-Studio Isolation
+    draftsByRoute: {},
+    targetFighterSlot: null,
+    targetMoveId: "",
+    targetAspect: "",
+    targetLocked: false,
+    targetConfirmed: false,
+    targetResolution: null,
+    hdSourceRef: "",
+    lastRetryAction: null,
+    lastBuiltTaskMeta: null,
+    modalTextManuallyEdited: false,
+    visualCompareMode: "vanilla",
+    visualCompareData: null,
+    visualCompareTick: 0,
+    visualComparePlaying: false,
+    visualCompareTimer: null,
+    pendingRound2Spec: null,
+    playtestedRevision: null,
   };
+
+  function deepClone(obj) {
+    return obj == null ? obj : JSON.parse(JSON.stringify(obj));
+  }
 
   // --- Helpers ---
   const $ = (id) => document.getElementById(id);
@@ -126,7 +176,43 @@
 
   function markDirty(flag = true) {
     state.dirty = flag;
-    $("dirtyDot").classList.toggle("hidden", !flag);
+    if ($("dirtyDot")) $("dirtyDot").classList.toggle("hidden", !flag);
+    if (flag && state.lastAcceptance && !state.lastAcceptance.stale) {
+      state.lastAcceptance = { ...state.lastAcceptance, stale: true };
+      renderAcceptanceSummary(state.lastAcceptance);
+      updateCreationStepper();
+    }
+  }
+
+  async function apiPostRaw(url, body = {}) {
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const rawText = await r.text();
+    let j = null;
+    let parseError = "";
+    try {
+      j = rawText ? JSON.parse(rawText) : null;
+    } catch (err) {
+      parseError = err?.message || "Invalid JSON";
+    }
+    const isObj = Boolean(j && typeof j === "object");
+    return {
+      status: r.status,
+      ok: r.ok,
+      json_valid: isObj,
+      raw_text: rawText,
+      data: isObj
+        ? j
+        : {
+            ok: false,
+            error: parseError
+              ? `服务端返回非 JSON 响应 (${parseError})`
+              : (rawText.trim() ? rawText.trim().slice(0, 240) : `HTTP ${r.status}（空响应）`),
+          },
+    };
   }
 
   async function apiGet(url) {
@@ -252,9 +338,25 @@
   async function boot() {
     try {
       state.meta = await apiGet("/api/meta");
+      populateCoCreateFighterSelect();
       await refreshProjectList();
       if (state.projects.length > 0) {
         await loadProject(state.projects[0].id);
+      } else {
+        // Fresh empty workspace (E01): clear stale default animId/frame and render Starter Home cleanly!
+        state.pid = null;
+        state.proj = null;
+        state.animId = "";
+        state.activeFrame = "";
+        state.activeSkillKey = "";
+        state.ccRoute = "vanilla_tuning";
+        renderCoCreateHome();
+        updateCreationStepper();
+      }
+      if (window.__yyhPendingHandoff) {
+        const h = window.__yyhPendingHandoff;
+        window.__yyhPendingHandoff = null;
+        applyStudioHandoff(h);
       }
     } catch (e) {
       toast("初始化失败: " + e.message, "err");
@@ -269,13 +371,15 @@
     for (const p of state.projects) {
       const opt = document.createElement("option");
       opt.value = p.id;
+      const exPrefix = p.is_example ? "[示例] " : "";
       opt.textContent = p.project_kind === "vanilla_mod"
-        ? `⚡ ${p.name} (原版技能Mod)`
-        : `${p.name} (${p.n_frames}帧)`;
+        ? `${exPrefix}⚡ ${p.name} (原版技能Mod)`
+        : `${exPrefix}${p.name} (${p.n_frames}帧)`;
       sel.appendChild(opt);
     }
     if (state.pid) sel.value = state.pid;
     refreshOpponentModSelect();
+    renderCoCreateWorksList();
   }
 
   function refreshOpponentModSelect() {
@@ -293,10 +397,57 @@
     if ([...opp.options].some((o) => o.value === prev)) opp.value = prev;
   }
 
-  async function loadProject(pid) {
+  async function loadProject(pid, opts = {}) {
+    const seq = ++state.loadSeq;
+    const prevPid = state.pid;
+    const prevAnimId = state.animId;
+    const prevKfIdx = state.kfIdx;
+    const prevFrame = state.activeFrame;
     const res = await apiGet(`/api/projects/${encodeURIComponent(pid)}`);
+    if (seq !== state.loadSeq) return; // Ignore stale out-of-order project load!
+
     state.pid = pid;
     state.proj = res.project;
+    state.revision = res.revision || "";
+    state.contentHash = res.content_hash || "";
+    state.isExample = Boolean(res.is_example || pid === "azure_fang");
+    state.baseProjSnapshot = deepClone(res.project);
+    state.lastAcceptance = res.last_acceptance || null;
+    state.reviewState = res.review || { status: "pending", approved_items: [], feedback_history: [] };
+    state.damageTargetMode = state.reviewState.active_intent?.damage_target_mode || "config_damage";
+    state.deliveryInfo = state.reviewState?.delivery || null;
+    state.snapshots = res.snapshots || [];
+    state.diffSummary = null;
+    state.pendingRound2Spec = null;
+    state.feedbackRelativeChoice = "";
+    state.hbEditScopeMode = "isolate";
+    state.hbIsolationNotice = null;
+    state.hbLinkedAuthorizedAnims = [];
+    state.approvedConflictPending = null;
+    state.startValueMismatchConfirmed = "";
+    state.modalIsRepair = false;
+    state.modalRepairSpec = null;
+    state.lastGeneratedPromptText = "";
+    stopVisualComparePlayback();
+    if ($("ccNextRoundBox")) { $("ccNextRoundBox").classList.add("hidden"); $("ccNextRoundBox").innerHTML = ""; }
+    if ($("ccFeedbackDisambig")) { $("ccFeedbackDisambig").classList.add("hidden"); $("ccFeedbackDisambig").innerHTML = ""; }
+    if ($("ccApprovedConflictBar")) { $("ccApprovedConflictBar").classList.add("hidden"); $("ccApprovedConflictBar").innerHTML = ""; }
+    if ($("ccReviewApprovedConflictBar")) { $("ccReviewApprovedConflictBar").classList.add("hidden"); $("ccReviewApprovedConflictBar").innerHTML = ""; }
+    if (prevPid !== pid) {
+      state.accReqSeq++; // Cancel any in-flight acceptance response belonging to previous project!
+      state.lastCopiedRevision = null;
+      if ($("ccReceiptBanner")) $("ccReceiptBanner").classList.add("hidden");
+    }
+    if (prevPid === pid && opts.clearReceipt) {
+      state.accReqSeq++;
+      state.lastCopiedRevision = null;
+      if ($("ccReceiptBanner")) $("ccReceiptBanner").classList.add("hidden");
+    }
+    if (prevPid !== pid && !opts.clearReceipt && state.reviewState.active_intent?.confirmed_by_player
+        && !state.reviewState.active_intent.unbound_manual_prompt && $("ccReceiptBanner") && $("ccReceiptText")) {
+      $("ccReceiptText").textContent = "已载入上次确认的任务。Agent 写回后可检查本轮变化。";
+      $("ccReceiptBanner").classList.remove("hidden");
+    }
     state.framesInfo = res.frames_info || [];
     state.totalTiles = res.total_tiles || 0;
     state.portraitB64 = res.portrait_b64 || "";
@@ -306,6 +457,8 @@
     state.vanillaInfo = res.vanilla_info || null;
     state.voiceSummary = res.voice_summary || null;
     state.voiceReport = null;
+    state.pendingConflict = null;
+    if ($("externalUpdateBanner")) $("externalUpdateBanner").classList.add("hidden");
     stopVoicePlayback();
     state.pixelCache.clear();
     state.fxPixelCache.clear();
@@ -316,6 +469,8 @@
     state.selectedBox = null;
     markDirty(false);
     $("projectSelect").value = pid;
+    if ($("csRevBadge")) $("csRevBadge").textContent = state.revision ? `版本 ${state.revision}` : "";
+    if ($("csExampleBadge")) $("csExampleBadge").classList.toggle("hidden", !state.isExample);
 
     const van = isVanillaMod();
     if (van) {
@@ -346,12 +501,21 @@
     updateBankMeter();
     renderProfileTab();
     renderAnimList();
-    // Pick 128 (5B Light) if available so Hitbox/Hurtbox studio immediately shines!
-    const defaultAnim = state.proj.animations["128"] ? "128" : Object.keys(state.proj.animations)[0] || "0";
-    await selectAnim(defaultAnim);
+    const keepSel = Boolean(opts.preserveSelection && prevPid === pid);
+    const savedIntentAid = state.reviewState?.active_intent?.target_anim_id != null
+      ? String(state.reviewState.active_intent.target_anim_id)
+      : "";
+    const defaultAnim = (keepSel && state.proj.animations[prevAnimId])
+      ? prevAnimId
+      : ((savedIntentAid && state.proj.animations[savedIntentAid])
+        ? savedIntentAid
+        : (state.proj.animations["130"] && van ? "130" : (state.proj.animations["128"] ? "128" : Object.keys(state.proj.animations)[0] || "0")));
+    await selectAnim(defaultAnim, keepSel ? prevKfIdx : null);
 
     renderSpriteGrid();
-    const firstFr = state.framesInfo.find((f) => f.name === "idle_1" || f.name === "rom_slot_001")?.name || state.framesInfo[0]?.name || "idle_1";
+    const firstFr = (keepSel && state.framesInfo.some((f) => f.name === prevFrame))
+      ? prevFrame
+      : (state.framesInfo.find((f) => f.name === "idle_1" || f.name === "rom_slot_001")?.name || state.framesInfo[0]?.name || "idle_1");
     await selectSpriteFrame(firstFr);
 
     renderPaletteTab();
@@ -360,11 +524,26 @@
     renderSkillsTab();
     await loadVoicesReport();
     renderBuildReport();
+    renderAcceptanceSummary(state.lastAcceptance);
+    refreshDiffSummary();
     refreshQualityAudit(false);
     refreshSkillLint();
     const sheetLnk = $("lnkRenderSheet");
     if (sheetLnk) sheetLnk.href = `/api/v1/projects/${encodeURIComponent(pid)}/render-sheet?pal=p1`;
-    toast(`已载入工程：${state.proj.profile.name}`);
+    if ($("autoAcceptanceSheetWrap")) {
+      const showSheet = Boolean(state.lastAcceptance && !state.lastAcceptance.stale && state.lastAcceptance.acceptance_sheet_url);
+      $("autoAcceptanceSheetWrap").classList.toggle("hidden", !showSheet);
+      if (showSheet && $("imgAutoAccSheet")) {
+        $("imgAutoAccSheet").src = `${state.lastAcceptance.acceptance_sheet_url}?t=${Date.now()}`;
+      }
+    }
+    // Sync Co-Creation Home defaults to active project kind
+    if (prevPid !== pid) {
+      state.ccRoute = van ? "vanilla_tuning" : (state.reviewState?.feedback_history?.length ? "continue" : "original");
+    }
+    renderCoCreateHome();
+    updateCreationStepper();
+    if (!opts.silent) toast(`已载入工程：${state.proj.profile.name}`);
   }
 
   function updateQualityPill(rep) {
@@ -384,6 +563,7 @@
       const rep = await apiGetStatusOk(`/api/v1/projects/${encodeURIComponent(state.pid)}/quality-audit`);
       state.lastQuality = rep;
       updateQualityPill(rep);
+      updateCreationStepper();
       if (showInPanel) renderQualityReportInPanel(rep);
       return rep;
     } catch (e) {
@@ -412,7 +592,117 @@
       lines.push("⚠️ 建议优化:");
       rep.advisory_warnings.forEach((w) => lines.push("  - " + w));
     }
+    if (m.walk_cycle_ticks !== undefined || m.hud_body_leak_count !== undefined) {
+      lines.push(
+        `🛡️ v2.1 诚实工艺核查: 步态周期 ${m.walk_cycle_ticks ?? "-"}f · 体表 HUD 串色帧 ${m.hud_body_leak_count ?? 0} · 启用技能 ${m.enabled_skill_count ?? "-"} (Skill-Forge 脚本 ${m.custom_script_skill_count ?? 0})`
+      );
+    }
+    if (rep.honest_craft_hints && rep.honest_craft_hints.length) {
+      lines.push("💡 1994 原版质感提分提示:");
+      rep.honest_craft_hints.forEach((h) => lines.push("  - " + h));
+    }
     return lines.join("\n");
+  }
+
+  async function refreshDiffSummary() {
+    if (!state.pid) { state.diffSummary = null; return null; }
+    const reqPid = state.pid;
+    try {
+      const res = await apiGet(`/api/v1/projects/${encodeURIComponent(reqPid)}/diff-summary`);
+      if (state.pid !== reqPid) return null;
+      state.diffSummary = res;
+      updateCreationStepper();
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  function updateCreationStepper() {
+    const stepper = $("creationStepper");
+    if (!stepper) return;
+    if (!state.proj) {
+      for (let i = 1; i <= 5; i++) {
+        const dot = $(`csDot${i}`);
+        if (dot) { dot.classList.remove("done"); dot.textContent = String(i); }
+      }
+      return;
+    }
+    // L02: Built-in example projects MUST NEVER auto-light personal creation progress dots!
+    // Empty snapshots != new sample; machine auto-check != human playtest; approved != delivered!
+    const personal = !state.isExample;
+    const acc = state.lastAcceptance;
+    const accFresh = Boolean(acc && !acc.stale && acc.revision === state.revision);
+    const machineChecked = Boolean(accFresh && acc?.runtime?.executed > 0);
+    const rev = state.reviewState || {};
+    const humanPlaytested = Boolean(rev.playtested_current_revision);
+    const approvedCurrent = Boolean(rev.status === "approved" && (!rev.approved_revision || rev.approved_revision === state.revision));
+    const hasCurrentFeedback = Array.isArray(rev.feedback_history) && rev.feedback_history.some((fb) => !fb.revision || fb.revision === state.revision);
+    const deliv = rev.delivery || state.deliveryInfo || {};
+    const deliveredCurrent = Boolean(
+      rev.delivered_current_revision
+      || ((deliv.exported || deliv.installed || deliv.activated) && (!deliv.revision || deliv.revision === state.revision))
+    );
+
+    const hasRealSample = personal && (
+      state.diffSummary != null
+        ? Boolean(state.diffSummary.has_real_content_diff)
+        : (isVanillaMod()
+            ? Boolean(state.animComparison && ((state.animComparison.delta_total || 0) !== 0 || (state.animComparison.delta_recovery || 0) !== 0))
+            : (state.framesInfo?.length || 0) >= 5)
+    );
+
+    const stepDone = {
+      1: personal && Boolean(($("ccGoalInput")?.value || "").trim() || state.targetLocked || state.proj.profile?.name),
+      2: hasRealSample,
+      3: personal && humanPlaytested,
+      4: personal && Boolean(approvedCurrent || hasCurrentFeedback),
+      5: personal && deliveredCurrent,
+    };
+    const stepTooltips = {
+      1: stepDone[1] ? "已明确本轮想法与目标" : "尚未填写想法或选定目标",
+      2: stepDone[2] ? "已有真实改动样例" : "尚无实质内容改动（仅保存空快照不算新样例）",
+      3: humanPlaytested
+        ? (machineChecked ? "已完成机器实机检测 + 本人试玩" : "本人已启动实机试玩")
+        : (machineChecked ? "机器已跑实机检测，但尚未由你本人上手试玩" : "尚未实机试玩"),
+      4: approvedCurrent ? "你已认可当前版本（独立于导出与交付）" : (hasCurrentFeedback ? "已记录本轮反馈，待下一轮精修" : "尚未做出本轮评价"),
+      5: deliveredCurrent
+        ? (deliv.activated ? "已导出并启用" : (deliv.installed ? "已安装试玩（未启用）" : "已导出草稿包"))
+        : (approvedCurrent ? "已认可当前版 · 未交付（可随时跳过发布保留草稿）" : "尚未导出或安装"),
+    };
+    for (let i = 1; i <= 5; i++) {
+      const dot = $(`csDot${i}`);
+      if (dot) {
+        dot.classList.toggle("done", Boolean(stepDone[i]));
+        dot.textContent = stepDone[i] ? "✓" : String(i);
+        dot.parentElement?.setAttribute("title", stepTooltips[i]);
+        dot.parentElement?.setAttribute("data-step-done", stepDone[i] ? "1" : "0");
+        dot.parentElement?.setAttribute("data-step-detail", stepTooltips[i]);
+      }
+    }
+    const step3El = stepper.querySelector('.cs-step[data-stage="3"]');
+    if (step3El) {
+      step3El.setAttribute("data-machine-checked", machineChecked ? "1" : "0");
+      step3El.setAttribute("data-human-playtested", humanPlaytested ? "1" : "0");
+    }
+    const step5El = stepper.querySelector('.cs-step[data-stage="5"]');
+    if (step5El) {
+      step5El.setAttribute("data-approved", approvedCurrent ? "1" : "0");
+      step5El.setAttribute("data-delivered", deliveredCurrent ? "1" : "0");
+      const lbl5 = $("csLabel5");
+      if (lbl5) {
+        lbl5.textContent = deliveredCurrent
+          ? (deliv.activated ? "已启用" : (deliv.installed ? "已试装" : "已导出"))
+          : (approvedCurrent ? "已认可·待交付" : "复查并交付");
+      }
+    }
+    stepper.querySelectorAll(".cs-step").forEach((b) => {
+      const gotoView = b.dataset.gotoView;
+      const gotoTab = b.dataset.gotoTab;
+      const isAct = (state.viewMode === "cocreate" && gotoView === "cocreate" && b.dataset.stage === "1")
+        || (state.viewMode === "editor" && gotoTab && gotoTab === (state.activeTab || "anim"));
+      b.classList.toggle("active", Boolean(isAct));
+    });
   }
 
   function renderQualityReportInPanel(rep) {
@@ -527,8 +817,37 @@
     fill.className = "meter-fill" + (pct > 95 ? " over" : pct > 82 ? " warn" : "");
   }
 
-  async function saveProject() {
-    if (!state.pid || !state.proj) return;
+  function openConflictModal(conflictData, pendingPayload) {
+    state.pendingConflict = { data: conflictData, payload: pendingPayload };
+    const modal = $("modalSaveConflict");
+    const list = $("conflictList");
+    if (!modal || !list) return;
+    if ($("conflictSummaryText")) {
+      $("conflictSummaryText").textContent =
+        `版本冲突（界面基准 ${conflictData.base_revision || conflictData.expected_revision || "?"}，磁盘最新 ${conflictData.current_revision || "?"}）：同一字段两端均有改动。服务器已保持最新磁盘值，你的界面草稿也完整保留。`;
+    }
+    list.innerHTML = "";
+    const conflicts = conflictData.conflicts || [];
+    for (const c of conflicts) {
+      const item = document.createElement("div");
+      item.className = "conflict-item";
+      const fmtVal = (v) => (typeof v === "object" ? JSON.stringify(v) : String(v ?? "-"));
+      const localVal = c.local !== undefined ? c.local : c.client;
+      item.innerHTML = `
+        <div class="conflict-path mono">${c.path || "character.json"}</div>
+        <div class="conflict-vals">
+          <div class="conflict-val-box"><div class="muted-xs">基准值</div><div class="mono">${fmtVal(c.base)}</div></div>
+          <div class="conflict-val-box"><div class="muted-xs">当前磁盘 / Agent 值</div><div class="mono">${fmtVal(c.server)}</div></div>
+          <div class="conflict-val-box"><div class="muted-xs">你的界面草稿</div><div class="mono">${fmtVal(localVal)}</div></div>
+        </div>
+      `;
+      list.appendChild(item);
+    }
+    modal.classList.remove("hidden");
+  }
+
+  async function saveProject(opts = {}) {
+    if (!state.pid || !state.proj) return false;
     if (state.pixDirty && !isVanillaMod()) await saveActiveFramePixels();
     if (state.fxDirty) await saveActiveFxPixels();
     const payload = {
@@ -547,11 +866,104 @@
       payload.physics = state.proj.physics || {};
       payload.native_move_overrides = state.proj.native_move_overrides || { moves: {}, fx_hitboxes: {} };
     }
-    await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/save`, payload);
+    if (!opts.forceOverwrite && state.revision) {
+      payload.base_revision = state.revision;
+      if (state.baseProjSnapshot) payload.base_data = state.baseProjSnapshot;
+    } else if (opts.expectedRevision) {
+      payload.base_revision = opts.expectedRevision;
+    }
+
+    const { status, ok, data } = await apiPostRaw(`/api/projects/${encodeURIComponent(state.pid)}/save`, payload);
+    if (status === 409 && data && (data.conflict || data.error === "revision_conflict" || Array.isArray(data.conflicts))) {
+      openConflictModal(data, payload);
+      toast("⚠️ 检测到同一字段保存冲突，请选择处理方式（草稿已保留）", "err");
+      return false;
+    }
+    if (!ok || data.ok === false) {
+      throw new Error(data.error || `HTTP ${status}`);
+    }
+
+    const prevRev = state.revision;
+    if (data.revision) state.revision = data.revision;
+    if (data.content_hash) state.contentHash = data.content_hash;
+    if (data.project) {
+      state.proj = data.project;
+      state.baseProjSnapshot = deepClone(data.project);
+    } else {
+      state.baseProjSnapshot = deepClone(state.proj);
+    }
     markDirty(false);
+    if ($("csRevBadge")) $("csRevBadge").textContent = state.revision ? `版本 ${state.revision}` : "";
+    if ($("externalUpdateBanner")) $("externalUpdateBanner").classList.add("hidden");
+    if (data.merged) {
+      renderProfileTab();
+      renderFrameMeter();
+      renderKeyframeStrip();
+      syncKeyframeInspector();
+      drawAnimCanvas();
+    }
+    if (prevRev && state.revision && prevRev !== state.revision) {
+      state.accReqSeq++;
+      if (state.lastAcceptance) {
+        state.lastAcceptance = { ...state.lastAcceptance, stale: true };
+        renderAcceptanceSummary(state.lastAcceptance);
+      }
+      if (state.reviewState && state.reviewState.status === "approved") {
+        state.reviewState = { ...state.reviewState, status: "pending", stale_approval: true };
+      }
+      if (state.reviewState) {
+        state.reviewState = { ...state.reviewState, playtested_current_revision: false, delivered_current_revision: false };
+      }
+    }
+    refreshDiffSummary();
+    refreshAnimComparison();
+    renderCoCreateHome();
     refreshSkillLint();
-    refreshQualityAudit(false);
-    toast("工程已保存至本地！");
+    if (!opts.skipAudit) refreshQualityAudit(false);
+    updateCreationStepper();
+    toast(data.merged ? "✅ 已自动三方合并外部改动并保存！" : "工程已保存至本地！");
+    return true;
+  }
+
+  async function checkExternalRevisionSync() {
+    if (!state.pid || !state.revision) return;
+    const pid = state.pid;
+    const revision = state.revision;
+    const taskId = state.reviewState?.active_intent?.intent_id;
+    const runId = state.lastAcceptance?.run_id;
+    try {
+      const r = await apiGet(`/api/v1/projects/${encodeURIComponent(pid)}/review-status`);
+      if (!r.revision || pid !== state.pid || revision !== state.revision
+        || taskId !== state.reviewState?.active_intent?.intent_id || runId !== state.lastAcceptance?.run_id) return;
+      if (r.revision === revision) {
+        const acc = r.last_acceptance;
+        const active = r.review?.active_intent;
+        if (acc?.run_id === runId && active?.intent_id === taskId) return;
+        const dirty = state.dirty || state.pixDirty || state.fxDirty;
+        state.reviewState = r.review || state.reviewState;
+        state.lastAcceptance = dirty && acc ? { ...acc, stale: true } : acc;
+        if (!dirty) await refreshAnimComparison();
+        if (pid !== state.pid || revision !== state.revision) return;
+        renderCoCreateTargetSummary();
+        renderCoCreateCompareBrief();
+        if (state.lastAcceptance) renderAcceptanceSummary(state.lastAcceptance);
+        if ($("ccReceiptText")) $("ccReceiptText").textContent = dirty
+          ? "验收记录已更新，未保存的本地编辑已保留。"
+          : "已同步最新任务和验收记录，请查看本轮结果。";
+        return;
+      }
+      if (!state.dirty && !state.pixDirty && !state.fxDirty) {
+        const oldRev = state.revision;
+        await loadProject(state.pid, { preserveSelection: true, silent: true });
+        if ($("ccReceiptBanner") && !$("ccReceiptBanner").classList.contains("hidden") && $("ccReceiptText")) {
+          $("ccReceiptText").textContent = `🔄 检测到工程文件已更新（${oldRev} → ${r.revision}），已自动载入最新内容。`;
+        }
+        toast(`🔄 检测到工程更新 (${oldRev} → ${r.revision})，已自动载入`);
+      } else if ($("externalUpdateBanner")) {
+        $("extUpdateText").textContent = `🔄 检测到磁盘工程已更新至 ${r.revision}（当前界面基准 ${state.revision}，你的草稿已保留）`;
+        $("externalUpdateBanner").classList.remove("hidden");
+      }
+    } catch {}
   }
 
   // ===========================================================================
@@ -601,11 +1013,13 @@
     }
   }
 
-  async function selectAnim(aid) {
+  async function selectAnim(aid, keepKfIdx = null) {
     state.animId = String(aid);
     state.kfIdx = 0;
     state.selectedBox = null;
     state.animTickAcc = 0;
+    state.hbEditScopeMode = "isolate";
+    state.hbIsolationNotice = null;
     renderAnimList();
 
     const cat = state.meta.anim_catalog.find((x) => String(x.id) === state.animId);
@@ -615,16 +1029,70 @@
     const frames = state.proj.animations[state.animId] || [];
     // Preload frame pixels for butter-smooth 60fps playback
     await Promise.all(frames.map((fr) => ensureFramePixels(frameNameForHbSlot(fr.hb_slot))));
-    // Auto-focus the first active attack frame if this move has one (immediately showcases red hitbox!)
-    const firstAtkIdx = frames.findIndex((fr) => {
-      const hb = state.proj.hitboxes[fr.hb_slot];
-      return Boolean(hb && hb.attack_boxes && hb.attack_boxes.length > 0);
-    });
-    if (firstAtkIdx >= 0) state.kfIdx = firstAtkIdx;
+    if (keepKfIdx !== null && keepKfIdx >= 0 && keepKfIdx < frames.length) {
+      state.kfIdx = keepKfIdx;
+    } else {
+      // Auto-focus the first active attack frame if this move has one (immediately showcases red hitbox!)
+      const firstAtkIdx = frames.findIndex((fr) => {
+        const hb = state.proj.hitboxes[fr.hb_slot];
+        return Boolean(hb && hb.attack_boxes && hb.attack_boxes.length > 0);
+      });
+      if (firstAtkIdx >= 0) state.kfIdx = firstAtkIdx;
+    }
     renderFrameMeter();
     renderKeyframeStrip();
     syncKeyframeInspector();
     drawAnimCanvas();
+    refreshAnimComparison();
+    renderCoCreateTargetSummary();
+  }
+
+  async function refreshAnimComparison() {
+    const bar = $("animCompareBar");
+    if (!state.pid || !state.animId) return;
+    const reqPid = state.pid;
+    const reqAid = state.animId;
+    const reqRound = state.reviewState?.active_intent?.intent_id;
+    const reqRevision = state.revision;
+    try {
+      // For vanilla_mod compare directly against official vanilla baseline;
+      // for original fighters pick the latest snapshot whose revision differs from current (or oldest).
+      let snapId = "";
+      if (!isVanillaMod() && state.snapshots.length) {
+        const diffSnap = state.snapshots.find((s) => s.revision && s.revision !== state.revision);
+        snapId = (diffSnap || state.snapshots[state.snapshots.length - 1]).id || "";
+      }
+      const qs = snapId ? `?snapshot_id=${encodeURIComponent(snapId)}` : "";
+      const cmp = await apiGet(`/api/v1/projects/${encodeURIComponent(reqPid)}/animations/${encodeURIComponent(reqAid)}/compare${qs}`);
+      if (state.pid !== reqPid || state.animId !== reqAid || reqRevision !== state.revision
+        || reqRound !== state.reviewState?.active_intent?.intent_id) return;
+      state.animComparison = cmp;
+      const cur = cmp.current || {};
+      const base = cmp.baseline;
+      if (bar) {
+        if (base) {
+          const dt = cmp.delta_total ?? cmp.delta?.total_frames ?? 0;
+          const dr = cmp.delta_recovery ?? cmp.delta?.recovery ?? 0;
+          const baseRec = base.recovery ?? base.recovery_frames ?? "-";
+          const curRec = cur.recovery ?? cur.recovery_frames ?? "-";
+          const actF = cur.earliest_actionable_frame ?? "-";
+          const sign = (n) => (n > 0 ? `+${n}f` : `${n}f`);
+          const prevPart = cmp.delta_vs_prev_snapshot
+            ? ` · 相对上版收招 <strong>${sign(cmp.delta_vs_prev_snapshot.recovery ?? 0)}</strong>`
+            : "";
+          bar.classList.remove("hidden");
+          bar.innerHTML =
+            `<span>📊 前后对比（vs ${cmp.baseline_label || "基准"}）：总帧 ${base.total_frames}f → <strong>${cur.total_frames}f (${sign(dt)})</strong> · 收招 ${baseRec}f → <strong>${curRec}f (${sign(dr)})</strong>${prevPart} · 静态估算约第 <strong>${actF}f</strong> 可操作（非实机防御证实）</span>`;
+        } else {
+          bar.classList.add("hidden");
+        }
+      }
+      renderCoCreateCompareBrief();
+      if (state.viewMode === "cocreate") loadVisualCompare(state.visualCompare.mode || "vanilla");
+      updateCreationStepper();
+    } catch {
+      if (bar) bar.classList.add("hidden");
+    }
   }
 
   function currentAnimFrames() {
@@ -716,6 +1184,183 @@
     });
   }
 
+  function getHitboxSlotRefs(hbSlot) {
+    const slotNum = Number(hbSlot);
+    if (!state.proj || Number.isNaN(slotNum) || slotNum < 0) return [];
+    const anims = state.proj.animations || {};
+    const catalog = state.meta?.anim_catalog || [];
+    const out = [];
+    for (const [aidStr, kfs] of Object.entries(anims)) {
+      if (!/^\d+$/.test(aidStr) || !Array.isArray(kfs)) continue;
+      if (kfs.some((fr) => fr && Number(fr.hb_slot) === slotNum)) {
+        const aidNum = Number(aidStr);
+        const cat = catalog.find((c) => Number(c.id) === aidNum);
+        out.push({
+          anim_id: aidNum,
+          name: cat ? cat.name : `动作 #${aidNum}`,
+          input: cat ? cat.input : "",
+        });
+      }
+    }
+    out.sort((a, b) => a.anim_id - b.anim_id);
+    return out;
+  }
+
+  function getMaxHitboxSlots() {
+    return Math.max(1, Number(state.meta?.max_hitbox_slots || 255));
+  }
+
+  function renderHbSharedScopeBox() {
+    const box = $("hbSharedScopeBox");
+    if (!box) return;
+    const kf = currentKf();
+    if (!kf || !state.proj) {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const slot = Number(kf.hb_slot);
+    const refs = getHitboxSlotRefs(slot);
+    const others = refs.filter((r) => String(r.anim_id) !== String(state.animId));
+    const notice = state.hbIsolationNotice;
+
+    if (others.length > 0) {
+      const refNames = refs.map((r) => `#${r.anim_id} ${r.name}`).join("、");
+      const otherNames = others.map((r) => `#${r.anim_id} ${r.name}`).join("、");
+      const maxSlots = getMaxHitboxSlots();
+      const canIso = (state.proj.hitboxes || []).length < maxSlots;
+      box.classList.remove("hidden");
+      box.classList.toggle("err", Boolean(notice?.blocked));
+      box.classList.toggle("warn", !notice?.blocked);
+      if (notice?.blocked) {
+        box.innerHTML = `
+          <div><strong>⛔ 无法自动独立拆分判定槽 #${slot}</strong>：${notice.reason}</div>
+          <div class="muted-xs" style="margin-top:4px;">共用招式：${refNames}。为防止偷偷扩大影响范围，已中止写入（版本与数值均未改）。</div>
+          <div class="cc-inline-alert-btns" style="margin-top:6px;">
+            <button type="button" id="btnHbCancelBlock" class="btn btn-xxs btn-ghost">取消修改</button>
+            <button type="button" id="btnHbAllowLinked" class="btn btn-xxs btn-secondary">明确授权联动修改 (${refs.map((r) => `#${r.anim_id}`).join(" + ")})</button>
+          </div>
+        `;
+      } else {
+        const isLinked = state.hbEditScopeMode === "linked_confirmed";
+        box.innerHTML = `
+          <div><strong>${isLinked ? "🔗 已授权联动编辑" : "⚠️ 共享判定槽提醒"}</strong>：判定槽 <code>#${slot}</code> 由 ${refs.length} 招共用（${refNames}）。</div>
+          <div class="muted-xs" style="margin-top:3px;">${
+            isLinked
+              ? `当前改动将同时作用于 ${refNames}，并全部列入影响范围。`
+              : (canIso
+                ? `默认「仅改本招」：修改伤害或判定框时会自动为 #${state.animId} 分配独立判定槽，确保 ${otherNames} 不受影响。`
+                : `槽位已满 (${(state.proj.hitboxes || []).length}/${maxSlots})，修改前需先确认是否允许联动修改。`)
+          }</div>
+          <div class="cc-inline-alert-btns" style="margin-top:6px;">
+            <button type="button" id="btnHbScopeIsolate" class="btn btn-xxs ${!isLinked ? "btn-primary" : "btn-ghost"}">🔒 仅改本招（自动独立拆分）</button>
+            <button type="button" id="btnHbScopeLinked" class="btn btn-xxs ${isLinked ? "btn-secondary" : "btn-ghost"}">🔗 允许联动修改共用招式</button>
+          </div>
+        `;
+      }
+      if ($("btnHbCancelBlock")) {
+        $("btnHbCancelBlock").onclick = () => {
+          state.hbIsolationNotice = null;
+          renderHbSharedScopeBox();
+          syncKeyframeInspector();
+          toast("已取消修改，原共享判定槽保持不动");
+        };
+      }
+      if ($("btnHbAllowLinked")) {
+        $("btnHbAllowLinked").onclick = () => {
+          state.hbEditScopeMode = "linked_confirmed";
+          state.hbIsolationNotice = null;
+          state.hbLinkedAuthorizedAnims = refs.map((r) => Number(r.anim_id));
+          renderHbSharedScopeBox();
+          toast(`🔗 已明确授权联动修改判定槽 #${slot}（将同时影响 ${refs.map((r) => `#${r.anim_id}`).join("、")}）`);
+        };
+      }
+      if ($("btnHbScopeIsolate")) {
+        $("btnHbScopeIsolate").onclick = () => {
+          state.hbEditScopeMode = "isolate";
+          state.hbIsolationNotice = null;
+          state.hbLinkedAuthorizedAnims = [];
+          renderHbSharedScopeBox();
+        };
+      }
+      if ($("btnHbScopeLinked")) {
+        $("btnHbScopeLinked").onclick = () => {
+          state.hbEditScopeMode = "linked_confirmed";
+          state.hbIsolationNotice = null;
+          state.hbLinkedAuthorizedAnims = refs.map((r) => Number(r.anim_id));
+          renderHbSharedScopeBox();
+          toast(`🔗 已切换为联动模式：修改将同时作用于 ${refs.map((r) => `#${r.anim_id}`).join("、")}`);
+        };
+      }
+      return;
+    }
+
+    if (notice && !notice.blocked && String(notice.animId) === String(state.animId) && Number(notice.newSlot) === slot) {
+      const otherNames = (notice.others || []).map((r) => `#${r.anim_id} ${r.name}`).join("、");
+      box.classList.remove("hidden", "err", "warn");
+      box.innerHTML = `
+        <div><strong>🔒 已自动独立拆分判定槽</strong>：<code>#${state.animId}</code> 现使用专属判定槽 <code>#${slot}</code>（原 <code>#${notice.oldSlot}</code> 与 ${otherNames} 保持不变；回退快照将还原引用关系）。</div>
+      `;
+      return;
+    }
+
+    box.classList.add("hidden");
+    box.innerHTML = "";
+  }
+
+  function ensureEditableHbForCurrentAnim(actionLabel = "编辑判定") {
+    const kf = currentKf();
+    const hb = currentHb();
+    if (!kf || !hb || !state.proj) return null;
+    const oldSlot = Number(kf.hb_slot);
+    const refs = getHitboxSlotRefs(oldSlot);
+    const others = refs.filter((r) => String(r.anim_id) !== String(state.animId));
+    if (others.length === 0 || state.hbEditScopeMode === "linked_confirmed") {
+      return hb;
+    }
+    const maxSlots = getMaxHitboxSlots();
+    const hbs = state.proj.hitboxes || [];
+    if (hbs.length >= maxSlots) {
+      state.hbIsolationNotice = {
+        blocked: true,
+        animId: state.animId,
+        oldSlot,
+        others,
+        reason: `判定槽表已达上限 (${hbs.length}/${maxSlots})，无法为 #${state.animId} 分配独立判定槽，已拦截「${actionLabel}」。`,
+      };
+      renderHbSharedScopeBox();
+      syncKeyframeInspector();
+      toast(`⛔ 判定槽已满，已拦截「${actionLabel}」以防连带改动 ${others.map((r) => `#${r.anim_id}`).join("、")}`, "err");
+      return null;
+    }
+    const newSlot = hbs.length;
+    const cloned = deepClone(hb);
+    cloned.id = newSlot;
+    hbs.push(cloned);
+    // Redirect ONLY current animation's keyframes referencing oldSlot -> newSlot (durations & other anims untouched!)
+    const curFrames = currentAnimFrames();
+    for (const fr of curFrames) {
+      if (fr && Number(fr.hb_slot) === oldSlot) {
+        fr.hb_slot = newSlot;
+      }
+    }
+    state.hbIsolationNotice = {
+      blocked: false,
+      animId: state.animId,
+      oldSlot,
+      newSlot,
+      others,
+    };
+    if ($("lblHbId")) $("lblHbId").textContent = `#${newSlot}`;
+    if ($("inpKfHbSlot")) {
+      $("inpKfHbSlot").max = String(Math.max(254, hbs.length - 1));
+      $("inpKfHbSlot").value = newSlot;
+    }
+    renderHbSharedScopeBox();
+    toast(`🔒 已为 #${state.animId} 自动拆分独立判定槽 #${newSlot}（原 #${oldSlot} 与 ${others.map((r) => `#${r.anim_id}`).join("、")} 保持不变）`);
+    return cloned;
+  }
+
   function syncKeyframeInspector() {
     const kf = currentKf();
     if (!kf) return;
@@ -762,6 +1407,7 @@
       $("inpAtkProp").value = hex2(ah.hit_prop);
       $("inpAtkFlag").value = hex2(ah.hit_flag);
     }
+    renderHbSharedScopeBox();
     renderBoxList();
   }
 
@@ -1059,7 +1705,11 @@
 
     window.addEventListener("mousemove", (ev) => {
       if (!state.dragState) return;
-      const hb = currentHb();
+      const hb = ensureEditableHbForCurrentAnim("拖拽判定框");
+      if (!hb) {
+        state.dragState = null;
+        return;
+      }
       const box = getBoxObj(hb, state.selectedBox);
       if (!box) return;
       const { px, py } = getAnimCanvasCoords(ev);
@@ -3503,6 +4153,53 @@
 
     ensureSkillAnimFrames(state.activeSkillKey);
     drawSkillStage();
+    renderSignaturePresetStrip();
+    updateCreationStepper();
+  }
+
+  function renderSignaturePresetStrip() {
+    const chips = $("signaturePresetChips");
+    const targetLbl = $("spbTargetSlot");
+    if (!chips) return;
+    const skKey = state.activeSkillKey || "ground_projectile";
+    if (targetLbl) targetLbl.textContent = `当前槽：${skKey}`;
+    const FEATURED_IDS = [
+      "steerable_dragon_absorb",
+      "kickable_stake_setup",
+      "stake_chain_detonate",
+      "true_parry_counter",
+      "orbit_body_bombs",
+      "decoy_lane_switch",
+    ];
+    const allPresets = state.meta?.skill_forge_presets || [];
+    const featured = FEATURED_IDS
+      .map((id) => allPresets.find((p) => p.id === id))
+      .filter(Boolean);
+    chips.innerHTML = "";
+    for (const p of featured) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "spb-btn";
+      btn.textContent = p.name;
+      btn.title = `${p.desc}\n（点击一键挂载到当前选中的技能槽：${skKey}）`;
+      btn.onclick = async () => {
+        if (!state.pid) return;
+        try {
+          const res = await apiPost(
+            `/api/v1/projects/${encodeURIComponent(state.pid)}/skills/${encodeURIComponent(skKey)}/script`,
+            { preset: p.id, apply_preset_defaults: true, auto_guard_box: true }
+          );
+          state.proj.skills[skKey] = res.skill;
+          markDirty(false);
+          renderSkillsTab();
+          refreshSkillLint();
+          toast(`🌟 已为「${skKey}」挂载王炸机制「${res.skill.name}」！`);
+        } catch (err) {
+          toast("挂载王炸预设失败: " + err.message, "err");
+        }
+      };
+      chips.appendChild(btn);
+    }
   }
 
   // ===========================================================================
@@ -4022,20 +4719,3270 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
   }
 
   async function doExportMod() {
-    if (state.dirty || state.pixDirty) await saveProject();
-    window.location.href = `/api/projects/${encodeURIComponent(state.pid)}/export`;
-    toast(`正在导出纯原创 Mod 包：${state.pid}.yyhchar（0 字节原版 ROM）`);
+    if (!state.pid) return;
+    if (state.dirty || state.pixDirty) {
+      const saved = await saveProject();
+      if (!saved) return;
+    }
+    const alsoInstall = $("chkExportAlsoInstall") ? $("chkExportAlsoInstall").checked : false;
+    const qs = alsoInstall ? "?also_install=1" : "";
+    const resp = await fetch(`/api/projects/${encodeURIComponent(state.pid)}/export${qs}`);
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (j && j.error) errMsg = j.error;
+      } catch {}
+      if ($("deliveryStatusLine")) {
+        $("deliveryStatusLine").textContent = `❌ 导出失败：${errMsg}（未写入产物，进度未标记为已交付）`;
+      }
+      toast(`❌ 导出失败：${errMsg}`, "err");
+      updateCreationStepper();
+      return;
+    }
+    const blob = await resp.blob();
+    const sha256 = resp.headers.get("X-YYH-SHA256") || "";
+    const expRev = resp.headers.get("X-YYH-Revision") || state.revision || "";
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${state.pid}.yyhchar`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+
+    const prevDeliv = state.reviewState?.delivery || state.deliveryInfo || {};
+    const nextDeliv = {
+      ...prevDeliv,
+      exported: true,
+      installed: alsoInstall ? true : Boolean(prevDeliv.installed && prevDeliv.revision === expRev),
+      activated: Boolean(prevDeliv.activated && prevDeliv.revision === expRev),
+      sha256: sha256 || prevDeliv.sha256 || "",
+      revision: expRev,
+    };
+    state.deliveryInfo = nextDeliv;
+    if (state.reviewState) {
+      state.reviewState = { ...state.reviewState, delivery: nextDeliv, delivered_current_revision: true };
+    }
+    if ($("deliveryStatusLine")) {
+      const shaShort = sha256 ? ` · SHA256:${sha256.slice(0, 12)}…` : "";
+      $("deliveryStatusLine").textContent = alsoInstall
+        ? `📦 已导出并试装至 char_mods/${state.pid}.yyhchar（未切换当前启用${shaShort}）`
+        : `📦 已导出草稿包：${state.pid}.yyhchar（未改动 char_mods/ 与设置${shaShort}）`;
+    }
+    if (state.lastAcceptance) renderAcceptanceSummary(state.lastAcceptance);
+    updateCreationStepper();
+    toast(
+      alsoInstall
+        ? `📦 已导出 ${state.pid}.yyhchar 并试装至 char_mods/（未自动切换启用）`
+        : `📦 已导出草稿包：${state.pid}.yyhchar（不影响已安装 Mod 与设置）`
+    );
   }
 
-  async function doInstallModToLauncher() {
+  function getCurrentMoveStats(animId) {
+    const aidStr = animId != null ? String(animId) : "";
+    if (!aidStr || !state.proj?.animations?.[aidStr]) return null;
+    const kfs = state.proj.animations[aidStr] || [];
+    const hbs = state.proj.hitboxes || [];
+    let total = 0;
+    let firstAtk = -1;
+    let lastAtk = -1;
+    let maxDmg = 0;
+    const durs = [];
+    for (let i = 0; i < kfs.length; i++) {
+      const kf = kfs[i] || {};
+      const dur = kf.dur === 255 ? 8 : Math.max(1, Number(kf.dur || 1));
+      durs.push(dur);
+      total += dur;
+      const sl = Number(kf.hb_slot ?? -1);
+      const hb = (sl >= 0 && sl < hbs.length) ? hbs[sl] : null;
+      const dmg = Number(hb?.attack_hdr?.damage || 0);
+      const hasAtk = Boolean((hb?.attack_boxes && hb.attack_boxes.length) || dmg > 0);
+      if (hasAtk) {
+        if (firstAtk < 0) firstAtk = i;
+        lastAtk = i;
+        if (dmg > maxDmg) maxDmg = dmg;
+      }
+    }
+    let startup = null, active = null, recovery = null;
+    if (firstAtk >= 0) {
+      startup = durs.slice(0, firstAtk).reduce((a, b) => a + b, 0) + 1;
+      active = durs.slice(firstAtk, lastAtk + 1).reduce((a, b) => a + b, 0);
+      recovery = durs.slice(lastAtk + 1).reduce((a, b) => a + b, 0);
+    }
+    const out = { damage: maxDmg, startup, active, recovery, total_frames: total };
+    if (state.animComparison && String(state.animComparison.anim_id) === aidStr && state.animComparison.baseline) {
+      const vb = state.animComparison.baseline;
+      if (vb.max_damage != null) out.vanilla_damage = Number(vb.max_damage);
+      if (vb.startup != null) out.vanilla_startup = Number(vb.startup);
+      if (vb.active != null) out.vanilla_active = Number(vb.active);
+      if (vb.recovery != null) out.vanilla_recovery = Number(vb.recovery);
+    }
+    return out;
+  }
+
+  function buildConfirmedAcceptanceIntent(overrideInputs = null) {
+    if (!state.pid || state.isExample) return null;
+    const savedIntent = state.reviewState?.active_intent || null;
+    const fromModal = Boolean(overrideInputs && overrideInputs.fromModal);
+    const goalText = (
+      overrideInputs && overrideInputs.goal !== undefined
+        ? String(overrideInputs.goal || "")
+        : (fromModal ? ($("pcIdeaInput")?.value || "") : ($("ccGoalInput")?.value || ""))
+    ).trim();
+    const preserveText = (
+      overrideInputs && overrideInputs.preserve !== undefined
+        ? String(overrideInputs.preserve || "")
+        : (fromModal ? ($("pcPreserveInput")?.value || "") : ($("ccPreserveInput")?.value || ""))
+    ).trim();
+
+    let intent = null;
+    if (goalText) {
+      const tr = resolveCurrentTargetState({ goal: goalText, preserve: preserveText, fromModal });
+      if (tr && tr.status === "resolved" && tr.writable && tr.resolved_move) {
+        const aid = Number(tr.resolved_move.anim_id);
+        const es = tr.edit_spec || {};
+        const linkedAuth = (state.hbEditScopeMode === "linked_confirmed" && Array.isArray(state.hbLinkedAuthorizedAnims) && state.hbLinkedAuthorizedAnims.length)
+          ? Array.from(new Set([aid, ...state.hbLinkedAuthorizedAnims.map(Number)]))
+          : [aid];
+        const sameSavedRound = Boolean(
+          savedIntent
+          && !savedIntent.unbound_manual_prompt
+          && savedIntent.confirmed_by_player !== false
+          && savedIntent.project_id === state.pid
+          && savedIntent.baseline_snapshot_id
+          && String(savedIntent.goal_text || "").trim() === goalText
+          && String(savedIntent.preserve_text || "").trim() === preserveText
+          && Number(savedIntent.target_anim_id) === aid
+        );
+        intent = {
+          project_id: state.pid,
+          intent_id: sameSavedRound ? savedIntent.intent_id : undefined,
+          base_revision: sameSavedRound ? (savedIntent.baseline_revision || savedIntent.base_revision || state.revision || "") : (state.lastCopiedRevision || state.revision || ""),
+          baseline_revision: sameSavedRound ? (savedIntent.baseline_revision || savedIntent.base_revision || "") : undefined,
+          baseline_snapshot_id: sameSavedRound ? savedIntent.baseline_snapshot_id : undefined,
+          baseline_content_hash: sameSavedRound ? savedIntent.baseline_content_hash : undefined,
+          baseline_summary: sameSavedRound ? savedIntent.baseline_summary : undefined,
+          goal_text: goalText,
+          preserve_text: preserveText,
+          target_anim_id: aid,
+          target_aspects: Array.isArray(es.target_aspects) ? [...es.target_aspects] : [],
+          protected_aspects: Array.isArray(es.protected_aspects) ? [...es.protected_aspects] : [],
+          protected_fields: Array.isArray(es.protected_fields) ? [...es.protected_fields] : [],
+          strict_field_whitelist: Boolean(es.strict_field_whitelist),
+          actions: Array.isArray(es.actions) ? deepClone(es.actions) : [],
+          constraints: es.constraints ? { ...es.constraints } : {},
+          damage_target_mode: es.damage_target_mode || state.damageTargetMode || "config_damage",
+          start_value_mismatch_confirmed: Boolean(state.startValueMismatchConfirmed && state.startValueMismatchConfirmed === goalText),
+          authorized_anim_ids: linkedAuth,
+          confirmed_by_player: true,
+        };
+      } else {
+        // P0-1 (R6-04): NEVER fall back to stale savedIntent when current typed goal is unresolved or conflicting!
+        return null;
+      }
+    }
+    if (!intent && !goalText && savedIntent && typeof savedIntent === "object" && savedIntent.confirmed_by_player && !savedIntent.unbound_manual_prompt && (!savedIntent.project_id || savedIntent.project_id === state.pid)) {
+      intent = deepClone(savedIntent);
+      if (state.hbEditScopeMode === "linked_confirmed" && Array.isArray(state.hbLinkedAuthorizedAnims) && state.hbLinkedAuthorizedAnims.length) {
+        const curAuth = Array.isArray(intent.authorized_anim_ids) ? intent.authorized_anim_ids : [];
+        intent.authorized_anim_ids = Array.from(new Set([...curAuth, ...state.hbLinkedAuthorizedAnims.map(Number)]));
+      }
+    }
+    return intent;
+  }
+
+  async function persistConfirmedIntent(intentOverride = null, clear = false, opts = {}) {
+    if (!state.pid || state.isExample) return null;
     try {
-      if (state.dirty || state.pixDirty) await saveProject();
-      const res = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/install-mod`, { activate: true });
-      toast(`🚀 已安装并启用到主启动器 char_mods/${res.id}.yyhchar (${res.size_kb} KB)！`);
+      const payload = clear
+        ? { clear: true }
+        : (opts.unboundManualPrompt
+          ? {
+              unbound_manual_prompt: true,
+              note: opts.note || "手工自由文本，未绑定自动验收目标",
+              manual_prompt_excerpt: String(opts.manualPromptExcerpt || "").slice(0, 240),
+            }
+          : {
+              active_intent: intentOverride || buildConfirmedAcceptanceIntent(),
+              force_new_round: Boolean(opts.forceNewRound),
+              preserve_frozen_baseline: Boolean(opts.preserveFrozenBaseline),
+            });
+      if (!clear && !opts.unboundManualPrompt && !payload.active_intent) return null;
+      const pid = state.pid;
+      const res = await apiPostRaw(`/api/v1/projects/${encodeURIComponent(pid)}/review/intent`, payload);
+      if (pid === state.pid && res.ok && res.data?.review) {
+        state.reviewState = res.data.review;
+        await refreshAnimComparison();
+        renderCoCreateCompareBrief();
+        return res.data.intent || res.data.review.active_intent || null;
+      }
+    } catch {}
+    return null;
+  }
+
+  function buildAcceptanceRepairTask(rep) {
+    const savedActive = (state.reviewState?.active_intent && (!state.reviewState.active_intent.project_id || state.reviewState.active_intent.project_id === state.pid))
+      ? state.reviewState.active_intent
+      : null;
+    const intent = rep?.acceptance_intent || savedActive || buildConfirmedAcceptanceIntent() || {};
+    const origGoal = (intent.goal_text || ($("ccGoalInput")?.value || "").trim() || "").trim();
+    const origPreserve = (intent.preserve_text || ($("ccPreserveInput")?.value || "").trim() || "").trim();
+    const unauth = Array.isArray(rep?.unauthorized_changed_anims) ? rep.unauthorized_changed_anims : [];
+    const fieldViols = Array.isArray(rep?.field_violations) ? rep.field_violations : [];
+    const failedMoves = (Array.isArray(rep?.moves) ? rep.moves : []).filter((m) => {
+      const st = m.status || (m.passed ? "pass" : "fail");
+      return st === "fail" || st === "inconclusive" || st === "not_run";
+    });
+    const targetAid = intent.target_anim_id ?? failedMoves[0]?.anim_id ?? (state.animId ? Number(state.animId) : null);
+    const targetSpec = targetAid != null ? CC_MOVE_SPECS.find((m) => Number(m.anim_id) === Number(targetAid)) : null;
+    const targetAnimName = targetSpec ? `${targetSpec.name_zh} (${targetSpec.input})` : "";
+
+    const damageFixes = [];
+    const fieldFixes = [];
+    const unauthSpecs = [];
+    const keepValues = [];
+    const otherNotes = [];
+    const fixNotes = [];
+
+    for (const fv of fieldViols) {
+      fieldFixes.push({
+        anim_id: fv.anim_id ?? targetAid,
+        field: fv.field || "",
+        label: fv.label || fv.field || "未授权字段",
+        before: fv.before,
+        after: fv.after,
+        minimal_fix: fv.minimal_fix || "",
+        message: fv.message || "",
+      });
+      const msg = fv.minimal_fix || fv.message;
+      if (msg && !fixNotes.includes(msg)) fixNotes.push(msg);
+    }
+
+    for (const u of unauth) {
+      const uObj = typeof u === "object" ? u : { anim_id: u, name: "", reason: "共享判定槽连带变动" };
+      unauthSpecs.push({
+        anim_id: uObj.anim_id,
+        name: uObj.name || "",
+        reason: uObj.reason || "共享判定槽连带变动",
+      });
+    }
+    if (unauthSpecs.length > 0) {
+      const ids = unauthSpecs.map((u) => `#${u.anim_id}${u.name ? " " + u.name : ""}${u.reason ? ` (${u.reason})` : ""}`).join("、");
+      fixNotes.push(`撤销越界改动的招式 ${ids}（共享判定槽请独立拆分），同时保留本轮目标动作改动`);
+    }
+
+    const fvFixStrings = new Set(fieldViols.map((fv) => String(fv.minimal_fix || fv.message || "").trim()).filter(Boolean));
+    const frameFixes = [];
+    const diff = rep?.move_config_diffs?.[String(targetAid)];
+    for (const a of intent.actions || []) {
+      if (!["startup", "active", "recovery"].includes(a.aspect)) continue;
+      const base = diff?.baseline_frame_data?.[a.aspect];
+      const current = diff?.current_frame_data?.[a.aspect];
+      const target = a.target_value ?? (base != null && a.signed_delta != null ? base + a.signed_delta : null);
+      if (current == null || target == null || current === target) continue;
+      frameFixes.push({ aspect: a.aspect, baseline: base, current, target });
+      fixNotes.push(`${CC_ASPECT_LABELS[a.aspect]}从 ${current} 帧调到 ${target} 帧`);
+    }
+    for (const fm of failedMoves) {
+      const ri = String(fm.repair_instruction || "").trim();
+      const isFieldViolOnly = Boolean(
+        fieldViols.length > 0
+        && Array.isArray(fm.field_violations) && fm.field_violations.length > 0
+        && fm.expected_target_value == null
+      );
+      if (isFieldViolOnly) continue;
+      if (fm.runtime_damage_fix && intent.damage_target_mode === "runtime_hp_drop") {
+        damageFixes.push({ ...fm.runtime_damage_fix, anim_id: targetAid, mode: "runtime_hp_drop", repair_instruction: ri });
+        fixNotes.push(ri);
+        continue;
+      }
+      if (intent.damage_target_mode === "runtime_hp_drop" && ri && String(fm.case_id || "").endsWith("_hit")) {
+        otherNotes.push(ri);
+        fixNotes.push(ri);
+        continue;
+      }
+
+      if (fm.expected_target_value != null && fm.config_damage_baseline != null && fm.config_damage_candidate != null) {
+        const bVal = Number(fm.config_damage_baseline);
+        const tVal = Number(fm.expected_target_value);
+        const cVal = Number(fm.config_damage_candidate);
+        damageFixes.push({
+          anim_id: fm.anim_id ?? targetAid,
+          baseline: bVal,
+          target: tVal,
+          current: cVal,
+          gap: tVal - cVal,
+          mode: intent.damage_target_mode || "config_damage",
+          repair_instruction: ri || `起点 ${bVal}，目标 ${tVal}，当前 ${cVal}，需${tVal - cVal > 0 ? "补" : "减"} ${Math.abs(tVal - cVal)}`,
+        });
+        const dLine = `只把 #${fm.anim_id ?? targetAid ?? ""} 的配置伤害从当前 ${cVal} 调到 ${tVal}（${ri || `起点 ${bVal}，目标 ${tVal}，当前 ${cVal}`}）`;
+        if (!fixNotes.includes(dLine)) fixNotes.push(dLine);
+        continue;
+      }
+
+      if (ri && !fvFixStrings.has(ri)) {
+        const mStart = ri.match(/起点\s*(\d+)[，,]\s*目标\s*(\d+)[，,]\s*当前\s*(\d+)/);
+        if (mStart && (fm.kind === "move_hit_damage" || String(fm.case_id || "").includes("_hit"))) {
+          const bVal = parseInt(mStart[1], 10);
+          const tVal = parseInt(mStart[2], 10);
+          const cVal = parseInt(mStart[3], 10);
+          damageFixes.push({
+            anim_id: fm.anim_id ?? targetAid,
+            baseline: bVal,
+            target: tVal,
+            current: cVal,
+            gap: tVal - cVal,
+            mode: intent.damage_target_mode || "config_damage",
+            repair_instruction: ri,
+          });
+          const dLine = `只把 #${fm.anim_id ?? targetAid ?? ""} 的配置伤害从当前 ${cVal} 调到 ${tVal}（${ri}）`;
+          if (!fixNotes.includes(dLine)) fixNotes.push(dLine);
+          continue;
+        }
+        otherNotes.push(`[${fm.case_id || fm.skill_name || "场景"}] ${ri}`);
+        if (!fixNotes.some((x) => x.includes(ri))) fixNotes.push(ri);
+        continue;
+      }
+
+      const rawReason = String(fm.reason || "")
+        .replace(/保持原伤害|保持伤害不变|伤害不变/g, "旧默认保护校验")
+        .replace(/实际变化\s*[+-]?\d+/g, "实测未达标");
+      if (rawReason && !otherNotes.some((x) => x.includes(rawReason))) {
+        otherNotes.push(`[${fm.case_id || fm.skill_name || "场景"}] ${rawReason}`);
+        if (!fixNotes.some((x) => x.includes(rawReason))) fixNotes.push(rawReason);
+      }
+    }
+
+    if (!damageFixes.length && !fieldFixes.length && !unauthSpecs.length && !otherNotes.length && (rep?.runtime?.reason || rep?.error_message)) {
+      const rtR = String(rep.runtime?.reason || rep.error_message);
+      otherNotes.push(rtR);
+      fixNotes.push(rtR);
+    }
+
+    // When repairing ONLY a field violation (e.g. chip_stun 12->13) while config damage is ALREADY valid (e.g. 20), keep damage explicitly!
+    if ((frameFixes.length || fieldFixes.length) && !damageFixes.length && targetAid != null) {
+      const mDiff = rep?.move_config_diffs?.[String(targetAid)] || rep?.move_config_diffs?.[targetAid] || null;
+      const curDmgKeep = mDiff?.current_damage ?? failedMoves.find((m) => Number(m.anim_id) === Number(targetAid))?.config_damage_candidate ?? null;
+      if (curDmgKeep != null) {
+        keepValues.push({ label: "配置伤害", value: Number(curDmgKeep) });
+      }
+    }
+
+    const protectedItems = [];
+    if (frameFixes.length) {
+      protectedItems.push("未列入修复的帧段", "其余判定属性", "未授权招式");
+    } else if (damageFixes.length > 0) {
+      protectedItems.push("全部帧数（起手/有效/收招）", "其余判定属性", "其余未授权招式");
+    } else if (fieldFixes.length > 0) {
+      protectedItems.push("收招与全部帧数", "其余判定属性", "其余未授权招式");
+    } else if (origPreserve) {
+      protectedItems.push(origPreserve);
+    } else {
+      protectedItems.push("其余未授权招式");
+    }
+
+    const unverNotes = Array.isArray(rep?.unverifiable_runtime_notes) ? [...rep.unverifiable_runtime_notes] : [];
+    if (fieldFixes.some((f) => String(f.field || "").includes("chip_stun")) && !unverNotes.some((n) => n.includes("眩晕") || n.includes("削血"))) {
+      unverNotes.push("本次仅核对配置字段（attack_hdr.chip_stun），实机眩晕/削血效果仍需额外验证");
+    }
+
+    const repairSpec = {
+      project_id: state.pid || "",
+      intent_id: rep?.intent_id || intent.intent_id || "",
+      target_anim_id: targetAid,
+      target_anim_name: targetAnimName,
+      original_goal: origGoal,
+      baseline_revision: rep?.baseline_info?.revision || intent.baseline_revision || intent.base_revision || "",
+      baseline_snapshot_id: rep?.baseline_info?.snapshot_id || intent.baseline_snapshot_id || "",
+      current_revision: rep?.revision || state.revision || "",
+      damage_fixes: damageFixes,
+      frame_fixes: frameFixes,
+      field_fixes: fieldFixes,
+      unauthorized_anims: unauthSpecs,
+      keep_values: keepValues,
+      protected_items: protectedItems,
+      other_notes: otherNotes,
+      unverifiable_runtime_notes: unverNotes,
+    };
+
+    const repairGoal = fixNotes.length
+      ? `定向修复 #${targetAid ?? ""}：${fixNotes.join("；")}`
+      : (origGoal || `定向修复 #${targetAid ?? ""} 验收未通过项`);
+    const safePreserve = frameFixes.length ? protectedItems.join("、") + "保持不动" : damageFixes.length > 0
+      ? "全部帧数、其余判定属性与其他未授权招式保持不动"
+      : (keepValues.length
+        ? `${keepValues.map((k) => `${k.label}保留 ${k.value}`).join("、")}，收招与全部帧数不动，其余未授权招式保持不动`
+        : (origPreserve || "其余未授权招式保持不动"));
+
+    return {
+      repairGoal,
+      preserve: safePreserve,
+      isRepair: true,
+      repairSpec,
+    };
+  }
+
+  function renderAcceptanceSummary(rep) {
+    const grid = $("acceptanceDimsGrid");
+    const panel = $("buildReportPanel");
+    const actionsBar = $("acceptanceActionsBar");
+    if (!rep) {
+      if (grid) { grid.classList.add("hidden"); grid.innerHTML = ""; }
+      if (actionsBar) { actionsBar.classList.add("hidden"); actionsBar.innerHTML = ""; }
+      return;
+    }
+
+    // B03: Explicit Transport / HTTP 500 / 409 / Non-JSON error state (NEVER keep old version's green report!)
+    if (rep.transport_error) {
+      const statusTxt = rep.http_status ? `HTTP ${rep.http_status}` : "网络/连接异常";
+      if (grid) {
+        grid.classList.remove("hidden");
+        grid.innerHTML = `
+          <div class="acc-dim-card fail">
+            <div class="acc-dim-title">验收请求中断</div>
+            <div class="acc-dim-val">❌ ${statusTxt}</div>
+            <div class="acc-dim-sub">版本 ${rep.revision || state.revision || "-"}</div>
+          </div>
+          <div class="acc-dim-card warn">
+            <div class="acc-dim-title">当前结论</div>
+            <div class="acc-dim-val">⚠️ 本轮未获验收结论</div>
+            <div class="acc-dim-sub">旧版结果已清除，绝不沿用历史通过状态</div>
+          </div>
+        `;
+      }
+      if (panel) {
+        const lines = [
+          `❌ 诚实分维验收请求异常（${statusTxt}）`,
+          `  • 当前版本指纹: ${rep.revision || state.revision || "-"}`,
+          `  • 错误详情: ${rep.error_message || "服务端未能返回结构化验收报告"}`,
+          `  • 下一步建议: ${rep.http_status === 409 ? "检测到版本冲突或磁盘已更新，请先刷新/保存最新工程后再重新运行验收。" : "请检查工坊后端日志或点击下方「重新运行验收」。旧版本的验收绿灯已作废。"}`,
+        ];
+        panel.textContent = lines.join("\n");
+      }
+      if (actionsBar) {
+        actionsBar.classList.remove("hidden", "warn");
+        actionsBar.innerHTML = `
+          <div><strong>❌ 验收接口返回异常（${statusTxt}）</strong>：${rep.error_message || "未能获取验收结果"}</div>
+          <div class="acc-actions-btns">
+            <button type="button" id="btnAccRetryRun" class="btn btn-xs btn-primary">🔄 重新运行验收</button>
+          </div>
+        `;
+        if ($("btnAccRetryRun")) $("btnAccRetryRun").onclick = () => doAutoAcceptance();
+      }
+      return;
+    }
+
+    const stale = Boolean(rep.stale || (rep.revision && state.revision && rep.revision !== state.revision));
+    const tech = rep.technical || {};
+    const cont = rep.content || {};
+    const rt = rep.runtime || {};
+    const rev = state.reviewState || rep.review || {};
+    const deliv = state.deliveryInfo || rep.delivery || {};
+    const unauth = Array.isArray(rep.unauthorized_changed_anims) ? rep.unauthorized_changed_anims : [];
+    const intent = rep.acceptance_intent || null;
+
+    const curActIntentSum = (state.reviewState?.active_intent && (!state.reviewState.active_intent.project_id || state.reviewState.active_intent.project_id === state.pid))
+      ? state.reviewState.active_intent
+      : null;
+    const repIntentIdSum = String(rep.intent_id || rep.acceptance_intent?.intent_id || "").trim();
+    const curIntentIdSum = String(curActIntentSum?.intent_id || "").trim();
+    const intentPendingSum = Boolean(
+      !stale
+      && curActIntentSum
+      && !curActIntentSum.unbound_manual_prompt
+      && curActIntentSum.confirmed_by_player !== false
+      && curIntentIdSum
+      && (!repIntentIdSum || repIntentIdSum !== curIntentIdSum)
+    );
+
+    if (grid) {
+      grid.classList.remove("hidden");
+      const statusCls = (st) => (st === "pass" || st === "approved" ? "pass" : (st === "fail" ? "fail" : "warn"));
+      const rtLabelMap = {
+        pass: `已通过 (${rt.passed ?? 0}/${rt.planned ?? 0})`,
+        fail: `未通过 (${rt.passed ?? 0}/${rt.planned ?? 0})`,
+        not_run: `未运行 (${rt.executed ?? 0}/${rt.planned ?? 0})`,
+        inconclusive: `未证实 (${rt.passed ?? 0}/${rt.planned ?? 0})`,
+      };
+      const revLabelMap = { pending: "待试玩确认", approved: "已认可", needs_changes: "希望再改" };
+      const delivTxt = deliv.activated ? "已启用" : (deliv.installed ? "已安装试玩(未启用)" : "未安装");
+      const scopeFail = unauth.length > 0;
+      const cards = [
+        {
+          title: "1. 技术检查",
+          val: tech.status === "pass" ? `✅ 通过 (${tech.score ?? rep.quality_score ?? "-"}/100)` : `❌ 阻断 (${rep.lint_error_count ?? 0} 错)`,
+          sub: stale ? "⚠️ 工程已修改，结果已过期" : (intentPendingSum ? "⏳ 本轮新目标待验收（此为上一轮记录）" : `版本 ${rep.revision || "-"}`),
+          cls: (stale || intentPendingSum) ? "warn" : statusCls(tech.status || (rep.static_ok ? "pass" : "fail")),
+        },
+        {
+          title: "2. 内容与范围",
+          val: scopeFail ? `❌ 连带改动 (${unauth.length} 招)` : (cont.status === "pass" ? "✅ 通过" : (cont.status === "fail" ? "❌ 未通过" : "⚠️ 提示")),
+          sub: scopeFail
+            ? `未授权变动：${unauth.map((u) => `#${typeof u === "object" ? u.anim_id : u}`).join("、")}`
+            : ((cont.issues && cont.issues.length) ? cont.issues[0] : (cont.route || "正常")),
+          cls: scopeFail ? "fail" : statusCls(cont.status || "pass"),
+        },
+        {
+          title: "3. 运行验证",
+          val: intentPendingSum ? "⏳ 本轮待执行" : (rtLabelMap[rt.status] || (rep.emulator_ok ? "✅ 通过" : "⚠️ 未运行")),
+          sub: intentPendingSum
+            ? `上一轮记录：${rtLabelMap[rt.status] || "-"}（不代表当前新目标通过）`
+            : `${rt.backend || "none"}${rt.reason ? " · " + rt.reason : ""}`,
+          cls: (stale || intentPendingSum) ? "warn" : statusCls(rt.status || (rep.emulator_ok ? "pass" : "not_run")),
+        },
+        {
+          title: "4. 玩家评价",
+          val: revLabelMap[rev.status] || "待试玩确认",
+          sub: `${(rev.feedback_history || []).length} 条记录`,
+          cls: statusCls(rev.status === "approved" ? "pass" : "warn"),
+        },
+        {
+          title: "5. 导出与安装",
+          val: delivTxt,
+          sub: deliv.sha256 ? `SHA256: ${String(deliv.sha256).slice(0, 12)}…` : "未写入启动器",
+          cls: deliv.installed ? "pass" : "warn",
+        },
+      ];
+      grid.innerHTML = cards.map((c) => `
+        <div class="acc-dim-card ${c.cls}">
+          <div class="acc-dim-title">${c.title}</div>
+          <div class="acc-dim-val">${c.val}</div>
+          <div class="acc-dim-sub">${c.sub}</div>
+        </div>
+      `).join("");
+    }
+
+    if (panel) {
+      const overallText = stale
+        ? "⚠️ 上一次验收结果已过期（工程内容已改动，请重新运行验收）"
+        : (intentPendingSum
+          ? "⏳ 本轮新目标待执行（下方为上一轮目标记录，不代表本轮通过）"
+          : (rep.ok
+            ? (rep.already_satisfied_at_baseline ? "✅ 起点已满足并实机复核通过" : "✅ 全部技术、内容与实机场景通过")
+            : (rt.status === "inconclusive"
+              ? "⚠️ 存在未证实项（配置或实机证据尚不充分，不自动判绿）"
+              : "⛔ 验收未通过或存在阻断项（严禁视为可发布）")));
+      const lines = [
+        `⚡ 诚实分维验收：${overallText}`,
+        `  • 版本指纹: ${rep.revision || "-"} | 运行批次: ${rep.run_id || "-"} | 零 ROM 写入=${rep.zero_rom_modified_on_disk !== false}`,
+      ];
+      if (intent && (intent.goal_text || (intent.target_aspects && intent.target_aspects.length))) {
+        const dmgModeLbl = intent.damage_target_mode === "runtime_hp_drop" ? "指定条件下实机扣血" : "编辑器伤害参数 (attack_hdr.damage)";
+        const bInfo = rep.baseline_info || {};
+        const bTag = bInfo.label ? ` | 本轮基准=${bInfo.label}${bInfo.snapshot_id ? ` (${bInfo.snapshot_id})` : ""}` : "";
+        lines.push(`  • 本轮验收目标: ${intent.goal_text || (intent.target_aspects || []).join("+")} | 目标动作 #${intent.target_anim_id ?? "-"} | 伤害口径=${dmgModeLbl}${bTag}`);
+      }
+      lines.push(
+        `  • 技术检查: ${tech.status || (rep.static_ok ? "pass" : "fail")} | 评分 ${rep.quality_score ?? "-"}/100 (${rep.quality_grade ?? "-"}) | Linter ${rep.lint_error_count ?? 0} 错 / ${rep.lint_warning_count ?? 0} 警`,
+        `  • 内容完整性: ${cont.status || "-"} ${(cont.issues && cont.issues.length) ? "— " + cont.issues.join("；") : ""}`,
+        `  • 运行验证: status=${rt.status || "not_run"} · backend=${rt.backend || "none"} · 通过 ${rt.passed ?? 0} / 已跑 ${rt.executed ?? 0} / 计划 ${rt.planned ?? 0}${rt.reason ? ` (${rt.reason})` : ""}`
+      );
+      const fViols = Array.isArray(rep.field_violations) ? rep.field_violations : [];
+      if (fViols.length > 0) {
+        lines.push(`  • ⛔ 字段保护/白名单违规（已阻断通过）:`);
+        for (const fv of fViols) {
+          lines.push(`    - ${fv.minimal_fix || fv.message}`);
+        }
+      }
+      if (unauth.length > 0) {
+        lines.push(`  • ⛔ 未授权影响范围（禁止判绿，未映射动作不视为已验证）:`);
+        for (const u of unauth) {
+          const ua = typeof u === "object" ? u : { anim_id: u, name: "", reason: "共享判定槽连带变动" };
+          lines.push(`    - #${ua.anim_id} ${ua.name || ""}：${ua.reason || "共享判定槽连带变动"}`);
+        }
+      }
+      const histAnims = Array.isArray(rep.historical_changed_anims) ? rep.historical_changed_anims : [];
+      if (histAnims.length > 0) {
+        lines.push(`  • 📜 历史修改保留项（相对原版已改、本轮未动，单列回归）: ${histAnims.map((a) => `#${a}`).join("、")}`);
+      }
+      const unverNotes = Array.isArray(rep.unverifiable_runtime_notes) ? rep.unverifiable_runtime_notes : [];
+      if (unverNotes.length > 0) {
+        lines.push(`  • ℹ️ 未单独实测项（仅核对配置）: ${unverNotes.join("；")}`);
+      }
+      if (rt.missing_case_ids && rt.missing_case_ids.length) {
+        lines.push(`  • ⛔ 缺失场景: ${rt.missing_case_ids.join(", ")}`);
+      }
+      if (rt.inconclusive_case_ids && rt.inconclusive_case_ids.length) {
+        lines.push(`  • ⚠️ 未证实场景: ${rt.inconclusive_case_ids.join(", ")}`);
+      }
+      if (Array.isArray(rep.moves) && rep.moves.length) {
+        lines.push("  • 逐场景实机结果:");
+        for (const mv of rep.moves) {
+          const st = mv.status || (mv.passed ? "pass" : "fail");
+          const icon = st === "pass" ? "✅" : (st === "inconclusive" || st === "not_run" ? "⚠️" : "❌");
+          const catTag = mv.category === "preserved_control" ? "[保留对照]" : (mv.category === "historical_preserved" ? "[历史保留回归]" : "[目标改动]");
+          const pSum = mv.player_summary ? ` → ${mv.player_summary}` : "";
+          const reason = mv.reason ? ` | 原因: ${mv.reason}` : "";
+          const calInfo = mv.calibrated_distance ? ` · 校准距:${mv.calibrated_distance}px` : "";
+          const bLbl = mv.baseline_label || "基准";
+          const dmgStr = mv.baseline_damage != null ? `实机扣血 ${bLbl}${mv.baseline_damage}→当前${mv.p2_damage ?? 0}` : `实机扣血:${mv.p2_damage ?? mv.p2_damage_dealt ?? 0}`;
+          const vanCfgTag = (mv.config_damage_diff?.vanilla != null && mv.config_damage_diff?.baseline != null && Number(mv.config_damage_diff.vanilla) !== Number(mv.config_damage_diff.baseline))
+            ? ` [累计原版 ${mv.config_damage_diff.vanilla}→${mv.config_damage_diff.current} (${mv.config_damage_diff.vanilla_delta >= 0 ? "+" : ""}${mv.config_damage_diff.vanilla_delta})]`
+            : "";
+          const cfgDmg = mv.config_damage_diff ? ` · 配置伤害 ${mv.config_damage_diff.baseline}→${mv.config_damage_diff.current} (${mv.config_damage_diff.delta >= 0 ? "+" : ""}${mv.config_damage_diff.delta})${vanCfgTag}` : "";
+          const alignNote = mv.timing_aligned_control
+            ? ` · 时序对齐复核(${(mv.timing_aligned_control.hit_timing_aligned ?? mv.timing_aligned_control.aligned) ? "已对齐" : "未对齐"}: 原版${mv.timing_aligned_control.aligned_baseline_damage ?? mv.timing_aligned_control.baseline_damage ?? "-"}→当前${mv.timing_aligned_control.aligned_candidate_damage ?? mv.timing_aligned_control.candidate_damage ?? "-"})`
+            : "";
+          lines.push(`    ${icon} ${catTag} [${mv.case_id || mv.skill_key || "?"}] ${mv.skill_name || mv.name || ""} (${mv.input || "-"}) — ${st} · ${dmgStr}${cfgDmg}${calInfo}${alignNote}${pSum}${reason}`);
+        }
+      }
+      if (rt.coverage && rt.coverage.covers_all_changes === false) {
+        lines.push(`  • ⚠️ 存在未覆盖/未映射的已修改动作（不可视为已验证）: ${(rt.coverage.uncovered_changed_anims || []).map((a) => "#" + a).join(", ")}`);
+      }
+      if (rep.honest_craft_hints && rep.honest_craft_hints.length) {
+        lines.push("  • 💡 工艺与手感建议:");
+        rep.honest_craft_hints.forEach((h) => lines.push("    - " + h));
+      }
+      panel.textContent = lines.join("\n");
+    }
+
+    // B03: Actionable next-step strip on failure / inconclusive (NEVER hides why it failed!)
+    if (actionsBar) {
+      if (!rep.ok && !stale) {
+        const isWarnOnly = rt.status === "inconclusive" && unauth.length === 0 && (rep.lint_error_count || 0) === 0;
+        const failedMove = (rep.moves || []).find((m) => (m.status || (m.passed ? "pass" : "fail")) !== "pass");
+        const headline = unauth.length > 0
+          ? `检测到 ${unauth.length} 个未授权连带改动动作（${unauth.map((u) => `#${typeof u === "object" ? u.anim_id : u}`).join("、")}），已阻断通过。`
+          : (failedMove?.reason || rt.reason || (cont.issues && cont.issues[0]) || "存在未通过或未证实的验收项，请查看下方逐项原因。");
+        actionsBar.classList.remove("hidden");
+        actionsBar.classList.toggle("warn", isWarnOnly);
+        const snapBtn = (state.snapshots && state.snapshots.length)
+          ? `<button type="button" id="btnAccRollbackLatest" class="btn btn-xs btn-ghost">⏪ 回退到上一快照</button>`
+          : "";
+        actionsBar.innerHTML = `
+          <div><strong>${isWarnOnly ? "⚠️ 验收存在未证实项" : "❌ 验收未通过"}</strong>（版本 ${rep.revision || state.revision || "-"}）：${headline}</div>
+          <div class="acc-actions-btns">
+            <button type="button" id="btnAccBuildRepairTask" class="btn btn-xs btn-primary">📋 生成定向修复任务（保留原始创作目标）</button>
+            ${snapBtn}
+            <button type="button" id="btnAccRetryRun" class="btn btn-xs btn-secondary">🔄 重新运行验收</button>
+          </div>
+        `;
+        if ($("btnAccRetryRun")) $("btnAccRetryRun").onclick = () => doAutoAcceptance();
+        if ($("btnAccRollbackLatest")) {
+          $("btnAccRollbackLatest").onclick = () => {
+            const latest = state.snapshots?.[0];
+            if (latest?.id) restoreSnapshotById(latest.id);
+          };
+        }
+        if ($("btnAccBuildRepairTask")) {
+          $("btnAccBuildRepairTask").onclick = () => {
+            const { repairGoal, preserve, isRepair, repairSpec } = buildAcceptanceRepairTask(rep);
+            window.__yyhOpenAgentPromptModal?.("continue", { goal: repairGoal, preserve, isRepair, repairSpec });
+            toast("📋 已根据失败原因生成定向修复任务（保留原始起点与创作目标，不会重复叠加增量）");
+          };
+        }
+      } else {
+        actionsBar.classList.add("hidden");
+        actionsBar.innerHTML = "";
+      }
+    }
+  }
+
+  async function doAutoAcceptance() {
+    if (!state.pid) return;
+    const reqPid = state.pid;
+    const reqSeq = ++state.accReqSeq;
+    try {
+      if (state.dirty || state.pixDirty) {
+        const saved = await saveProject();
+        if (!saved) return;
+      }
+      const reqRev = state.revision;
+      toast("⚡ 正在运行诚实分维验收（技术 + 内容完整性 + 实机场景）...", "ok");
+      const accIntent = buildConfirmedAcceptanceIntent();
+      const focusAidAcc = (accIntent && accIntent.target_anim_id != null)
+        ? Number(accIntent.target_anim_id)
+        : (state.animId ? Number(state.animId) : null);
+      const accBody = {
+        revision: reqRev,
+        scope: "auto",
+        focus_anim_id: focusAidAcc,
+      };
+      if (accIntent) accBody.acceptance_intent = accIntent;
+
+      const rawResp = await apiPostRaw(`/api/v1/projects/${encodeURIComponent(reqPid)}/auto-acceptance`, accBody);
+      // Guard against stale late response after project switch, edit/save, rollback, or newer run (R06 & B03)
+      if (state.pid !== reqPid || reqSeq !== state.accReqSeq) return;
+
+      const rep = rawResp.data;
+      const isStructuredReport = Boolean(
+        rawResp.ok
+        && rawResp.json_valid
+        && rep
+        && typeof rep === "object"
+        && (rep.technical || rep.runtime || Array.isArray(rep.moves) || rep.dimensions || rep.revision)
+      );
+
+      if (!isStructuredReport) {
+        const errRep = {
+          ok: false,
+          transport_error: true,
+          http_status: rawResp.status,
+          revision: state.revision || reqRev || "",
+          error_message: (rep && rep.error) ? String(rep.error) : `服务端返回 HTTP ${rawResp.status}（非结构化验收报告）`,
+        };
+        state.lastAcceptance = errRep;
+        state.lastBuild = { ok: false };
+        if ($("autoAcceptanceSheetWrap")) $("autoAcceptanceSheetWrap").classList.add("hidden");
+        renderAcceptanceSummary(errRep);
+        updateCreationStepper();
+        toast(`❌ 验收请求异常 (${rawResp.status ? `HTTP ${rawResp.status}` : "连接失败"})：${errRep.error_message}`, "err");
+        return;
+      }
+
+      if (reqRev && state.revision && rep.revision && rep.revision !== state.revision) {
+        rep.stale = true;
+        rep.ok = false;
+      }
+      state.lastAcceptance = rep;
+      renderAcceptanceSummary(rep);
+      refreshAnimComparison();
+      renderCoCreateCompareBrief();
+      const wrap = $("autoAcceptanceSheetWrap");
+      const img = $("imgAutoAccSheet");
+      const lnk = $("lnkAutoAccSheet");
+      if (wrap && img) {
+        if (rep.acceptance_sheet_url && !rep.stale && rep.runtime?.executed > 0) {
+          const url = `${rep.acceptance_sheet_url}?t=${Date.now()}`;
+          img.src = url;
+          if (lnk) lnk.href = url;
+          wrap.classList.remove("hidden");
+        } else {
+          wrap.classList.add("hidden");
+        }
+      }
+      state.lastBuild = { ok: Boolean(rep.ok) };
+      updateCreationStepper();
+      if (rep.ok) {
+        toast("✅ 技术、内容与实机场景全部通过！记得亲自上手试玩确认手感");
+      } else if (rep.runtime?.status === "not_run") {
+        toast("⚠️ 静态检查已跑完，但实机场景未运行，不可视为已验收", "err");
+      } else if (rep.runtime?.status === "inconclusive") {
+        toast("⚠️ 验收存在未证实项（请查看下方实机与配置证据）", "err");
+      } else {
+        const firstFail = (rep.unauthorized_changed_anims?.length)
+          ? `存在 ${rep.unauthorized_changed_anims.length} 个未授权连带改动动作`
+          : ((rep.moves || []).find((m) => (m.status || (m.passed ? "pass" : "fail")) !== "pass")?.reason || rep.runtime?.reason || "存在未通过项");
+        toast(`❌ 验收未通过：${firstFail}`, "err");
+      }
+    } catch (e) {
+      if (state.pid !== reqPid || reqSeq !== state.accReqSeq) return;
+      const errRep = {
+        ok: false,
+        transport_error: true,
+        http_status: 0,
+        revision: state.revision || "",
+        error_message: e?.message || "网络连接失败",
+      };
+      state.lastAcceptance = errRep;
+      state.lastBuild = { ok: false };
+      if ($("autoAcceptanceSheetWrap")) $("autoAcceptanceSheetWrap").classList.add("hidden");
+      renderAcceptanceSummary(errRep);
+      updateCreationStepper();
+      toast(`❌ 验收请求失败: ${errRep.error_message}`, "err");
+    }
+  }
+
+  async function doInstallModToLauncher(activate = false) {
+    if (!state.pid) return;
+    try {
+      if (state.dirty || state.pixDirty) {
+        const saved = await saveProject();
+        if (!saved) return;
+      }
+      const res = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/install-mod`, { activate: Boolean(activate) });
+      state.deliveryInfo = {
+        ...(state.deliveryInfo || {}),
+        exported: Boolean(state.deliveryInfo?.exported),
+        installed: Boolean(res.installed),
+        activated: Boolean(res.activated),
+        sha256: res.sha256 || "",
+        status: res.status || "",
+        revision: res.revision || state.revision || "",
+      };
+      if (state.reviewState) {
+        state.reviewState = {
+          ...state.reviewState,
+          delivery: { ...(state.reviewState.delivery || {}), ...state.deliveryInfo },
+          delivered_current_revision: Boolean(state.deliveryInfo.installed || state.deliveryInfo.activated || state.deliveryInfo.exported),
+        };
+      }
+      if ($("deliveryStatusLine")) {
+        const shaShort = res.sha256 ? String(res.sha256).slice(0, 14) : "-";
+        $("deliveryStatusLine").textContent = res.status === "copied_not_activated"
+          ? `⚠️ 已复制至 char_mods/${res.id}.yyhchar (SHA256:${shaShort}…)，但写入启用设置失败：${res.activation_error || res.error || "权限受限"}`
+          : (res.activated
+            ? `🚀 已安装并设为当前启用 Mod：char_mods/${res.id}.yyhchar (${res.size_kb} KB · SHA256:${shaShort}…)`
+            : `🧪 已安装试玩包：char_mods/${res.id}.yyhchar (${res.size_kb} KB · SHA256:${shaShort}… · 未切换当前启用 Mod)`);
+      }
+      if (state.lastAcceptance) renderAcceptanceSummary(state.lastAcceptance);
+      updateCreationStepper();
+      if (res.status === "copied_not_activated") {
+        toast(`⚠️ 包已复制到 char_mods/${res.id}.yyhchar，但启用设置写入失败`, "err");
+      } else if (res.activated) {
+        toast(`🚀 已安装并设为当前启用 Mod：char_mods/${res.id}.yyhchar (${res.size_kb} KB)！`);
+      } else {
+        toast(`🧪 已安装试玩包到 char_mods/${res.id}.yyhchar（未改动当前启用设置）`);
+      }
     } catch (e) {
       toast("安装到主启动器失败: " + e.message, "err");
     }
   }
+
+  // ===========================================================================
+  // v2.2 CO-CREATION STARTER HOME, SNAPSHOTS & 2-ROUND FEEDBACK WORKBENCH
+  // ===========================================================================
+  function setStudioViewMode(mode, persist = true) {
+    const m = mode === "editor" ? "editor" : "cocreate";
+    state.viewMode = m;
+    if ($("coCreateHome")) $("coCreateHome").classList.toggle("hidden", m !== "cocreate");
+    if ($("workspaceShell")) $("workspaceShell").classList.toggle("hidden", m === "cocreate");
+    if ($("btnToggleCoCreateView")) {
+      $("btnToggleCoCreateView").textContent = m === "cocreate" ? "🔧 专业编辑器" : "🏠 共创首页";
+    }
+    if (persist) {
+      try { localStorage.setItem("yyh_char_studio_view", m); } catch {}
+    }
+    if (m === "cocreate") renderCoCreateHome();
+    if (m === "editor") {
+      try { drawAnimCanvas(); } catch {}
+    }
+    updateCreationStepper();
+  }
+
+  const CC_FIGHTER_CATALOG = [
+    { slot: 3, slug: "yusuke", name_zh: "浦饭幽助", name_en: "Yusuke", aliases: ["浦饭幽助", "浦饭", "幽助", "yusuke"] },
+    { slot: 4, slug: "hiei", name_zh: "飞影", name_en: "Hiei", aliases: ["飞影", "hiei"] },
+    { slot: 1, slug: "kurama", name_zh: "藏马", name_en: "Kurama", aliases: ["藏马", "妖狐", "kurama"] },
+    { slot: 2, slug: "kuwabara", name_zh: "桑原和真", name_en: "Kuwabara", aliases: ["桑原和真", "桑原", "kuwabara"] },
+    { slot: 0, slug: "genkai", name_zh: "幻海", name_en: "Genkai", aliases: ["幻海", "genkai"] },
+    { slot: 5, slug: "sensui", name_zh: "仙水忍", name_en: "Sensui", aliases: ["仙水忍", "仙水", "sensui"] },
+    { slot: 10, slug: "toguro", name_zh: "户愚吕弟", name_en: "Younger Toguro", aliases: ["户愚吕弟", "户愚吕(弟)", "户愚吕", "toguro"] },
+    { slot: 6, slug: "jin", name_zh: "阵", name_en: "Jin", aliases: ["风使阵", "阵", "jin"] },
+    { slot: 7, slug: "itsuki", name_zh: "树", name_en: "Itsuki", aliases: ["暗扶树", "树", "itsuki"] },
+    { slot: 8, slug: "elder_toguro", name_zh: "户愚吕兄", name_en: "Elder Toguro", aliases: ["户愚吕兄", "户愚吕(兄)", "elder toguro"] },
+    { slot: 9, slug: "chu", name_zh: "酎", name_en: "Chu", aliases: ["醉拳酎", "酎", "chu"] },
+  ];
+
+  const CC_MOVE_SPECS = [
+    { anim_id: 130, input: "5A", name_zh: "站立重拳", name_en: "Standing Heavy Punch", aliases: ["站立重拳", "站立重攻击", "站重拳", "站重", "重拳", "5a", "standing heavy", "heavy punch"] },
+    { anim_id: 128, input: "5B", name_zh: "站立轻拳", name_en: "Standing Light Punch", aliases: ["站立轻拳", "站立轻攻击", "站轻拳", "站轻", "轻拳", "5b", "standing light", "light punch", "jab"] },
+    { anim_id: 134, input: "2A", name_zh: "蹲下重拳/重扫腿", name_en: "Crouching Heavy / Sweep", aliases: ["蹲重拳", "蹲下重拳", "蹲下重攻击", "蹲重", "下重", "蹲下重扫腿", "下扫腿", "2a", "crouching heavy", "crouch heavy", "sweep"] },
+    { anim_id: 132, input: "2B", name_zh: "蹲下轻拳", name_en: "Crouching Light", aliases: ["蹲轻拳", "蹲下轻拳", "蹲下轻攻击", "蹲轻", "下轻", "2b", "crouching light", "crouch light"] },
+    { anim_id: 131, input: "6A", name_zh: "前重踢/突进重击", name_en: "Forward Heavy Kick", aliases: ["前重踢", "前重拳", "前重", "6a", "forward heavy"] },
+    { anim_id: 129, input: "6B", name_zh: "近身二段重击", name_en: "Close Multi-Hit", aliases: ["近身二段", "二段重击", "6b", "forward light", "close multi"] },
+    { anim_id: 144, input: "jB", name_zh: "空中轻攻击", name_en: "Air Light Attack", aliases: ["空中轻", "跳轻", "jb", "air light"] },
+    { anim_id: 149, input: "jA", name_zh: "空中重攻击", name_en: "Air Heavy Attack", aliases: ["空中重", "跳重", "ja", "air heavy"] },
+    { anim_id: 184, input: "Throw", name_zh: "近身投技", name_en: "Throw", aliases: ["投技", "近身投技", "抓人", "摔技", "throw"] },
+  ];
+
+  function ccMatchMovesInText(text) {
+    const low = String(text || "").trim().toLowerCase();
+    if (!low) return [];
+    const foundIds = [];
+    for (const m of low.matchAll(/#(\d{1,3})\b/g)) {
+      const aid = parseInt(m[1], 10);
+      if (CC_MOVE_SPECS.some((s) => s.anim_id === aid) && !foundIds.includes(aid)) foundIds.push(aid);
+    }
+    const pairs = [];
+    for (const s of CC_MOVE_SPECS) {
+      for (const al of s.aliases) pairs.push([al.toLowerCase(), s.anim_id]);
+    }
+    pairs.sort((a, b) => b[0].length - a[0].length);
+    let masked = low;
+    for (const [al, aid] of pairs) {
+      if (al.length <= 2 && /^[a-z0-9]+$/.test(al)) {
+        const re = new RegExp(`(?<![a-z0-9])${al.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9])`, "g");
+        if (re.test(masked)) {
+          if (!foundIds.includes(aid)) foundIds.push(aid);
+          masked = masked.replace(re, " ".repeat(al.length));
+        }
+      } else if (masked.includes(al)) {
+        if (!foundIds.includes(aid)) foundIds.push(aid);
+        masked = masked.split(al).join(" ".repeat(al.length));
+      }
+    }
+    return foundIds.map((id) => CC_MOVE_SPECS.find((s) => s.anim_id === id)).filter(Boolean);
+  }
+
+  function ccMatchFightersInText(text) {
+    const low = String(text || "").trim().toLowerCase();
+    if (!low) return [];
+    const pairs = [];
+    for (const f of CC_FIGHTER_CATALOG) {
+      for (const al of f.aliases) pairs.push([al.toLowerCase(), f]);
+    }
+    pairs.sort((a, b) => b[0].length - a[0].length);
+    let masked = low;
+    const found = [];
+    const seen = new Set();
+    for (const [al, f] of pairs) {
+      if (masked.includes(al)) {
+        if (!seen.has(f.slot)) {
+          seen.add(f.slot);
+          found.push(f);
+        }
+        masked = masked.split(al).join(" ".repeat(al.length));
+      }
+    }
+    return found;
+  }
+
+  function ccMatchFighterInText(text) {
+    const list = ccMatchFightersInText(text);
+    return list.length ? list[0] : null;
+  }
+
+  const CC_ASPECT_LABELS = {
+    startup: "起手 / 前摇",
+    recovery: "收招 / 后摇",
+    active: "有效帧 / 持续判定",
+    damage: "伤害数值",
+    hitbox: "判定范围 / 攻击框",
+  };
+  const CC_PROTECT_MARKERS = [
+    "不要再改", "不要改", "不要动", "别再改", "别改", "别动",
+    "不改", "不动", "保持原样", "保持不变", "不变", "维持",
+    "现在刚好", "已经刚好", "刚好", "已经满意", "满意", "保留", "原样",
+    "don't touch", "do not touch", "don't change", "do not change",
+    "keep", "unchanged", "preserve", "already good", "leave untouched",
+  ];
+  const CC_ASPECT_KWS = {
+    startup: ["起手", "前摇", "出招快", "出招慢", "出招变快", "出招变慢", "出招速度", "出招缩短", "出招提前", "startup", "windup", "faster startup"],
+    recovery: ["收招", "后摇", "收不回来", "打空后", "早点防御", "恢复慢", "恢复快", "恢复时间", "恢复手感", "打空恢复", "收招恢复", "recovery", "endlag", "whiff recovery"],
+    active: ["有效帧", "持续帧", "攻击帧", "active frame", "active frames"],
+    damage: ["伤害", "攻击力", "扣血", "威力", "打人疼", "damage", "dmg"],
+    hitbox: ["判定范围", "判定框", "攻击框", "攻击范围", "范围", "手短", "打得更远", "距离", "hitbox", "reach", "range"],
+  };
+  const CC_ALL_FRAMES_PROTECT_KWS = [
+    "任何帧数", "所有帧数", "全部帧数", "全部帧", "所有帧", "任何帧",
+    "动作和帧数", "关键帧",
+    "不改帧数", "不要改帧数", "不要动帧数", "别改帧数", "别动帧数", "不动帧数",
+    "帧数不变", "帧数不动", "帧数保持不变", "帧数保持原样",
+    "不要改任何帧", "不要动任何帧", "别改任何帧", "别动任何帧",
+    "all frames", "any frames", "frames unchanged", "no frame changes",
+    "don't change frames", "do not change frames", "keep all frames",
+  ];
+  const CC_PROTECTED_FIELD_KWS = {
+    chip_stun: ["削血/眩晕", "削血和眩晕", "削血与眩晕", "削血", "眩晕", "磨血", "晕值", "chip_stun", "chip damage", "stun"],
+    hit_prop: ["命中属性", "击中属性", "打击属性", "hit_prop", "hit property"],
+    hit_flag: ["命中标志", "受击标志", "受击属性", "击飞属性", "hit_flag", "hit flag"],
+    attack_boxes: ["攻击框", "攻击判定框", "attack_box", "attack_boxes"],
+    hurtboxes: ["受击框", "被击框", "hurtbox", "hurtboxes"],
+    guard_boxes: ["防御框", "guard_box", "guard_boxes"],
+    pushbox: ["挤推框", "碰撞框", "pushbox"],
+    meta_slot: ["精灵帧槽", "精灵槽", "meta_slot"],
+    offset: ["位移偏移", "帧位移", "dx", "dy"],
+  };
+  const CC_STRICT_WL_GOAL_KWS = [
+    "只改", "只把", "仅改", "仅把", "只调", "仅调", "只动", "仅动",
+    "只增加", "只减少", "只提高", "只降低", "只加", "只减",
+    "only change", "only edit", "only modify", "only adjust",
+  ];
+  const CC_STRICT_WL_PRESERVE_KWS = [
+    "其他任何属性", "其余任何属性", "其它任何属性",
+    "其他属性", "其余属性", "其它属性",
+    "其他设置", "其余设置", "其它设置",
+    "其他参数", "其余参数", "其它参数",
+    "其他都不动", "其他不动", "其余不动", "其他不变", "其余不变",
+    "不要改其他", "别改其他", "不要动其他", "别动其他",
+    "all other", "nothing else", "other properties", "other attributes",
+  ];
+  const CC_TOTAL_DURATION_INVARIANT_KWS = [
+    "总时长不变", "总帧数不变", "总时长保持不变", "总帧数保持不变",
+    "总长不变", "总时长维持不变", "总帧不变", "总时长不变动", "整体时长不变",
+    "total duration unchanged", "total frames unchanged", "same total duration", "same total frames",
+  ];
+  const CC_RUNTIME_HP_MODE_KWS = ["实机扣血", "实战扣血", "实际扣血", "命中扣血", "游戏里扣血", "runtime hp", "hp drop"];
+  const CC_UNSUPPORTED_SKILL_KWS = ["霸体", "无敌帧", "无敌", "瞬移", "分身", "当身", "弹反", "时间暂停", "时停", "新必杀", "加一招", "加个必杀", "加新招", "新增招式", "飞行道具", "发波", "super armor", "teleport", "counter stance", "time stop"];
+  const CC_UNSUPPORTED_ART_KWS = ["高清贴图", "换贴图", "重画贴图", "换服装", "穿外套", "长外套", "换装", "皮肤", "换皮", "hd skin", "reskin", "outfit"];
+  const CC_CN_DIGITS = { "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9 };
+
+  function ccParseSmallNumber(tok) {
+    if (tok == null) return null;
+    const s = String(tok).trim();
+    if (!s) return null;
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    if (CC_CN_DIGITS[s] != null) return CC_CN_DIGITS[s];
+    if (s === "十") return 10;
+    if (s.includes("十")) {
+      const [l, r] = s.split("十", 2);
+      const tens = l ? CC_CN_DIGITS[l] : 1;
+      const ones = r ? CC_CN_DIGITS[r] : 0;
+      if (tens != null && ones != null) return tens * 10 + ones;
+    }
+    return null;
+  }
+
+  function ccClauseProtectsAllFrames(low, detectedAsps) {
+    if (CC_ALL_FRAMES_PROTECT_KWS.some((k) => low.includes(k))) return true;
+    const hasSpecificPhase = detectedAsps.some((a) => ["startup", "active", "recovery"].includes(a));
+    if (!hasSpecificPhase && (low.includes("帧数") || low.includes("frames"))) return true;
+    return false;
+  }
+
+  function ccDetectProtectedFields(low) {
+    const out = [];
+    for (const [fk, kws] of Object.entries(CC_PROTECTED_FIELD_KWS)) {
+      if (kws.some((k) => low.includes(k))) out.push(fk);
+    }
+    return out;
+  }
+
+  function ccStripNonValueNumbers(low) {
+    return low
+      .replace(/#\d+\b/g, " ")
+      .replace(/\b(?:[1-9][abc]|j[abc]|68000|[12]p|v\d+|r\d+(?:-[0-9a-f]+)?)\b/g, " ")
+      .replace(/第[一二三四五六七八九十\d]+[轮版回次招帧个]/g, " ");
+  }
+
+  function ccExtractChangeDelta(clause, aspect) {
+    const raw = String(clause || "").trim();
+    const low = raw.toLowerCase();
+    const unit = aspect === "damage" ? "点" : (["startup", "recovery", "active"].includes(aspect) ? "帧" : "");
+    const numPat = "(\\d+|[零一二两三四五六七八九十]+)";
+
+    // 0. Guard FIRST against fractional / approximate / percentage / multiplier numeric expressions (R5-06)
+    const cleaned0 = ccStripNonValueNumbers(low);
+    const hasApproxOrFrac = /\d+\.\d+/.test(cleaned0)
+      || ["点半", "帧半", "差不多", "大概", "大约", "左右", "翻倍", "双倍", "减半", "一半", "百分", "%"].some((k) => cleaned0.includes(k));
+    const hasAnyNum0 = /\d/.test(cleaned0)
+      || /[一二两三四五六七八九十]+(?:点|帧|%|倍|半)/.test(cleaned0)
+      || ["翻倍", "双倍", "减半", "一半"].some((k) => cleaned0.includes(k));
+    if (hasApproxOrFrac && hasAnyNum0) {
+      return {
+        aspect,
+        value_mode: "unparsed_numeric",
+        expected_start_value: null,
+        target_value: null,
+        direction: "",
+        amount: null,
+        unit,
+        signed_delta: null,
+        explicit_numeric_intent: true,
+        numeric_parse_ok: false,
+        clause: raw,
+      };
+    }
+
+    // 1. Absolute range: "从 16 改成 18" / "from 16 to 18"
+    const mRange = raw.match(new RegExp(`(?:从|由)\\s*${numPat}\\s*(?:点|伤害|帧|f\\b)?\\s*(?:改成|改到|改为|调成|调到|调为|变成|变为|设为|设定为|提到|升到|降到|减到|加到|到|至|->|→)\\s*${numPat}\\s*(?:点|伤害|帧|f\\b)?`, "i"))
+      || low.match(/\bfrom\s+(\d+)\s*(?:pts?|f|frames?)?\s*(?:to|->)\s*(\d+)\b/i);
+    if (mRange) {
+      const vFrom = ccParseSmallNumber(mRange[1]);
+      const vTo = ccParseSmallNumber(mRange[2]);
+      if (vFrom != null && vTo != null) {
+        const sd = vTo - vFrom;
+        const direction = sd > 0 ? "increase" : (sd < 0 ? "decrease" : "unchanged");
+        return {
+          aspect,
+          value_mode: "absolute",
+          expected_start_value: vFrom,
+          target_value: vTo,
+          direction,
+          amount: Math.abs(sd),
+          unit,
+          signed_delta: sd,
+          explicit_numeric_intent: true,
+          numeric_parse_ok: true,
+          clause: raw,
+        };
+      }
+    }
+
+    // 2. Absolute target without explicit start: "改到 18" / "调为 18" / "改成 18" / "设为 18"
+    const mAbs = raw.match(new RegExp(`(?:改成|改到|改为|调成|调到|调为|变成|变为|设为|设定为|提到|升到|降到|减到|加到)\\s*${numPat}\\s*(?:点|伤害|帧|f\\b)?`, "i"))
+      || low.match(/\b(?:set|change|adjust|make)\b[^0-9]{0,24}\bto\s+(\d+)\b/i);
+    if (mAbs) {
+      const vTo = ccParseSmallNumber(mAbs[1]);
+      if (vTo != null) {
+        return {
+          aspect,
+          value_mode: "absolute",
+          expected_start_value: null,
+          target_value: vTo,
+          direction: "set",
+          amount: null,
+          unit,
+          signed_delta: null,
+          explicit_numeric_intent: true,
+          numeric_parse_ok: true,
+          clause: raw,
+        };
+      }
+    }
+
+    // 3. Relative delta ("加两点" / "再加一点" / "快两帧" / "减两点")
+    let direction = "";
+    let amount = null;
+    if (aspect === "damage") {
+      const mDec = raw.match(new RegExp(`(?:再减|减低|减少|降低|削弱|削减|下调|减|少|扣|降|-)\\s*${numPat}?\\s*(?:点|伤害)?`))
+        || low.match(/(?:decrease|reduce|minus|less|lower)\s*(\d+)?/);
+      const mInc = raw.match(new RegExp(`(?:再加|增加|提高|提升|加上|加强|上涨|加|多|增|涨|\\+)\\s*${numPat}?\\s*(?:点|伤害)?`))
+        || low.match(/(?:increase|plus|add|more|higher|buff)\s*(\d+)?/);
+      if (mDec && (!mInc || raw.indexOf(mDec[0]) <= raw.indexOf(mInc[0]))) {
+        direction = "decrease";
+        amount = ccParseSmallNumber(mDec[1]);
+      } else if (mInc) {
+        direction = "increase";
+        amount = ccParseSmallNumber(mInc[1]);
+      }
+      if (direction && amount == null) {
+        const mNum = raw.match(new RegExp(`${numPat}\\s*点`));
+        if (mNum) amount = ccParseSmallNumber(mNum[1]);
+      }
+    } else if (["startup", "recovery", "active"].includes(aspect)) {
+      const mShort = raw.match(new RegExp(`(?:再减|再快|缩短|减少|变快|提前|快|少|减|早|-)\\s*${numPat}?\\s*(?:帧|f\\b)?`, "i"))
+        || low.match(/(?:faster|shorter|reduce|minus|less|earlier)\s*(\d+)?/);
+      const mLong = raw.match(new RegExp(`(?:再加|再慢|延长|增加|拉长|变慢|慢|多|加|晚|\\+)\\s*${numPat}?\\s*(?:帧|f\\b)?`, "i"))
+        || low.match(/(?:slower|longer|increase|plus|add|more|later)\s*(\d+)?/);
+      if (mShort && (!mLong || raw.indexOf(mShort[0]) <= raw.indexOf(mLong[0]))) {
+        direction = "decrease";
+        amount = ccParseSmallNumber(mShort[1]);
+      } else if (mLong) {
+        direction = "increase";
+        amount = ccParseSmallNumber(mLong[1]);
+      }
+      if (direction && amount == null) {
+        const mNum = raw.match(new RegExp(`${numPat}\\s*(?:帧|f\\b)`, "i"));
+        if (mNum) amount = ccParseSmallNumber(mNum[1]);
+      }
+    } else if (aspect === "hitbox") {
+      if (/(?:扩大|变大|加长|更远|拉长|大|远|increase|bigger|wider|longer)/.test(low)) direction = "increase";
+      else if (/(?:缩小|变小|缩短|变短|小|短|shrink|smaller|shorter)/.test(low)) direction = "decrease";
+    }
+    const signedDelta = (amount != null && direction)
+      ? (direction === "decrease" ? -amount : amount)
+      : null;
+    if (signedDelta != null) {
+      return {
+        aspect,
+        value_mode: "relative",
+        expected_start_value: null,
+        target_value: null,
+        direction,
+        amount,
+        unit,
+        signed_delta: signedDelta,
+        explicit_numeric_intent: true,
+        numeric_parse_ok: true,
+        clause: raw,
+      };
+    }
+
+    // 4. Guard: explicit numeric wording that failed to parse into concrete numbers (R5-06)
+    const cleaned = ccStripNonValueNumbers(low);
+    const hasUnparsedNum = /\d+(?:\.\d+)?/.test(cleaned)
+      || /[一二两三四五六七八九十]+(?:点|帧|%|倍|半)/.test(cleaned)
+      || ["翻倍", "双倍", "减半", "一半", "百分", "%", "点半", "帧半", "倍"].some((k) => cleaned.includes(k));
+    return {
+      aspect,
+      value_mode: hasUnparsedNum ? "unparsed_numeric" : (direction ? "direction_only" : ""),
+      expected_start_value: null,
+      target_value: null,
+      direction,
+      amount: null,
+      unit,
+      signed_delta: null,
+      explicit_numeric_intent: hasUnparsedNum,
+      numeric_parse_ok: !hasUnparsedNum,
+      clause: raw,
+    };
+  }
+
+  function ccFormatActionShort(act, moveStats = null, frozenBaseStats = null, mode = "") {
+    if (act.aspect === "damage" && mode === "runtime_hp_drop") {
+      const start = act.expected_start_value != null ? `${act.expected_start_value} → ` : "";
+      const target = act.target_value ?? (act.signed_delta == null ? "待确认" : `${act.signed_delta > 0 ? "+" : ""}${act.signed_delta}`);
+      return `实机扣血目标 ${start}${target} 点（同条件命中复验）`;
+    }
+    const lbl = CC_ASPECT_LABELS[act.aspect] || act.aspect;
+    const rawU = act.unit || "";
+    const u = rawU === "damage" ? "点" : (rawU === "frames" ? "帧" : rawU);
+    const liveV = moveStats && moveStats[act.aspect] != null ? Number(moveStats[act.aspect]) : null;
+    const baseV = (frozenBaseStats && frozenBaseStats[act.aspect] != null) ? Number(frozenBaseStats[act.aspect]) : liveV;
+    const vanV = (frozenBaseStats && frozenBaseStats[`vanilla_${act.aspect}`] != null)
+      ? Number(frozenBaseStats[`vanilla_${act.aspect}`])
+      : ((moveStats && moveStats[`vanilla_${act.aspect}`] != null) ? Number(moveStats[`vanilla_${act.aspect}`]) : null);
+    const vanTag = (vanV != null && baseV != null && vanV !== baseV) ? `，原版 ${vanV}${u}` : "";
+    const editedTag = (frozenBaseStats && baseV != null && liveV != null && liveV !== baseV) ? `，当前 ${liveV}${u}` : "";
+
+    if (act.target_value != null) {
+      if (baseV != null) {
+        const d = act.target_value - baseV;
+        const dStr = d > 0 ? `+${d}` : String(d);
+        return editedTag
+          ? `${lbl} (本轮起点 ${baseV} → 目标 ${act.target_value}${u}${editedTag}${vanTag})`
+          : `${lbl} (这次从 ${baseV} 改到 ${act.target_value}${u} [${dStr}${u}]${vanTag})`;
+      }
+      if (act.expected_start_value != null) {
+        return `${lbl} (${act.expected_start_value} → ${act.target_value}${u})`;
+      }
+      return `${lbl} (目标 ${act.target_value}${u})`;
+    }
+    if (act.explicit_numeric_intent && act.numeric_parse_ok === false) {
+      return `${lbl} (数值目标待澄清)`;
+    }
+    if (act.signed_delta != null) {
+      const sign = act.signed_delta > 0 ? `+${act.signed_delta}` : String(act.signed_delta);
+      if (baseV != null) {
+        const tgt = baseV + act.signed_delta;
+        return editedTag
+          ? `${lbl} (本轮起点 ${baseV} → 目标 ${tgt}${u}${editedTag}${vanTag})`
+          : `${lbl} (这次从 ${baseV} 改到 ${tgt}${u} [${sign}${u}]${vanTag})`;
+      }
+      return `${lbl} (${sign}${u})`;
+    }
+    if (act.direction === "decrease") return `${lbl} (缩短/减少)`;
+    if (act.direction === "increase") return `${lbl} (延长/增加)`;
+    return lbl;
+  }
+
+  function ccSplitClauses(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return [];
+    const out = [];
+    for (const p of raw.split(/[，,。.;；!\n]+/)) {
+      const tp = p.trim();
+      if (!tp) continue;
+      for (const s1 of tp.split(/(?:但是|不过|但|而)/)) {
+        const ts1 = s1.trim();
+        if (!ts1) continue;
+        for (const s2 of ts1.split(/(?=(?:不要再改|不要改|不要动|别再改|别改|别动)[^，,。.;；!\n]*(?:起手|前摇|收招|后摇|伤害|攻击力|判定|有效帧|帧|削血|眩晕|命中属性))/)) {
+          const ts2 = s2.trim();
+          if (ts2) out.push(ts2);
+        }
+      }
+    }
+    return out;
+  }
+
+  function ccDetectAspectsInClause(low) {
+    const out = [];
+    for (const [asp, kws] of Object.entries(CC_ASPECT_KWS)) {
+      if (kws.some((k) => low.includes(k))) out.push(asp);
+    }
+    return out;
+  }
+
+  function ccParseModificationSpec(goal, preserve = "", explicitAspect = "") {
+    const targetAspects = [];
+    const protectedAspects = [];
+    const protectedFields = [];
+    const actions = [];
+    const addUniq = (arr, v) => { if (v && !arr.includes(v)) arr.push(v); };
+    let unsupportedReason = "";
+    let suggestedRoute = "";
+    let lastMentioned = [];
+    let totalFramesUnchanged = false;
+    let framesUnchanged = false;
+    const goalLowAll = String(goal || "").toLowerCase();
+    const preserveLowAll = String(preserve || "").toLowerCase();
+    const damageTargetMode = CC_RUNTIME_HP_MODE_KWS.some((k) => goalLowAll.includes(k))
+      ? "runtime_hp_drop"
+      : (/配置伤害|编辑器伤害|config damage|attack_hdr\.damage/.test(goalLowAll)
+        ? "config_damage" : (state.damageTargetMode || "config_damage"));
+
+    function mergeAction(act) {
+      const idx = actions.findIndex((x) => x.aspect === act.aspect);
+      if (idx >= 0) {
+        const ex = actions[idx];
+        if (act.target_value != null && ex.target_value == null) {
+          ex.target_value = act.target_value;
+          ex.value_mode = "absolute";
+          ex.explicit_numeric_intent = true;
+          ex.numeric_parse_ok = true;
+        }
+        if (act.expected_start_value != null && ex.expected_start_value == null) ex.expected_start_value = act.expected_start_value;
+        if (act.direction && !ex.direction) ex.direction = act.direction;
+        if (act.amount != null && ex.amount == null) ex.amount = act.amount;
+        if (act.signed_delta != null && ex.signed_delta == null) ex.signed_delta = act.signed_delta;
+        if (ex.amount != null && ex.direction && ex.signed_delta == null) ex.signed_delta = ex.direction === "decrease" ? -ex.amount : ex.amount;
+        if (act.explicit_numeric_intent && act.numeric_parse_ok === false && ex.target_value == null && ex.signed_delta == null) {
+          ex.explicit_numeric_intent = true;
+          ex.numeric_parse_ok = false;
+        }
+      } else {
+        actions.push(act);
+      }
+    }
+
+    for (const cl of ccSplitClauses(goal)) {
+      const low = cl.toLowerCase();
+      const isTotalInv = CC_TOTAL_DURATION_INVARIANT_KWS.some((k) => low.includes(k));
+      if (isTotalInv) totalFramesUnchanged = true;
+      const asps = ccDetectAspectsInClause(low);
+      const pFields = ccDetectProtectedFields(low);
+      if (isTotalInv && !asps.length) continue;
+
+      const isProtect = !isTotalInv && CC_PROTECT_MARKERS.some((m) => low.includes(m));
+      if (isProtect) {
+        asps.forEach((a) => addUniq(protectedAspects, a));
+        pFields.forEach((f) => addUniq(protectedFields, f));
+        const protAllFrames = ccClauseProtectsAllFrames(low, asps);
+        if (protAllFrames) {
+          framesUnchanged = true;
+          ["frames", "startup", "active", "recovery"].forEach((a) => addUniq(protectedAspects, a));
+        }
+        if (!asps.length && !pFields.length && !protAllFrames && lastMentioned.length && ["不要再改", "不要改", "不要动", "别改", "别动", "保持原样", "保持不变"].some((m) => low.includes(m))) {
+          lastMentioned.forEach((a) => addUniq(protectedAspects, a));
+        }
+        continue;
+      }
+      if (asps.length) {
+        lastMentioned = [...asps];
+        for (const a of asps) {
+          addUniq(targetAspects, a);
+          mergeAction(ccExtractChangeDelta(cl, a));
+        }
+      } else if (lastMentioned.length) {
+        const prevAsp = lastMentioned[lastMentioned.length - 1];
+        const followAct = ccExtractChangeDelta(cl, prevAsp);
+        if (followAct.direction || followAct.amount != null || followAct.target_value != null || (followAct.explicit_numeric_intent && followAct.numeric_parse_ok === false)) {
+          mergeAction(followAct);
+        }
+      }
+      if (!unsupportedReason) {
+        if (CC_UNSUPPORTED_ART_KWS.some((k) => low.includes(k))) {
+          unsupportedReason = "该需求属于角色外观/服装换皮，请切到【换外观（高清工坊）】路线完成，不会误改招式帧数。";
+          suggestedRoute = "hd_skin";
+        } else if (CC_UNSUPPORTED_SKILL_KWS.some((k) => low.includes(k))) {
+          unsupportedReason = "该需求涉及新增招式或特殊战斗机制（如霸体/弹反/瞬移/新必杀），不属于纯招式微调范围，请切到【改原版技能 / Skill-Forge】或【做新角色】。";
+          suggestedRoute = "vanilla_skill_mod";
+        }
+      }
+    }
+    for (const cl of ccSplitClauses(preserve)) {
+      const low = cl.toLowerCase();
+      if (CC_TOTAL_DURATION_INVARIANT_KWS.some((k) => low.includes(k))) {
+        totalFramesUnchanged = true;
+        continue;
+      }
+      const pAsps = ccDetectAspectsInClause(low);
+      pAsps.forEach((a) => addUniq(protectedAspects, a));
+      ccDetectProtectedFields(low).forEach((f) => addUniq(protectedFields, f));
+      if (ccClauseProtectsAllFrames(low, pAsps)) {
+        framesUnchanged = true;
+        ["frames", "startup", "active", "recovery"].forEach((a) => addUniq(protectedAspects, a));
+      }
+    }
+    const expA = String(explicitAspect || "").trim().toLowerCase();
+    if (expA && CC_ASPECT_LABELS[expA] && !targetAspects.length) {
+      addUniq(targetAspects, expA);
+      actions.push(ccExtractChangeDelta(goal, expA));
+    }
+    const aspectConflicts = [];
+    for (const a of targetAspects) {
+      if (protectedAspects.includes(a)) addUniq(aspectConflicts, a);
+      else if (["startup", "active", "recovery"].includes(a) && protectedAspects.includes("frames")) addUniq(aspectConflicts, a);
+    }
+    const strictFieldWhitelist = CC_STRICT_WL_GOAL_KWS.some((k) => goalLowAll.includes(k))
+      || CC_STRICT_WL_PRESERVE_KWS.some((k) => preserveLowAll.includes(k));
+    const preserveDamage = !targetAspects.includes("damage");
+    const effFramesUnchanged = framesUnchanged || protectedAspects.includes("frames") || (
+      targetAspects.length > 0
+      && !targetAspects.some((a) => ["startup", "active", "recovery"].includes(a))
+      && (strictFieldWhitelist || protectedAspects.length > 0)
+    );
+    const needsNumericClarification = actions.some((a) => Boolean(a.explicit_numeric_intent) && a.numeric_parse_ok === false);
+    return {
+      target_aspects: targetAspects,
+      primary_aspect: targetAspects[0] || "",
+      protected_aspects: protectedAspects,
+      protected_fields: protectedFields,
+      strict_field_whitelist: strictFieldWhitelist,
+      needs_numeric_clarification: needsNumericClarification,
+      actions,
+      is_multi_aspect: actions.length > 1,
+      constraints: {
+        total_frames_unchanged: totalFramesUnchanged,
+        frames_unchanged: effFramesUnchanged,
+        preserve_damage: preserveDamage,
+        strict_field_whitelist: strictFieldWhitelist,
+      },
+      damage_target_mode: damageTargetMode,
+      aspect_conflicts: aspectConflicts,
+      unsupported_in_route: Boolean(unsupportedReason && !targetAspects.length),
+      unsupported_reason: !targetAspects.length ? unsupportedReason : "",
+      suggested_route: !targetAspects.length ? suggestedRoute : "",
+    };
+  }
+
+  const CC_APPROVED_ASPECT_TAGS = {
+    recovery: ["收招", "后摇", "recovery"],
+    startup: ["起手", "前摇", "startup"],
+    active: ["有效帧", "持续帧", "active"],
+    damage: ["伤害", "攻击力", "damage"],
+    hitbox: ["判定", "攻击框", "hitbox"],
+  };
+
+  function findConflictingApprovedItems(animId, targetAspects) {
+    const approved = Array.isArray(state.reviewState?.approved_items) ? state.reviewState.approved_items : [];
+    if (!approved.length || !Array.isArray(targetAspects) || !targetAspects.length) return [];
+    const aidStr = animId != null && String(animId).trim() !== "" ? String(animId).trim() : "";
+    const out = [];
+    for (const raw of approved) {
+      const txt = String(raw || "").trim();
+      if (!txt) continue;
+      // Scope check: if approved item explicitly names another #anim_id, skip it!
+      const mAid = txt.match(/#(\d{1,3})\b/);
+      if (aidStr && mAid && mAid[1] !== aidStr) continue;
+      const low = txt.toLowerCase();
+      let matchedAspect = "";
+      let mentionsAnySpecificAspect = false;
+      for (const [asp, kws] of Object.entries(CC_APPROVED_ASPECT_TAGS)) {
+        if (kws.some((k) => low.includes(k))) {
+          mentionsAnySpecificAspect = true;
+          if (targetAspects.includes(asp)) matchedAspect = asp;
+        }
+      }
+      const wholeMoveCurrentlyApproved = Boolean(state.reviewState?.status === "approved" && !state.reviewState?.stale_approval);
+      if (matchedAspect || (wholeMoveCurrentlyApproved && !mentionsAnySpecificAspect && mAid && aidStr && mAid[1] === aidStr)) {
+        out.push({ item: txt, aspect: matchedAspect || targetAspects[0] });
+      }
+    }
+    return out;
+  }
+
+  function stripAspectFromPreserveText(preserveText, aspects) {
+    const raw = String(preserveText || "").trim();
+    if (!raw || !Array.isArray(aspects) || !aspects.length) return raw;
+    const kwSet = [];
+    for (const a of aspects) {
+      for (const k of (CC_APPROVED_ASPECT_TAGS[a] || [])) kwSet.push(k);
+    }
+    const kept = raw.split(/[，,。.;；]+/).map((s) => s.trim()).filter(Boolean).filter((seg) => {
+      const low = seg.toLowerCase();
+      return !kwSet.some((k) => low.includes(k));
+    });
+    return kept.join("，");
+  }
+
+  async function persistApprovedItemsUpdate(remainingApproved) {
+    if (!state.pid || state.isExample) return;
+    try {
+      const res = await apiPostRaw(`/api/v1/projects/${encodeURIComponent(state.pid)}/review/feedback`, {
+        verdict: state.reviewState?.status || "needs_changes",
+        comment: "玩家确认解除旧认可项，改为允许重新调整",
+        anim_id: state.animId ? Number(state.animId) : null,
+        approved_items: remainingApproved,
+      });
+      if (res.ok && res.data?.review) {
+        state.reviewState = res.data.review;
+      } else if (state.reviewState) {
+        state.reviewState = { ...state.reviewState, approved_items: remainingApproved };
+      }
+    } catch {
+      if (state.reviewState) {
+        state.reviewState = { ...state.reviewState, approved_items: remainingApproved };
+      }
+    }
+  }
+
+  function populateCoCreateFighterSelect() {
+    const sel = $("ccTargetFighter");
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">-- 选角色 --</option>`;
+    for (const f of CC_FIGHTER_CATALOG) {
+      const opt = document.createElement("option");
+      opt.value = String(f.slot);
+      opt.textContent = `${f.name_zh} (${f.name_en})`;
+      sel.appendChild(opt);
+    }
+    if (prev !== "") sel.value = prev;
+  }
+
+  function getHostServiceInfo(studioKey) {
+    const hs = window.__yyhHostServices;
+    if (hs && hs[studioKey] && hs[studioKey].url) {
+      return { running: Boolean(hs[studioKey].running), url: String(hs[studioKey].url).replace(/\/+$/, ""), port: hs[studioKey].port || null };
+    }
+    if (studioKey === "character") {
+      return { running: true, url: window.location.origin, port: Number(window.location.port) || 19940 };
+    }
+    return { running: false, url: "", port: null };
+  }
+
+  function resolveCurrentTargetState(overrideInputs = null) {
+    const goal = overrideInputs && overrideInputs.goal !== undefined
+      ? String(overrideInputs.goal || "").trim()
+      : ($("ccGoalInput")?.value || "").trim();
+    const preserve = overrideInputs && overrideInputs.preserve !== undefined
+      ? String(overrideInputs.preserve || "").trim()
+      : ($("ccPreserveInput")?.value || "").trim();
+    const fromModal = Boolean(overrideInputs && overrideInputs.fromModal);
+    const goalMoves = ccMatchMovesInText(goal);
+    const forbiddenMoves = ccMatchMovesInText(preserve);
+    const forbiddenIds = forbiddenMoves.map((m) => m.anim_id);
+
+    const editSpec = ccParseModificationSpec(goal, preserve, state.aspectUserPicked ? state.targetAspect : "");
+    const aspect = editSpec.primary_aspect || "";
+
+    const projFighter = (state.pid && !state.isExample && state.proj?.project_kind === "vanilla_mod" && state.proj?.vanilla_slot != null)
+      ? (CC_FIGHTER_CATALOG.find((f) => String(f.slot) === String(state.proj.vanilla_slot)) || null)
+      : null;
+
+    const goalFighter = ccMatchFighterInText(goal);
+    const forbiddenFighters = ccMatchFightersInText(preserve);
+    const forbiddenFighterSlots = forbiddenFighters.map((f) => f.slot);
+
+    let fighter = goalFighter;
+    if (!fighter && state.targetFighterSlot !== null && state.targetFighterSlot !== "") {
+      fighter = CC_FIGHTER_CATALOG.find((f) => String(f.slot) === String(state.targetFighterSlot)) || null;
+    }
+    if (!fighter && projFighter) {
+      fighter = projFighter;
+    }
+
+    const curAidStr = state.targetMoveId || (state.pid ? String(state.animId || "") : "");
+    const curAid = /^\d+$/.test(curAidStr) ? parseInt(curAidStr, 10) : null;
+    const curMove = curAid !== null ? (CC_MOVE_SPECS.find((m) => m.anim_id === curAid) || null) : null;
+
+    const gLow = goal.toLowerCase();
+    const vagueAttack = !goalMoves.length && ["出拳", "打人", "普攻", "攻击", "出招", "拳", "脚", "punch", "attack", "kick"].some((k) => gLow.includes(k));
+
+    let res = null;
+    // PRIORITY 0 (A1): Fighter ↔ Open Project Mismatch OR Open Project's Fighter is Forbidden in Preserve!
+    if (projFighter) {
+      const targetMismatch = Boolean(fighter && fighter.slot !== projFighter.slot);
+      const projForbidden = forbiddenFighterSlots.includes(projFighter.slot);
+      if (targetMismatch || projForbidden) {
+        const reqM = goalMoves.length === 1 ? goalMoves[0] : null;
+        const tName = (fighter && fighter.slot !== projFighter.slot) ? fighter.name_zh : "目标角色";
+        const mSuffix = reqM ? `的${reqM.name_zh}（${reqM.input}）` : "";
+        const q = targetMismatch
+          ? `当前打开的是「${projFighter.name_zh}」（${state.pid}）工程，但你想改的是「${tName}」${mSuffix}。请先为「${tName}」新建微调草稿或切换到其已有工程，确认前不会改动${projFighter.name_zh}。`
+          : `你要求保留「${projFighter.name_zh}」不动，但当前打开的正是「${projFighter.name_zh}」（${state.pid}）工程。请先新建或切换到其他角色工程。`;
+        res = {
+          status: "conflict",
+          conflict_kind: "fighter_project_mismatch",
+          writable: false,
+          fighter,
+          project_fighter: projFighter,
+          forbidden_fighter_slots: forbiddenFighterSlots,
+          current_move: curMove,
+          requested_move: reqM,
+          resolved_move: null,
+          forbidden_anim_ids: forbiddenIds,
+          aspect,
+          edit_spec: editSpec,
+          question: q,
+          candidates: reqM ? [reqM] : [],
+        };
+      }
+    }
+    // PRIORITY 1 (A1): Same-Move Self-Contradiction (goal edits move X AND preserve forbids move X!)
+    if (!res) {
+      const contra = goalMoves.find((m) => forbiddenIds.includes(m.anim_id));
+      if (contra) {
+        res = {
+          status: "conflict",
+          conflict_kind: "same_move_contradiction",
+          writable: false,
+          fighter,
+          project_fighter: projFighter,
+          forbidden_fighter_slots: forbiddenFighterSlots,
+          current_move: contra,
+          requested_move: null,
+          resolved_move: null,
+          forbidden_anim_ids: forbiddenIds,
+          aspect,
+          edit_spec: editSpec,
+          question: `本轮想改的招式（${contra.name_zh} ${contra.input}）与「不要动」里的限制互相矛盾。请先明确到底改哪一招，确认前不会生成写入指令。`,
+          candidates: CC_MOVE_SPECS.filter((m) => [128, 130, 134, 131].includes(m.anim_id) && !forbiddenIds.includes(m.anim_id)),
+        };
+      }
+    }
+    // PRIORITY 2 (A2): Aspect Self-Contradiction
+    if (!res && editSpec.aspect_conflicts.length) {
+      const ca = editSpec.aspect_conflicts[0];
+      const caLbl = CC_ASPECT_LABELS[ca] || ca;
+      const reqM = goalMoves.length === 1 ? goalMoves[0] : curMove;
+      res = {
+        status: "conflict",
+        conflict_kind: "aspect_contradiction",
+        writable: false,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: curMove,
+        requested_move: reqM,
+        resolved_move: null,
+        forbidden_anim_ids: forbiddenIds,
+        aspect,
+        edit_spec: editSpec,
+        question: `本轮要求修改「${caLbl}」，但保留项同时禁止改动「${caLbl}」。请先消除矛盾再生成写入任务。`,
+        candidates: reqM ? [reqM] : [],
+      };
+    }
+    // PRIORITY 2.5 (R5-06): Unparsed explicit numeric target OR start-value mismatch vs current project!
+    if (!res && editSpec.needs_numeric_clarification) {
+      const reqM = goalMoves.length === 1 ? goalMoves[0] : curMove;
+      res = {
+        status: "conflict",
+        conflict_kind: "numeric_clarification_required",
+        writable: false,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: curMove,
+        requested_move: reqM,
+        resolved_move: null,
+        forbidden_anim_ids: forbiddenIds,
+        aspect,
+        edit_spec: editSpec,
+        question: `本轮输入包含明确数值要求（「${goal}」），但未能解析出确切数字。请先写明具体数字（例如「从 16 改成 18」或「+2 点」），确认前不会放行任意改动。`,
+        candidates: reqM ? [reqM] : [],
+      };
+    }
+    if (!res && state.pid && !state.isExample && !(state.startValueMismatchConfirmed && state.startValueMismatchConfirmed === goal)) {
+      const checkMove = goalMoves.length === 1 ? goalMoves[0] : curMove;
+      const savedIntentForStart = state.reviewState?.active_intent || null;
+      const useFrozenStart = Boolean(
+        savedIntentForStart
+        && !savedIntentForStart.unbound_manual_prompt
+        && savedIntentForStart.project_id === state.pid
+        && savedIntentForStart.baseline_snapshot_id
+        && savedIntentForStart.baseline_summary
+        && checkMove
+        && Number(savedIntentForStart.target_anim_id) === Number(checkMove.anim_id)
+        && String(savedIntentForStart.goal_text || "").trim() === goal
+      );
+      const moveStats = useFrozenStart
+        ? savedIntentForStart.baseline_summary
+        : (checkMove ? getCurrentMoveStats(checkMove.anim_id) : null);
+      if (moveStats) {
+        const mmAct = (editSpec.actions || []).find((a) => !(a.aspect === "damage" && editSpec.damage_target_mode === "runtime_hp_drop")
+          && a.expected_start_value != null && moveStats[a.aspect] != null && Number(moveStats[a.aspect]) !== Number(a.expected_start_value));
+        if (mmAct) {
+          const actualV = Number(moveStats[mmAct.aspect]);
+          const vanV = moveStats[`vanilla_${mmAct.aspect}`];
+          const vanTag = vanV != null ? `（原版 ${vanV}）` : "";
+          const aspLbl = CC_ASPECT_LABELS[mmAct.aspect] || mmAct.aspect;
+          res = {
+            status: "conflict",
+            conflict_kind: "start_value_mismatch",
+            writable: false,
+            fighter,
+            project_fighter: projFighter,
+            forbidden_fighter_slots: forbiddenFighterSlots,
+            current_move: curMove,
+            requested_move: checkMove,
+            resolved_move: null,
+            forbidden_anim_ids: forbiddenIds,
+            aspect,
+            edit_spec: editSpec,
+            start_value_mismatch: {
+              aspect: mmAct.aspect,
+              label: aspLbl,
+              expected_start: Number(mmAct.expected_start_value),
+              actual_current: actualV,
+              target_value: mmAct.target_value,
+              vanilla_value: vanV ?? null,
+            },
+            question: `起点数值不符：你输入了「从 ${mmAct.expected_start_value} 改成 ${mmAct.target_value}」，但当前版本 ${checkMove.name_zh} 的${aspLbl}实际为 ${actualV}${vanTag}。请确认是否以当前值 ${actualV} 为起点改到 ${mmAct.target_value}，或先核对版本。`,
+            candidates: checkMove ? [checkMove] : [],
+          };
+        }
+      }
+    }
+    // PRIORITY 3 (A2): Unsupported intent in pure vanilla_tuning route
+    if (!res && editSpec.unsupported_in_route) {
+      res = {
+        status: "unsupported",
+        conflict_kind: "unsupported_in_route",
+        writable: false,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: curMove,
+        requested_move: goalMoves.length === 1 ? goalMoves[0] : null,
+        resolved_move: null,
+        forbidden_anim_ids: forbiddenIds,
+        aspect: "",
+        edit_spec: editSpec,
+        question: editSpec.unsupported_reason,
+        candidates: [],
+      };
+    }
+    if (!res && goalMoves.length === 1) {
+      const gm = goalMoves[0];
+      if (!fromModal && curAid !== null && curAid !== gm.anim_id && (state.targetLocked || state.pid || forbiddenIds.includes(curAid))) {
+        res = {
+          status: "conflict",
+          conflict_kind: "move_selection_mismatch",
+          writable: false,
+          fighter,
+          project_fighter: projFighter,
+          forbidden_fighter_slots: forbiddenFighterSlots,
+          current_move: curMove,
+          requested_move: gm,
+          resolved_move: gm,
+          forbidden_anim_ids: forbiddenIds,
+          aspect,
+          edit_spec: editSpec,
+          question: `当前选中的是 ${curMove ? `${curMove.name_zh}（${curMove.input}）` : `#${curAid}`}。这次改 ${gm.name_zh}（${gm.input}），并保留${curMove ? curMove.name_zh : "原动作"}吗？`,
+          candidates: [gm, ...(curMove ? [curMove] : [])],
+        };
+      } else {
+        res = {
+          status: "resolved",
+          conflict_kind: "",
+          writable: true,
+          fighter,
+          project_fighter: projFighter,
+          forbidden_fighter_slots: forbiddenFighterSlots,
+          current_move: gm,
+          requested_move: gm,
+          resolved_move: gm,
+          forbidden_anim_ids: forbiddenIds,
+          aspect,
+          edit_spec: editSpec,
+          question: "",
+          candidates: [gm],
+        };
+      }
+    } else if (!res && goalMoves.length > 1) {
+      res = {
+        status: "ambiguous",
+        conflict_kind: "",
+        writable: false,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: curMove,
+        requested_move: null,
+        resolved_move: null,
+        forbidden_anim_ids: forbiddenIds,
+        aspect,
+        edit_spec: editSpec,
+        question: "这段描述提到了多个招式，请先点选这一轮要改的那一招：",
+        candidates: goalMoves,
+      };
+    } else if (!res && curAid !== null && forbiddenIds.includes(curAid)) {
+      res = {
+        status: "conflict",
+        conflict_kind: "move_forbidden",
+        writable: false,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: curMove,
+        requested_move: null,
+        resolved_move: null,
+        forbidden_anim_ids: forbiddenIds,
+        aspect,
+        edit_spec: editSpec,
+        question: `你要求保留 ${curMove ? curMove.name_zh : `#${curAid}`}，请先点选这一轮要改的另一个动作：`,
+        candidates: CC_MOVE_SPECS.filter((m) => [128, 130, 134, 131].includes(m.anim_id) && !forbiddenIds.includes(m.anim_id)),
+      };
+    } else if (!res && vagueAttack && !state.targetLocked) {
+      res = {
+        status: "ambiguous",
+        conflict_kind: "",
+        writable: false,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: curMove,
+        requested_move: null,
+        resolved_move: null,
+        forbidden_anim_ids: forbiddenIds,
+        aspect,
+        edit_spec: editSpec,
+        question: "你想改哪一招、哪一段手感？先点选动作和「起手 / 收招」再发给 Agent：",
+        candidates: CC_MOVE_SPECS.filter((m) => [130, 128, 134, 131].includes(m.anim_id)),
+      };
+    } else if (!res && curMove && (state.targetLocked || (state.pid && !vagueAttack))) {
+      res = {
+        status: "resolved",
+        conflict_kind: "",
+        writable: true,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: curMove,
+        requested_move: curMove,
+        resolved_move: curMove,
+        forbidden_anim_ids: forbiddenIds,
+        aspect,
+        edit_spec: editSpec,
+        question: "",
+        candidates: [curMove],
+      };
+    } else if (!res) {
+      res = {
+        status: "unselected",
+        conflict_kind: "",
+        writable: false,
+        fighter,
+        project_fighter: projFighter,
+        forbidden_fighter_slots: forbiddenFighterSlots,
+        current_move: null,
+        requested_move: null,
+        resolved_move: null,
+        forbidden_anim_ids: forbiddenIds,
+        aspect,
+        edit_spec: editSpec,
+        question: "请先选定角色与要调整的招式，或在上方写出你想改哪一招。",
+        candidates: CC_MOVE_SPECS.filter((m) => [130, 128, 134, 131].includes(m.anim_id)),
+      };
+    }
+    if (!overrideInputs) state.targetResolution = res;
+    return res;
+  }
+
+  function showCoCreateError(msg, opts = {}) {
+    const bar = $("ccErrorBanner");
+    const txt = $("ccErrorText");
+    if (!bar || !txt) return;
+    txt.textContent = msg;
+    bar.classList.remove("hidden");
+    state.lastRetryAction = typeof opts.onRetry === "function" ? opts.onRetry : null;
+    if ($("btnCcRetryAction")) $("btnCcRetryAction").classList.toggle("hidden", !state.lastRetryAction);
+    const manBtn = $("btnCcManualOpen");
+    if (manBtn) {
+      if (opts.manualLabel && typeof opts.onManual === "function") {
+        manBtn.textContent = opts.manualLabel;
+        manBtn.onclick = opts.onManual;
+        manBtn.classList.remove("hidden");
+      } else {
+        manBtn.classList.add("hidden");
+      }
+    }
+  }
+
+  function clearCoCreateError() {
+    if ($("ccErrorBanner")) $("ccErrorBanner").classList.add("hidden");
+    state.lastRetryAction = null;
+  }
+
+  function saveCurrentRouteDraft() {
+    const r = state.ccRoute || "vanilla_tuning";
+    const key = (r === "continue" && state.pid) ? `${r}:${state.pid}` : r;
+    state.draftsByRoute[key] = {
+      goal: $("ccGoalInput")?.value || "",
+      preserve: $("ccPreserveInput")?.value || "",
+      agent_mode: $("ccAgentMode")?.value || "local",
+      targetFighterSlot: state.targetFighterSlot,
+      targetMoveId: state.targetMoveId,
+      targetAspect: state.targetAspect,
+      targetLocked: state.targetLocked,
+      targetConfirmed: state.targetConfirmed,
+      hdSourceRef: state.hdSourceRef,
+    };
+  }
+
+  function switchCoCreateRoute(nextRoute) {
+    saveCurrentRouteDraft();
+    state.ccRoute = nextRoute || "vanilla_tuning";
+    state.taskReqSeq++; // Cancel any in-flight task response from previous route (C04)
+    clearCoCreateError();
+    if ($("ccReceiptBanner")) $("ccReceiptBanner").classList.add("hidden");
+    const key = (state.ccRoute === "continue" && state.pid) ? `${state.ccRoute}:${state.pid}` : state.ccRoute;
+    const saved = state.draftsByRoute[key];
+    if (saved) {
+      if ($("ccGoalInput")) $("ccGoalInput").value = saved.goal || "";
+      if ($("ccPreserveInput")) $("ccPreserveInput").value = saved.preserve || "";
+      if ($("ccAgentMode") && saved.agent_mode) $("ccAgentMode").value = saved.agent_mode;
+      state.targetFighterSlot = saved.targetFighterSlot ?? null;
+      state.targetMoveId = saved.targetMoveId || "";
+      state.targetAspect = saved.targetAspect || "";
+      state.targetLocked = Boolean(saved.targetLocked);
+      state.targetConfirmed = Boolean(saved.targetConfirmed);
+      state.hdSourceRef = saved.hdSourceRef || "";
+    } else {
+      // Fresh isolated draft for a different work route (C01/C02/C03) — NEVER leak old goal/preserve/target!
+      if ($("ccGoalInput")) $("ccGoalInput").value = "";
+      if ($("ccPreserveInput")) $("ccPreserveInput").value = "";
+      if (["original", "hd_skin", "stage"].includes(state.ccRoute)) {
+        state.targetMoveId = "";
+        state.targetAspect = "";
+        state.targetLocked = false;
+        state.targetConfirmed = false;
+      }
+    }
+    renderCoCreateHome();
+    updateCreationStepper();
+  }
+
+  function openTargetStudioWithHandoff(targetStudio, draftObj) {
+    const cleanDraft = {
+      studio: targetStudio,
+      route: targetStudio === "stage" ? "stage" : (targetStudio === "hd" ? "hd_skin" : "original"),
+      project_mode: "new",
+      goal: (draftObj?.goal || "").trim(),
+      preserve: (draftObj?.preserve || "").trim(),
+      agent_mode: draftObj?.agent_mode || $("ccAgentMode")?.value || "local",
+      lang: window.__yyhGetLang?.() || "zh",
+      source_reference: draftObj?.source_reference || null,
+    };
+    const isEmbedded = document.documentElement.classList.contains("yyh-embedded");
+    if (isEmbedded) {
+      const url = `yyh-studio://open/${targetStudio}?draft=${encodeURIComponent(JSON.stringify(cleanDraft))}`;
+      window.open(url, "_blank");
+      return true;
+    }
+    const svc = getHostServiceInfo(targetStudio);
+    if (svc.running && svc.url) {
+      window.open(`${svc.url}/?lang=${encodeURIComponent(cleanDraft.lang)}`, "_blank");
+      return true;
+    }
+    return false;
+  }
+
+  async function quickCreateDraftForTarget(overrideFighter = null, overrideMove = null) {
+    const tr = resolveCurrentTargetState();
+    const fighter = overrideFighter || tr.fighter || CC_FIGHTER_CATALOG[0];
+    const move = overrideMove || tr.resolved_move || tr.requested_move || CC_MOVE_SPECS[0];
+    const baseId = `mod_${fighter.slug}_vanilla`;
+    const existingIds = new Set((state.projects || []).map((p) => p.id));
+    let pid = baseId;
+    let idx = 2;
+    while (existingIds.has(pid)) {
+      pid = `${baseId}_${idx++}`;
+    }
+    try {
+      const res = await apiPost("/api/v1/projects/from-vanilla", {
+        id: pid,
+        vanilla_slot: fighter.slot,
+        name: `${fighter.name_zh}·微调草稿`,
+        skill_mode: "vanilla",
+      });
+      const createdPid = res.project_id || res.id || pid;
+      await refreshProjectList();
+      await loadProject(createdPid, { silent: true });
+      state.targetFighterSlot = fighter.slot;
+      state.targetMoveId = String(move.anim_id);
+      state.targetLocked = true;
+      state.targetConfirmed = true;
+      state.animId = String(move.anim_id);
+      state.ccRoute = "vanilla_tuning";
+      renderAnimList();
+      selectAnim(String(move.anim_id));
+      renderCoCreateHome();
+      await persistConfirmedIntent();
+      toast(`✨ 已为「${fighter.name_zh} · ${move.name_zh} (${move.input})」创建独立微调草稿：${createdPid}`);
+      return createdPid;
+    } catch (e) {
+      toast("创建微调草稿失败: " + e.message, "err");
+      return null;
+    }
+  }
+
+  function renderCoCreateTargetSummary() {
+    const el = $("ccTargetSummary");
+    const lblEl = $("ccTargetLabel");
+    const detEl = $("ccTargetDetailBadge");
+    const moveRow = $("ccMovePickerRow");
+    const crossRow = $("ccCrossTargetRow");
+    const ambigBar = $("ccTargetAmbigBar");
+    const confBar = $("ccTargetConflictBar");
+    const quickBtn = $("btnCcQuickDraft");
+    if (!el) return;
+
+    const r = state.ccRoute || "vanilla_tuning";
+    if (ambigBar) { ambigBar.classList.add("hidden"); ambigBar.innerHTML = ""; }
+    if (confBar) { confBar.classList.add("hidden"); confBar.innerHTML = ""; }
+
+    // Route: New Original Fighter (C01)
+    if (r === "original") {
+      if (lblEl) lblEl.textContent = "写入目标（原创角色）";
+      el.textContent = "🆕 新建原创角色草稿（独立于已有原版改招工程）";
+      if (detEl) detEl.textContent = "新建原创 · 不携带旧工程与反馈";
+      if (moveRow) moveRow.classList.add("hidden");
+      if (crossRow) {
+        crossRow.classList.remove("hidden");
+        crossRow.innerHTML = `<button type="button" id="btnCcCreateOrigDirect" class="btn btn-xxs btn-primary">🔥 创建原创角色工程</button><span class="muted-xs">不会覆盖当前已打开的其他工程</span>`;
+        if ($("btnCcCreateOrigDirect")) $("btnCcCreateOrigDirect").onclick = () => openNewModal("original");
+      }
+      if ($("ccReviewCard")) $("ccReviewCard").classList.add("hidden");
+      return;
+    }
+
+    // Route: HD Skin (C03) — strictly separate Read-Only Source Reference vs HD Pack Write Target!
+    if (r === "hd_skin") {
+      if (lblEl) lblEl.textContent = "换外观目标（参考来源 ≠ 写入目标）";
+      const hdSvc = getHostServiceInfo("hd");
+      const curFighterName = state.proj?.vanilla_name_zh || state.proj?.profile?.name || "";
+      const refSlug = state.hdSourceRef || (state.proj?.vanilla_slot != null ? (CC_FIGHTER_CATALOG.find((f) => f.slot === state.proj.vanilla_slot)?.slug || "yusuke") : "");
+      const refFighter = CC_FIGHTER_CATALOG.find((f) => f.slug === refSlug);
+      const refLabel = refFighter ? `${refFighter.name_zh} (vanilla:${refFighter.slug}:0)` : (curFighterName ? `${curFighterName} (只读参考)` : "尚未选择参考角色");
+      el.textContent = `参考来源：${refLabel} → 写入目标：新建高清包`;
+      if (detEl) detEl.textContent = hdSvc.running ? `高清工坊 ${hdSvc.url}` : "高清工坊未启动（点击打开）";
+      if (moveRow) moveRow.classList.add("hidden");
+      if (crossRow) {
+        crossRow.classList.remove("hidden");
+        const opts = `<option value="">-- 选择只读参考角色 --</option>` + CC_FIGHTER_CATALOG.map((f) => `<option value="${f.slug}" ${f.slug === refSlug ? "selected" : ""}>${f.name_zh} (${f.name_en})</option>`).join("");
+        crossRow.innerHTML = `
+          <select id="ccHdRefSelect" class="select-xs" title="只读参考角色（绝不改写原角色）">${opts}</select>
+          <button type="button" id="btnCcOpenHdTarget" class="btn btn-xxs btn-primary">🎨 打开高清工坊新建包</button>
+        `;
+        if ($("ccHdRefSelect")) {
+          $("ccHdRefSelect").onchange = (ev) => {
+            state.hdSourceRef = ev.target.value;
+            renderCoCreateTargetSummary();
+          };
+        }
+        if ($("btnCcOpenHdTarget")) {
+          $("btnCcOpenHdTarget").onclick = () => {
+            const ok = openTargetStudioWithHandoff("hd", {
+              goal: $("ccGoalInput")?.value || "",
+              preserve: $("ccPreserveInput")?.value || "",
+              agent_mode: $("ccAgentMode")?.value || "local",
+              source_reference: refFighter ? { slug: refFighter.slug, name: refFighter.name_zh, fighter_key: `vanilla:${refFighter.slug}:0` } : null,
+            });
+            if (!ok) {
+              showCoCreateError("高清工坊服务尚未启动，已保留你的草稿。请从桌面侧栏打开「高清工坊」或手动启动后重试。", {
+                onRetry: () => renderCoCreateTargetSummary(),
+              });
+            }
+          };
+        }
+      }
+      if ($("ccReviewCard")) $("ccReviewCard").classList.add("hidden");
+      return;
+    }
+
+    // Route: Stage Studio (C02 / C04) — NEVER route to Character Studio port!
+    if (r === "stage") {
+      if (lblEl) lblEl.textContent = "写入目标（地图工坊 · 独立服务）";
+      const stSvc = getHostServiceInfo("stage");
+      el.textContent = "🏯 新建自定义地图（仅写入地图工坊，不碰角色工程）";
+      if (detEl) detEl.textContent = stSvc.running ? `地图工坊 ${stSvc.url}` : "地图工坊未启动";
+      if (moveRow) moveRow.classList.add("hidden");
+      if (crossRow) {
+        crossRow.classList.remove("hidden");
+        crossRow.innerHTML = `<button type="button" id="btnCcOpenStageTarget" class="btn btn-xxs btn-primary">🏯 打开地图工坊新建地图</button><span class="muted-xs">${stSvc.running ? `已连接 ${stSvc.url}` : "未启动时可点击此处直达地图工坊"}</span>`;
+        if ($("btnCcOpenStageTarget")) {
+          $("btnCcOpenStageTarget").onclick = () => {
+            const ok = openTargetStudioWithHandoff("stage", {
+              goal: $("ccGoalInput")?.value || "",
+              preserve: $("ccPreserveInput")?.value || "",
+              agent_mode: $("ccAgentMode")?.value || "local",
+            });
+            if (!ok) {
+              showCoCreateError("地图工坊服务当前不可用，已保留你的地图草稿（绝不转发给角色工坊）。请打开地图工坊或重试。", {
+                onRetry: () => renderCoCreateTargetSummary(),
+              });
+            }
+          };
+        }
+      }
+      if ($("ccReviewCard")) $("ccReviewCard").classList.add("hidden");
+      return;
+    }
+
+    // Route: vanilla_tuning / continue — Interactive Fighter + Move Target Card (E01-E04)
+    if ($("ccReviewCard")) $("ccReviewCard").classList.remove("hidden");
+    if (lblEl) lblEl.textContent = "当前目标（可点选确认）";
+    if (moveRow) moveRow.classList.remove("hidden");
+    if (crossRow) crossRow.classList.add("hidden");
+
+    const tr = resolveCurrentTargetState();
+    const fSel = $("ccTargetFighter");
+    const mSel = $("ccTargetMove");
+    const aSel = $("ccTargetAspect");
+    if (fSel && tr.fighter && fSel.value !== String(tr.fighter.slot)) {
+      fSel.value = String(tr.fighter.slot);
+    }
+    if (mSel) {
+      const displayMove = tr.status === "resolved" ? tr.resolved_move : (tr.status === "conflict" ? tr.current_move : null);
+      mSel.value = displayMove ? String(displayMove.anim_id) : "";
+    }
+    if (aSel) {
+      aSel.value = tr.aspect || "";
+    }
+
+    const fName = tr.fighter ? tr.fighter.name_zh : (state.proj?.profile?.name || "未选角色");
+    const mObj = tr.status === "resolved" ? tr.resolved_move : (tr.requested_move || tr.current_move);
+    const mLabel = mObj ? `${mObj.name_zh}（${mObj.input}）` : "尚未选定动作";
+    const es = tr.edit_spec || {};
+    const actionsList = Array.isArray(es.actions) ? es.actions : [];
+    const curMoveStats = (mObj && state.pid && !state.isExample) ? getCurrentMoveStats(mObj.anim_id) : null;
+    const savedActIntent = state.reviewState?.active_intent || null;
+    const goalNowTrim = ($("ccGoalInput")?.value || "").trim();
+    const preserveNowTrim = ($("ccPreserveInput")?.value || "").trim();
+    const validSavedForMove = Boolean(
+      savedActIntent
+      && !savedActIntent.unbound_manual_prompt
+      && savedActIntent.confirmed_by_player !== false
+      && savedActIntent.project_id === state.pid
+      && savedActIntent.baseline_summary
+      && mObj
+      && Number(savedActIntent.target_anim_id) === Number(mObj.anim_id)
+    );
+    const frozenBaseStats = (
+      validSavedForMove
+      && (
+        goalNowTrim === ""
+        || (String(savedActIntent.goal_text || "").trim() === goalNowTrim
+            && String(savedActIntent.preserve_text || "").trim() === preserveNowTrim)
+      )
+    ) ? savedActIntent.baseline_summary : null;
+    const displayActions = actionsList.length
+      ? actionsList
+      : ((goalNowTrim === "" && validSavedForMove && Array.isArray(savedActIntent.actions)) ? savedActIntent.actions : []);
+    const displayTotalInv = Boolean(
+      es.constraints?.total_frames_unchanged
+      || (goalNowTrim === "" && validSavedForMove && savedActIntent.constraints?.total_frames_unchanged)
+    );
+    let aspLabel = "";
+    const displayMode = goalNowTrim === "" && validSavedForMove ? savedActIntent.damage_target_mode : es.damage_target_mode;
+    if (displayActions.length > 1) {
+      const parts = displayActions.map((a) => ccFormatActionShort(a, curMoveStats, frozenBaseStats, displayMode)).join(" + ");
+      const invPart = displayTotalInv ? " · 约束：总帧数不变" : "";
+      aspLabel = ` · ${parts}${invPart}`;
+    } else if (displayActions.length === 1) {
+      aspLabel = ` · ${ccFormatActionShort(displayActions[0], curMoveStats, frozenBaseStats, displayMode)}`;
+    } else if (tr.aspect && CC_ASPECT_LABELS[tr.aspect]) {
+      aspLabel = ` · ${CC_ASPECT_LABELS[tr.aspect]}`;
+    }
+
+    const dmgRow = $("ccDamageModeRow");
+    const dmgSel = $("ccDamageModeSelect");
+    const targetsDamage = Array.isArray(es.target_aspects) && es.target_aspects.includes("damage");
+    if (dmgRow) dmgRow.classList.toggle("hidden", !targetsDamage);
+    if (dmgSel && targetsDamage) {
+      const effDmgMode = es.damage_target_mode || state.damageTargetMode || "config_damage";
+      if (dmgSel.value !== effDmgMode) dmgSel.value = effDmgMode;
+    }
+
+    if (tr.status === "resolved" && mObj) {
+      el.textContent = `${fName} · ${mLabel}${aspLabel}`;
+      const projTag = state.pid && !state.isExample ? `${state.proj?.profile?.name || state.pid} · ${state.revision || "r0"}` : "尚未建立个人草稿";
+      if (detEl) detEl.textContent = `#${mObj.anim_id} · ${projTag}`;
+    } else if (tr.status === "conflict") {
+      if (tr.conflict_kind === "fighter_project_mismatch") {
+        el.textContent = `⚠️ 角色与当前工程不符（已开：${tr.project_fighter?.name_zh || state.pid} · 想改：${fName}）`;
+      } else if (tr.conflict_kind === "same_move_contradiction") {
+        el.textContent = `⚠️ 想改的动作与保留项互相矛盾（${mLabel}）`;
+      } else if (tr.conflict_kind === "aspect_contradiction") {
+        el.textContent = `⚠️ 想改的属性与保留项互相矛盾`;
+      } else if (tr.conflict_kind === "start_value_mismatch") {
+        const mm = tr.start_value_mismatch || {};
+        el.textContent = `⚠️ 起点数值不符（输入从 ${mm.expected_start ?? "?"} 改到 ${mm.target_value ?? "?"}，当前实际为 ${mm.actual_current ?? "?"}）`;
+      } else if (tr.conflict_kind === "numeric_clarification_required") {
+        el.textContent = `⚠️ 数值目标未解析，请澄清具体数字`;
+      } else {
+        el.textContent = `⚠️ 目标与愿望存在冲突（当前：${tr.current_move ? `${tr.current_move.name_zh}（${tr.current_move.input}）` : mLabel}）`;
+      }
+      if (detEl) detEl.textContent = state.pid ? `禁止写入 ${state.pid}` : "";
+    } else if (tr.status === "unsupported") {
+      el.textContent = `⚠️ 当前路线不适合此需求`;
+      if (detEl) detEl.textContent = "建议切换路线";
+    } else if (tr.status === "ambiguous") {
+      el.textContent = `${fName} · 请先点选具体动作与要改的属性`;
+      if (detEl) detEl.textContent = "待确认动作";
+    } else {
+      el.textContent = state.pid ? `${state.proj?.profile?.name || state.pid}${state.isExample ? " [示例]" : ""} · 请选动作` : "尚未建立个人草稿 · 请选角色和动作";
+      if (detEl) detEl.textContent = state.pid ? `${state.revision || ""}` : "空工程起点";
+    }
+
+    // Show 1-click "用这个动作建草稿" whenever user has no personal matching vanilla_mod yet (E01)
+    const needsDraft = (!state.pid || state.isExample) && tr.status === "resolved" && Boolean(tr.fighter && tr.resolved_move);
+    if (quickBtn) quickBtn.classList.toggle("hidden", !needsDraft);
+
+    // Ambiguity Disambiguation Strip (E04)
+    if (tr.status === "ambiguous" && ambigBar) {
+      ambigBar.classList.remove("hidden");
+      const candBtns = (tr.candidates || []).map((c) =>
+        `<button type="button" class="btn btn-xxs btn-secondary" data-pick-move="${c.anim_id}">${c.name_zh} (${c.input})</button>`
+      ).join("");
+      const aspBtns = `
+        <button type="button" class="btn btn-xxs ${tr.aspect === "startup" ? "btn-primary" : "btn-ghost"}" data-pick-aspect="startup">出招慢（缩短前摇）</button>
+        <button type="button" class="btn btn-xxs ${tr.aspect === "recovery" ? "btn-primary" : "btn-ghost"}" data-pick-aspect="recovery">打完收不回来（缩短收招）</button>
+        <button type="button" class="btn btn-xxs ${tr.aspect === "damage" ? "btn-primary" : "btn-ghost"}" data-pick-aspect="damage">调整伤害数值</button>
+      `;
+      ambigBar.innerHTML = `
+        <div>🤔 ${tr.question}</div>
+        <div class="cc-inline-alert-btns">${candBtns}</div>
+        <div class="cc-inline-alert-btns">${aspBtns}</div>
+      `;
+      ambigBar.querySelectorAll("[data-pick-move]").forEach((btn) => {
+        btn.onclick = () => {
+          state.targetMoveId = btn.dataset.pickMove;
+          state.targetLocked = true;
+          state.targetConfirmed = true;
+          if (state.pid && state.proj?.animations?.[state.targetMoveId]) {
+            selectAnim(state.targetMoveId);
+          } else {
+            state.animId = state.targetMoveId;
+          }
+          renderCoCreateTargetSummary();
+          updateCreationStepper();
+        };
+      });
+      ambigBar.querySelectorAll("[data-pick-aspect]").forEach((btn) => {
+        btn.onclick = () => {
+          state.targetAspect = btn.dataset.pickAspect;
+          state.aspectUserPicked = true;
+          renderCoCreateTargetSummary();
+        };
+      });
+    }
+
+    // Unsupported intent guidance strip (A2)
+    if (tr.status === "unsupported" && ambigBar) {
+      ambigBar.classList.remove("hidden");
+      const sugg = tr.edit_spec?.suggested_route || "";
+      const suggBtn = sugg === "hd_skin"
+        ? `<button type="button" id="btnCcSwitchSuggested" class="btn btn-xxs btn-primary">🎨 切到【换外观（高清工坊）】</button>`
+        : (sugg === "vanilla_skill_mod"
+          ? `<button type="button" id="btnCcSwitchSuggested" class="btn btn-xxs btn-primary">✨ 切到【做新角色 / 改原版技能】</button>`
+          : "");
+      ambigBar.innerHTML = `
+        <div>⚠️ ${tr.question}</div>
+        <div class="cc-inline-alert-btns">
+          ${suggBtn}
+          <button type="button" id="btnCcBackEditUnsup" class="btn btn-xxs btn-ghost">返回修改愿望</button>
+        </div>
+      `;
+      if ($("btnCcSwitchSuggested")) {
+        $("btnCcSwitchSuggested").onclick = () => {
+          if (sugg === "hd_skin") switchCoCreateRoute("hd_skin");
+          else openNewModal("vanilla");
+        };
+      }
+      if ($("btnCcBackEditUnsup")) $("btnCcBackEditUnsup").onclick = () => $("ccGoalInput")?.focus();
+    }
+
+    // Conflict Confirmation Strip (E03 & A1)
+    if (tr.status === "conflict" && confBar) {
+      confBar.classList.remove("hidden");
+      const reqM = tr.requested_move;
+      const curM = tr.current_move;
+      let actionBtns = "";
+      if (tr.conflict_kind === "fighter_project_mismatch") {
+        const tf = tr.fighter;
+        const existingMatch = tf
+          ? (state.projects || []).find((p) => p.project_kind === "vanilla_mod" && Number(p.vanilla_slot) === Number(tf.slot) && p.id !== state.pid)
+          : null;
+        if (existingMatch) {
+          actionBtns += `<button type="button" id="btnCcSwitchFighterProj" class="btn btn-xxs btn-primary">🔄 切到「${existingMatch.name || existingMatch.id}」</button>`;
+        }
+        if (tf && (!tr.project_fighter || tf.slot !== tr.project_fighter.slot)) {
+          actionBtns += `<button type="button" id="btnCcCreateFighterDraft" class="btn btn-xxs btn-primary">✨ 为「${tf.name_zh}」新建微调草稿</button>`;
+        }
+      } else if (tr.conflict_kind === "start_value_mismatch") {
+        const mm = tr.start_value_mismatch || {};
+        actionBtns = `<button type="button" id="btnCcConfirmStartMismatch" class="btn btn-xxs btn-primary">✅ 确认按当前起点 ${mm.actual_current ?? "?"} → 目标 ${mm.target_value ?? "?"}</button>`;
+      } else if (tr.conflict_kind === "numeric_clarification_required") {
+        actionBtns = "";
+      } else if (tr.conflict_kind === "same_move_contradiction" || tr.conflict_kind === "aspect_contradiction") {
+        actionBtns = (tr.candidates || []).map((c) =>
+          `<button type="button" class="btn btn-xxs btn-secondary" data-conflict-pick="${c.anim_id}">改选 ${c.name_zh} (${c.input})</button>`
+        ).join("");
+      } else if (reqM) {
+        actionBtns = `<button type="button" id="btnCcConfirmConflict" class="btn btn-xxs btn-primary">✅ 切到 ${reqM.name_zh}（${reqM.input}）并保留${curM ? curM.name_zh : "原动作"}</button>`;
+      } else {
+        actionBtns = (tr.candidates || []).map((c) =>
+          `<button type="button" class="btn btn-xxs btn-primary" data-conflict-pick="${c.anim_id}">改选 ${c.name_zh} (${c.input})</button>`
+        ).join("");
+      }
+      confBar.innerHTML = `
+        <div>⚠️ ${tr.question}</div>
+        <div class="cc-inline-alert-btns">
+          ${actionBtns}
+          <button type="button" id="btnCcBackEditText" class="btn btn-xxs btn-ghost">返回改文字</button>
+        </div>
+      `;
+      if ($("btnCcSwitchFighterProj") && tr.fighter) {
+        $("btnCcSwitchFighterProj").onclick = async () => {
+          const match = (state.projects || []).find((p) => p.project_kind === "vanilla_mod" && Number(p.vanilla_slot) === Number(tr.fighter.slot) && p.id !== state.pid);
+          if (match) {
+            await loadProject(match.id, { silent: true });
+            state.targetFighterSlot = tr.fighter.slot;
+            if (reqM) {
+              state.targetMoveId = String(reqM.anim_id);
+              state.targetLocked = true;
+              state.targetConfirmed = true;
+              if (state.proj?.animations?.[String(reqM.anim_id)]) selectAnim(String(reqM.anim_id));
+            }
+            renderCoCreateHome();
+            toast(`🔄 已切换到「${match.name || match.id}」工程`);
+          }
+        };
+      }
+      if ($("btnCcCreateFighterDraft") && tr.fighter) {
+        $("btnCcCreateFighterDraft").onclick = async () => {
+          await quickCreateDraftForTarget(tr.fighter, reqM || CC_MOVE_SPECS[0]);
+        };
+      }
+      if ($("btnCcConfirmConflict") && reqM) {
+        $("btnCcConfirmConflict").onclick = () => {
+          state.targetMoveId = String(reqM.anim_id);
+          state.targetLocked = true;
+          state.targetConfirmed = true;
+          if (state.pid && state.proj?.animations?.[String(reqM.anim_id)]) {
+            selectAnim(String(reqM.anim_id));
+          } else {
+            state.animId = String(reqM.anim_id);
+          }
+          renderCoCreateTargetSummary();
+          if ($("modalAgentPrompt") && !$("modalAgentPrompt").classList.contains("hidden")) {
+            window.__yyhRefreshPromptModal?.();
+          }
+          toast(`✅ 已将目标切换到 ${reqM.name_zh}（${reqM.input}），保留${curM ? curM.name_zh : "原动作"}不动`);
+        };
+      }
+      confBar.querySelectorAll("[data-conflict-pick]").forEach((b) => {
+        b.onclick = () => {
+          const aid = b.dataset.conflictPick;
+          state.targetMoveId = aid;
+          state.targetLocked = true;
+          state.targetConfirmed = true;
+          if (state.pid && state.proj?.animations?.[aid]) selectAnim(aid);
+          else state.animId = aid;
+          renderCoCreateTargetSummary();
+        };
+      });
+      if ($("btnCcConfirmStartMismatch")) {
+        $("btnCcConfirmStartMismatch").onclick = () => {
+          state.startValueMismatchConfirmed = ($("ccGoalInput")?.value || "").trim();
+          renderCoCreateTargetSummary();
+          toast("✅ 已确认按当前版本起点继续，可复制任务或运行验收");
+        };
+      }
+      if ($("btnCcBackEditText")) {
+        $("btnCcBackEditText").onclick = () => $("ccGoalInput")?.focus();
+      }
+    }
+  }
+
+  function stopVisualComparePlayback() {
+    const vc = state.visualCompare;
+    if (vc && vc.timer) {
+      clearInterval(vc.timer);
+      vc.timer = null;
+    }
+    if (vc) vc.playing = false;
+  }
+
+  async function loadVisualCompare(mode = "vanilla") {
+    const box = $("ccVisualCompareBox");
+    if (!box) return;
+    if (!state.pid || !state.animId || state.ccRoute === "stage" || state.ccRoute === "hd_skin" || state.ccRoute === "original") {
+      stopVisualComparePlayback();
+      box.classList.add("hidden");
+      box.innerHTML = "";
+      return;
+    }
+    const reqPid = state.pid;
+    const reqAid = state.animId;
+    state.visualCompare.mode = mode;
+    state.visualCompare.loading = true;
+    try {
+      const data = await apiGet(`/api/v1/projects/${encodeURIComponent(reqPid)}/animations/${encodeURIComponent(reqAid)}/compare-visual?mode=${encodeURIComponent(mode)}&scale=2`);
+      if (state.pid !== reqPid || state.animId !== reqAid) return;
+      stopVisualComparePlayback();
+      state.visualCompare.data = data;
+      state.visualCompare.tick = 0;
+      state.visualCompare.loading = false;
+      renderVisualComparePlayer();
+    } catch (err) {
+      state.visualCompare.loading = false;
+      box.classList.add("hidden");
+    }
+  }
+
+  function renderVisualComparePlayer() {
+    const box = $("ccVisualCompareBox");
+    const vc = state.visualCompare;
+    const d = vc?.data;
+    if (!box || !d || !d.right_available) {
+      if (box) box.classList.add("hidden");
+      return;
+    }
+    box.classList.remove("hidden");
+    const maxTicks = Math.max(d.left_total_ticks || 0, d.right_total_ticks || 0, 1);
+    const tick = Math.max(0, Math.min(maxTicks - 1, vc.tick || 0));
+    vc.tick = tick;
+    const lf = d.left_available && d.left_frames?.length ? d.left_frames[Math.min(tick, d.left_frames.length - 1)] : null;
+    const rf = d.right_frames?.length ? d.right_frames[Math.min(tick, d.right_frames.length - 1)] : null;
+    const lDone = d.left_available && tick >= (d.left_recovery_end_tick || 0) - 1;
+    const rDone = tick >= (d.right_recovery_end_tick || 0) - 1;
+    const srcBadge = d.is_runtime_footage
+      ? `<span class="vc-badge runtime">🎥 ${d.source_label || "实机逐帧"}</span>`
+      : `<span class="vc-badge preview">🖼️ ${d.source_label || "编辑器逐帧预览（非实机录像）"}</span>`;
+
+    box.innerHTML = `
+      <div class="vc-header">
+        <div class="vc-modes">
+          <button type="button" class="btn btn-xxs ${vc.mode === "vanilla" ? "btn-primary" : "btn-ghost"}" id="btnVcModeVanilla">原版 vs 当前</button>
+          <button type="button" class="btn btn-xxs ${vc.mode === "prev_snapshot" ? "btn-primary" : "btn-ghost"}" id="btnVcModePrev">上版 vs 当前</button>
+        </div>
+        ${srcBadge}
+      </div>
+      ${d.notice ? `<div class="muted-xs" style="margin-bottom:6px;">ℹ️ ${d.notice}</div>` : ""}
+      <div class="vc-stage-grid">
+        <div class="vc-pane" data-vc-side="left">
+          <div class="vc-pane-title">${d.left_label || "无对照"} <span class="mono muted-xs">${d.left_revision || ""}</span></div>
+          ${lf
+            ? `<img class="vc-img" src="data:image/png;base64,${lf.img_b64}" alt="left compare frame" />`
+            : `<div class="vc-missing">尚无对应历史/实机对照素材（已留空，不复制当前版冒充）</div>`}
+          <div class="vc-pane-foot">${d.left_available ? `总 ${d.left_total_ticks}f · ${lDone ? "✅ 收招已结束（可行动）" : `第 ${Math.min(tick + 1, d.left_total_ticks)}/${d.left_total_ticks}f (${lf?.phase || ""})`}` : "左侧不可用"}</div>
+        </div>
+        <div class="vc-pane" data-vc-side="right">
+          <div class="vc-pane-title">${d.right_label || "当前版"} <span class="mono muted-xs">${d.right_revision || ""}</span></div>
+          ${rf
+            ? `<img class="vc-img" src="data:image/png;base64,${rf.img_b64}" alt="right compare frame" />`
+            : `<div class="vc-missing">暂无画面</div>`}
+          <div class="vc-pane-foot">总 ${d.right_total_ticks}f · ${rDone ? "✅ 收招已结束（可行动）" : `第 ${Math.min(tick + 1, d.right_total_ticks)}/${d.right_total_ticks}f (${rf?.phase || ""})`}</div>
+        </div>
+      </div>
+      <div class="vc-controls">
+        <button type="button" class="btn btn-xxs btn-primary" id="btnVcPlay">${vc.playing ? "⏸ 暂停对比" : "▶ 播放对比"}</button>
+        <button type="button" class="btn btn-xxs btn-ghost" id="btnVcPrev">◀ 上一帧</button>
+        <button type="button" class="btn btn-xxs btn-ghost" id="btnVcNext">下一帧 ▶</button>
+        <button type="button" class="btn btn-xxs btn-ghost" id="btnVcJumpRec">⏭ 跳到收招结束</button>
+        <span class="mono muted-xs" id="vcTickLabel">Tick ${tick + 1} / ${maxTicks}</span>
+      </div>
+    `;
+    if ($("btnVcModeVanilla")) $("btnVcModeVanilla").onclick = () => loadVisualCompare("vanilla");
+    if ($("btnVcModePrev")) $("btnVcModePrev").onclick = () => loadVisualCompare("prev_snapshot");
+    if ($("btnVcPrev")) $("btnVcPrev").onclick = () => {
+      stopVisualComparePlayback();
+      vc.tick = Math.max(0, vc.tick - 1);
+      renderVisualComparePlayer();
+    };
+    if ($("btnVcNext")) $("btnVcNext").onclick = () => {
+      stopVisualComparePlayback();
+      vc.tick = Math.min(maxTicks - 1, vc.tick + 1);
+      renderVisualComparePlayer();
+    };
+    if ($("btnVcJumpRec")) $("btnVcJumpRec").onclick = () => {
+      stopVisualComparePlayback();
+      const targetEnd = Math.max(0, Math.min(d.left_available ? (d.left_recovery_end_tick || maxTicks) : maxTicks, d.right_recovery_end_tick || maxTicks) - 1);
+      vc.tick = targetEnd;
+      renderVisualComparePlayer();
+    };
+    if ($("btnVcPlay")) $("btnVcPlay").onclick = () => {
+      if (vc.playing) {
+        stopVisualComparePlayback();
+        renderVisualComparePlayer();
+      } else {
+        vc.playing = true;
+        if (vc.tick >= maxTicks - 1) vc.tick = 0;
+        renderVisualComparePlayer();
+        vc.timer = setInterval(() => {
+          vc.tick = (vc.tick + 1) % maxTicks;
+          renderVisualComparePlayer();
+        }, 120);
+      }
+    };
+  }
+
+  function renderCoCreateCompareBrief() {
+    const el = $("ccCompareBrief");
+    if (!el) return;
+    const cmp = state.animComparison;
+    if (!cmp || !cmp.baseline) {
+      el.textContent = "尚无前后对比记录。修改招式或载入新一轮改动后，这里会显示本轮目标属性、配置差异与实机核对结果。";
+      return;
+    }
+    const cur = cmp.current || {};
+    const base = cmp.baseline || {};
+    const dt = cmp.delta_total ?? cmp.delta?.total_frames ?? 0;
+    const dr = cmp.delta_recovery ?? cmp.delta?.recovery ?? 0;
+    const ds = cmp.delta?.startup ?? ((cur.startup ?? 0) - (base.startup ?? 0));
+    const baseSt = base.startup ?? "-";
+    const curSt = cur.startup ?? "-";
+    const baseRec = base.recovery ?? base.recovery_frames ?? "-";
+    const curRec = cur.recovery ?? cur.recovery_frames ?? "-";
+    const baseDmg = base.max_damage ?? 0;
+    const curDmg = cur.max_damage ?? 0;
+    const dDmg = cmp.delta?.max_damage ?? (curDmg - baseDmg);
+    const actF = cur.earliest_actionable_frame ?? "-";
+    const signF = (n) => (n > 0 ? `+${n}f` : `${n}f`);
+    const signN = (n) => (n > 0 ? `+${n}` : `${n}`);
+
+    const tr = resolveCurrentTargetState();
+    const activeIntent = state.reviewState?.active_intent || null;
+    const activeAsps = (tr?.edit_spec?.target_aspects?.length)
+      ? tr.edit_spec.target_aspects
+      : (Array.isArray(activeIntent?.target_aspects) ? activeIntent.target_aspects : []);
+    const protAsps = (tr?.edit_spec?.protected_aspects?.length)
+      ? tr.edit_spec.protected_aspects
+      : (Array.isArray(activeIntent?.protected_aspects) ? activeIntent.protected_aspects : []);
+    const totalInv = Boolean(tr?.edit_spec?.constraints?.total_frames_unchanged || activeIntent?.constraints?.total_frames_unchanged);
+
+    const rb = cmp.round_baseline || null;
+    const rbDelta = cmp.delta_vs_round_baseline || null;
+    const hasDistinctRoundBase = Boolean(rb && rbDelta && (
+      Number(rb.max_damage ?? 0) !== Number(base.max_damage ?? 0)
+      || Number(rb.recovery ?? 0) !== Number(base.recovery ?? 0)
+      || Number(rb.startup ?? 0) !== Number(base.startup ?? 0)
+    ));
+
+    const prevD = cmp.delta_vs_prev_snapshot;
+    const prevRec = cmp.prev_snapshot?.recovery ?? cmp.prev_snapshot?.recovery_frames;
+    const prevPart = (prevD && prevRec != null)
+      ? ` · 相对上版 (${prevRec}f) <strong>${signF(prevD.recovery ?? 0)}</strong>`
+      : "";
+
+    const primarySegments = [];
+    if (activeAsps.includes("damage") || (!activeAsps.length && dDmg !== 0 && dt === 0 && dr === 0 && ds === 0)) {
+      if (hasDistinctRoundBase) {
+        const rbDmg = rb.max_damage ?? baseDmg;
+        const dRoundDmg = rbDelta.max_damage ?? (curDmg - rbDmg);
+        primarySegments.push(`💥 配置伤害：本轮起点 ${rbDmg} → <strong>${curDmg} (${signN(dRoundDmg)})</strong> · 累计原版 ${baseDmg}→${curDmg} (${signN(dDmg)})`);
+      } else {
+        primarySegments.push(`💥 配置伤害 ${baseDmg} → <strong>${curDmg} (${signN(dDmg)})</strong>`);
+      }
+    }
+    if (activeAsps.includes("startup") || (!activeAsps.length && ds !== 0)) {
+      primarySegments.push(`⚡ 起手 ${baseSt}f → <strong>${curSt}f (${signF(ds)})</strong>`);
+    }
+    if (activeAsps.includes("recovery") || (!activeAsps.length && (dr !== 0 || primarySegments.length === 0))) {
+      primarySegments.push(`⏱ 收招 ${baseRec}f → <strong>${curRec}f (${signF(dr)}</strong>${prevPart}）`);
+    }
+
+    // Protected-item confirmation badges
+    const protBadges = [];
+    if (protAsps.includes("frames") && !activeAsps.some((a) => ["startup", "active", "recovery"].includes(a))) {
+      const fCheckDelta = hasDistinctRoundBase ? (rbDelta.total_frames ?? 0) : dt;
+      const sCheckDelta = hasDistinctRoundBase ? (rbDelta.startup ?? 0) : ds;
+      const rCheckDelta = hasDistinctRoundBase ? (rbDelta.recovery ?? 0) : dr;
+      protBadges.push(fCheckDelta === 0 && sCheckDelta === 0 && rCheckDelta === 0
+        ? `帧数 ${cur.total_frames}f (保护项未变 ✓)`
+        : `⚠️ 帧数变动 ${base.total_frames}f→${cur.total_frames}f`);
+    } else {
+      if (protAsps.includes("recovery") && !activeAsps.includes("recovery")) {
+        protBadges.push(dr === 0 ? `收招 ${curRec}f (保护项未变 ✓)` : `⚠️ 收招变动 ${baseRec}f→${curRec}f`);
+      }
+      if (protAsps.includes("startup") && !activeAsps.includes("startup")) {
+        protBadges.push(ds === 0 ? `起手 ${curSt}f (保护项未变 ✓)` : `⚠️ 起手变动 ${baseSt}f→${curSt}f`);
+      }
+      if (protAsps.includes("active") && !activeAsps.includes("active")) {
+        const dAct = cmp.delta?.active ?? ((cur.active ?? 0) - (base.active ?? 0));
+        protBadges.push(dAct === 0 ? `有效帧 ${cur.active ?? "-"}f (保护项未变 ✓)` : `⚠️ 有效帧变动 ${base.active ?? "-"}f→${cur.active ?? "-"}f`);
+      }
+    }
+    if (totalInv) {
+      protBadges.push(dt === 0 ? `总帧 ${cur.total_frames}f (总时长不变 ✓)` : `⚠️ 总帧变动 ${base.total_frames}f→${cur.total_frames}f`);
+    } else if (!protAsps.includes("frames")) {
+      protBadges.push(`总帧 ${base.total_frames}f→<strong>${cur.total_frames}f (${signF(dt)})</strong> · 静态约第 ${actF}f 可操作`);
+    }
+
+    // Separate Config vs Runtime vs Stale vs New-Intent Pending vs Whiff-only vs Round-Blocked evidence (B06 + R5-12 + R6-05!)
+    let runtimePart = "实机核对：尚未运行当前版本验收（以上为配置数据）";
+    const acc = state.lastAcceptance;
+    const accSameProject = Boolean(acc && (!acc.project_id || !state.pid || acc.project_id === state.pid));
+    const curActiveIntent = (state.reviewState?.active_intent && (!state.reviewState.active_intent.project_id || state.reviewState.active_intent.project_id === state.pid))
+      ? state.reviewState.active_intent
+      : null;
+    const accIntentId = String(acc?.intent_id || acc?.acceptance_intent?.intent_id || "").trim();
+    const curIntentId = String(curActiveIntent?.intent_id || "").trim();
+    const accSnapId = String(acc?.baseline_info?.snapshot_id || acc?.acceptance_intent?.baseline_snapshot_id || "").trim();
+    const curSnapId = String(curActiveIntent?.baseline_snapshot_id || "").trim();
+    const hasNewUnverifiedIntent = Boolean(
+      curActiveIntent
+      && !curActiveIntent.unbound_manual_prompt
+      && curActiveIntent.confirmed_by_player !== false
+      && curIntentId
+      && (
+        !acc
+        || !accSameProject
+        || acc.transport_error
+        || !accIntentId
+        || accIntentId !== curIntentId
+        || (acc.acceptance_intent?.damage_target_mode && curActiveIntent.damage_target_mode
+            && acc.acceptance_intent.damage_target_mode !== curActiveIntent.damage_target_mode)
+        || (curSnapId && accSnapId && accSnapId !== curSnapId)
+      )
+    );
+
+    if (curActiveIntent?.unbound_manual_prompt) {
+      runtimePart = "实机核对：⚠️ 当前为手工改写自由文本任务（未绑定自动验收目标）";
+    } else if (acc && !acc.transport_error && accSameProject) {
+      const revMismatch = Boolean(acc.revision && state.revision && acc.revision !== state.revision);
+      const mvs = Array.isArray(acc.moves) ? acc.moves : [];
+      const cmpAidNum = Number(cmp.anim_id);
+      const matchAnim = (m) => {
+        const idVal = m.anim_id ?? m.expected_anim;
+        return idVal != null && Number(idVal) === cmpAidNum;
+      };
+      const isHitCase = (m) => (
+        m.kind === "move_hit_damage"
+        || (m.case_id && String(m.case_id).includes("_hit"))
+        || (m.scenario && String(m.scenario).includes("_hit"))
+        || (m.hit_confirmed !== undefined)
+      );
+      const isWhiffCase = (m) => (
+        m.kind === "move_whiff_timing"
+        || (m.case_id && String(m.case_id).includes("_whiff"))
+        || (m.scenario && String(m.scenario).includes("_whiff"))
+      );
+      const hitMv = mvs.find((m) => matchAnim(m) && isHitCase(m));
+      const whiffMv = mvs.find((m) => matchAnim(m) && isWhiffCase(m));
+      const backendLbl = acc.runtime?.backend || "native_libretro";
+
+      if (acc.stale || revMismatch) {
+        runtimePart = `实机核对：⚠️ 已过期（旧证据来自 ${acc.revision || "历史版本"}，当前版本 ${state.revision || "-"} 需重新验收）`;
+      } else if (hasNewUnverifiedIntent) {
+        const prevRef = hitMv
+          ? `（上一轮参考：扣血 ${hitMv.baseline_damage ?? "-"}→${hitMv.p2_damage ?? "-"}，不代表本轮通过）`
+          : "";
+        runtimePart = `实机核对：⏳ 本轮待执行（已确认新目标，尚未运行当前目标验收）${prevRef}`;
+      } else if (acc.runtime?.status === "not_run") {
+        runtimePart = `实机核对：未运行（${acc.runtime?.reason || "待实机证实"}）`;
+      } else {
+        const roundUnauth = Array.isArray(acc.unauthorized_changed_anims) ? acc.unauthorized_changed_anims : [];
+        const roundFieldViols = Array.isArray(acc.field_violations) ? acc.field_violations : [];
+        const roundHasBlocker = acc.ok === false || roundUnauth.length > 0 || roundFieldViols.length > 0;
+
+        if (hitMv) {
+          const st = hitMv.status || (hitMv.passed ? "pass" : "fail");
+          const alignTag = hitMv.timing_aligned_control
+            ? ` · 时序对齐复核(${(hitMv.timing_aligned_control.hit_timing_aligned ?? hitMv.timing_aligned_control.aligned) ? "已对齐" : "未对齐"}: ${hitMv.timing_aligned_control.aligned_baseline_damage ?? hitMv.timing_aligned_control.baseline_damage ?? "-"}→${hitMv.timing_aligned_control.aligned_candidate_damage ?? hitMv.timing_aligned_control.candidate_damage ?? "-"})`
+            : "";
+          const hpPart = `扣血 ${hitMv.baseline_damage ?? "-"}→${hitMv.p2_damage ?? "-"}`;
+          if (st === "pass" && !roundHasBlocker) {
+            runtimePart = `实机(${backendLbl}): ✅ 已证实 · ${hpPart}${alignTag}`;
+          } else if (st === "pass" && roundHasBlocker) {
+            const blockerWhy = roundFieldViols.length
+              ? (roundFieldViols[0].minimal_fix || roundFieldViols[0].message)
+              : (roundUnauth.length
+                ? `未授权改动 ${roundUnauth.map((u) => `#${typeof u === "object" ? u.anim_id : u}`).join("、")}`
+                : (acc.runtime?.reason || "整轮存在未通过项"));
+            runtimePart = `实机(${backendLbl}): ❌ 未通过（本招命中${hpPart}，但整轮存在阻断：${blockerWhy}）`;
+          } else {
+            const stLbl = st === "inconclusive" ? "⚠️ 未证实" : "❌ 未通过";
+            const why = hitMv.player_summary || hitMv.reason || "";
+            runtimePart = `实机(${backendLbl}): ${stLbl} · ${hpPart}${alignTag}${why ? `（${why}）` : ""}`;
+          }
+        } else if (whiffMv) {
+          runtimePart = `实机(${backendLbl}): ⚠️ 仅完成挥空检查（${whiffMv.timing_label || "未测命中"}），缺少命中伤害实测（不得报已证实）`;
+        } else if (mvs.length > 0) {
+          runtimePart = `实机(${backendLbl}): 已运行当前版本验收，但未测这一招 (#${cmp.anim_id})（以上仅为配置数据）`;
+        }
+      }
+    } else if (hasNewUnverifiedIntent) {
+      runtimePart = "实机核对：⏳ 本轮待执行（已确认新目标，尚未运行当前目标验收）";
+    }
+
+    // Scope / Splash Honesty (B01 + B06 + R5-10/11): Separate current-round splash from preserved historical edits!
+    let scopePart = "✅ 其余未改招式保持不变";
+    const useRoundScope = Boolean(cmp.round_baseline);
+    const otherIds = useRoundScope
+      ? (Array.isArray(cmp.other_changed_anims_vs_round_start) ? cmp.other_changed_anims_vs_round_start : [])
+      : (Array.isArray(cmp.other_changed_anims) ? cmp.other_changed_anims : []);
+    const otherDetails = useRoundScope
+      ? (Array.isArray(cmp.other_changed_vs_round_details) ? cmp.other_changed_vs_round_details : [])
+      : (Array.isArray(cmp.other_changed_details) ? cmp.other_changed_details : []);
+    const histIds = Array.isArray(cmp.historical_changed_anims) ? cmp.historical_changed_anims : [];
+    if (otherIds.length > 0) {
+      const descList = otherDetails.length
+        ? otherDetails.slice(0, 4).map((d) => {
+            const nm = d.name ? ` ${d.name}` : "";
+            const rs = d.reason ? ` (${d.reason})` : "";
+            return `#${d.anim_id}${nm}${rs}`;
+          }).join("、")
+        : otherIds.slice(0, 6).map((a) => `#${a}`).join("、");
+      scopePart = `<span style="color:#fca5a5;">⚠️ 本轮连带影响其他招式：${descList}</span>`;
+    } else if (histIds.length > 0) {
+      scopePart = `✅ 本轮无连带越界 · 历史已改保留：${histIds.map((a) => `#${a}`).join("、")}`;
+    }
+
+    el.innerHTML = [
+      `<div>📊 <strong>#${cmp.anim_id}</strong>（配置）：${primarySegments.join(" · ")} · ${protBadges.join(" · ")}</div>`,
+      `<div style="margin-top:3px;">${runtimePart} · ${scopePart}</div>`,
+    ].join("");
+  }
+
+  function renderCoCreateWorksList() {
+    const box = $("ccWorksList");
+    if (!box) return;
+    box.innerHTML = "";
+    const list = state.projects || [];
+    if (!list.length) {
+      box.innerHTML = `<div class="muted-xs">暂无工程，点右上角「＋ 新建」开始。</div>`;
+      return;
+    }
+    for (const p of list.slice(0, 8)) {
+      const row = document.createElement("div");
+      row.className = "cc-work-row" + (p.id === state.pid ? " active" : "");
+      const badge = p.is_example
+        ? `<span class="example-pill">示例</span>`
+        : `<span class="muted-xs">${p.project_kind === "vanilla_mod" ? "原版改招" : "原创"}</span>`;
+      row.innerHTML = `<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${p.name}</strong> <span class="muted-xs">(${p.id})</span></div><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">${badge}</div>`;
+      row.style.cursor = "pointer";
+      row.onclick = () => loadProject(p.id);
+      box.appendChild(row);
+    }
+  }
+
+  function renderCoCreateSnapshots() {
+    const box = $("ccSnapshotList");
+    if (!box) return;
+    const snaps = state.snapshots || [];
+    if (!snaps.length) {
+      box.innerHTML = `<div class="muted-xs">暂无快照。点击「＋ 保存当前快照」或在复制任务前自动留档，随时可一键恢复为新版本。</div>`;
+      return;
+    }
+    box.innerHTML = "";
+    for (const s of snaps.slice(0, 6)) {
+      const row = document.createElement("div");
+      row.className = "cc-snap-row";
+      row.innerHTML = `
+        <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          <strong>${s.label || s.id}</strong>
+          <div class="muted-xs mono">${s.revision || ""} · ${s.created_at || ""}</div>
+        </div>
+        <button type="button" class="btn btn-xxs btn-ghost" data-restore-snap="${s.id}">⏪ 恢复为新版本</button>
+      `;
+      row.querySelector("[data-restore-snap]").onclick = () => restoreSnapshotById(s.id);
+      box.appendChild(row);
+    }
+  }
+
+  function renderCoCreateExpectList() {
+    const ul = $("ccExpectList");
+    if (!ul) return;
+    const r = state.ccRoute || "vanilla_tuning";
+    const itemsMap = {
+      vanilla_tuning: [
+        "目标招式修改前后的起手 / 有效 / 收招帧数对比",
+        "最早可防御 / 可操作时机变化核对",
+        "修改前自动快照（不满意随时一键恢复为新版本）",
+      ],
+      original: [
+        "先看 2 个带取舍与反制方式的核心玩法提案",
+        "确认后再出 5 个动作小样与 1 个招牌技短试玩",
+        "不做强行凑槽位，每一步确认后再铺全量",
+      ],
+      hd_skin: [
+        "先看头像 + Sheet 1 关键动作小样确认画风与比例",
+        "切片后执行原版几何对齐与独立几何专项检查",
+        "不忽大忽小、不丢原版手感",
+      ],
+      stage: [
+        "2048×1024 双层画布与安全区/接缝核对",
+        "背景可读性与双线落脚确认",
+        "天气、地形机关与自定义 BGM 全部按需可选",
+      ],
+      continue: [
+        "携带当前工程版本、焦点位置与上一轮试玩反馈",
+        "只改动本轮允许范围，保留已认可部分",
+        "修改后直接对照上一版检查改善幅度",
+      ],
+    };
+    const items = itemsMap[r] || itemsMap.vanilla_tuning;
+    ul.innerHTML = items.map((x) => `<li>${x}</li>`).join("");
+  }
+
+  function renderCoCreateHome() {
+    renderCoCreateTargetSummary();
+    renderCoCreateCompareBrief();
+    renderCoCreateWorksList();
+    renderCoCreateSnapshots();
+    renderCoCreateExpectList();
+    document.querySelectorAll("#ccRoutePills .cc-route-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.ccRoute === state.ccRoute);
+    });
+    const pill = $("ccReviewStatusPill");
+    if (pill) {
+      const st = state.reviewState?.status || "pending";
+      pill.className = `review-pill ${st}`;
+      pill.textContent = st === "approved" ? "👍 已认可此版" : (st === "needs_changes" ? "✍️ 待下一轮精修" : "待试玩确认");
+    }
+  }
+
+  async function saveSnapshotNow(label = "", source = "manual") {
+    if (!state.pid) return null;
+    if (state.dirty || state.pixDirty) {
+      const ok = await saveProject({ skipAudit: true });
+      if (!ok) return null;
+    }
+    const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/snapshots`, {
+      label: label || `手动快照 (${state.revision || "cur"})`,
+      source,
+    });
+    state.snapshots = res.snapshots || [];
+    renderCoCreateSnapshots();
+    refreshAnimComparison();
+    toast(`📸 已保存快照：${res.snapshot?.label || res.snapshot?.id}`);
+    return res.snapshot;
+  }
+
+  async function restoreSnapshotById(snapId) {
+    if (!state.pid || !snapId) return;
+    try {
+      const prevGoal = ($("ccGoalInput")?.value || "").trim();
+      const prevPreserve = ($("ccPreserveInput")?.value || "").trim();
+      const prevRev = state.revision || "";
+      const prevSpec = state.pendingRound2Spec ? { ...state.pendingRound2Spec } : null;
+
+      const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/snapshots/${encodeURIComponent(snapId)}/restore`, {});
+      // L03 & A5: Archive previous round task instead of leaving stale "调到15f" in goal input, and clear receipts/green lights!
+      state.accReqSeq++;
+      state.pendingRound2Spec = null;
+      state.feedbackRelativeChoice = "";
+      state.lastCopiedRevision = null;
+      state.targetConfirmed = false;
+      state.aspectUserPicked = false;
+      state.targetAspect = "";
+      if (prevGoal) {
+        state.archivedRoundDraft = {
+          pid: state.pid,
+          from_revision: prevRev,
+          goal: prevGoal,
+          preserve: prevPreserve,
+          route: state.ccRoute,
+          spec: prevSpec,
+        };
+      }
+      // Clear active goal, feedback-derived preserve clauses & continue route draft so clicking Copy right after restore NEVER silently re-sends the superseded task!
+      if ($("ccGoalInput")) $("ccGoalInput").value = "";
+      if ($("ccFeedbackInput")) $("ccFeedbackInput").value = "";
+      if ($("ccPreserveInput") && prevPreserve && /保留收招|保留起手|收招不要动|起手不要动/.test(prevPreserve)) {
+        $("ccPreserveInput").value = "其他所有原版招式、物理参数和声音";
+      }
+      delete state.draftsByRoute.continue;
+      delete state.draftsByRoute[`continue:${state.pid}`];
+      if (state.draftsByRoute.vanilla_tuning) {
+        state.draftsByRoute.vanilla_tuning.goal = "";
+      }
+      if ($("ccReceiptBanner")) $("ccReceiptBanner").classList.add("hidden");
+      if ($("ccNextRoundBox")) { $("ccNextRoundBox").classList.add("hidden"); $("ccNextRoundBox").innerHTML = ""; }
+      if ($("ccApprovedConflictBar")) { $("ccApprovedConflictBar").classList.add("hidden"); $("ccApprovedConflictBar").innerHTML = ""; }
+      if ($("ccReviewApprovedConflictBar")) { $("ccReviewApprovedConflictBar").classList.add("hidden"); $("ccReviewApprovedConflictBar").innerHTML = ""; }
+      await persistConfirmedIntent(null, true);
+      await loadProject(state.pid, { preserveSelection: true, silent: true, clearReceipt: true });
+      state.restoredAtRevision = res.revision || state.revision;
+      const archBar = $("ccRestoreArchiveBanner");
+      if (archBar && state.archivedRoundDraft) {
+        archBar.classList.remove("hidden");
+        const shortG = state.archivedRoundDraft.goal.length > 44
+          ? `${state.archivedRoundDraft.goal.slice(0, 44)}…`
+          : state.archivedRoundDraft.goal;
+        archBar.innerHTML = `
+          <div>🗂️ 已恢复至快照版本（${res.revision || state.revision}），上一轮任务「${shortG}」已归档，不会自动重发。</div>
+          <div class="cc-inline-alert-btns">
+            <button type="button" id="btnCcReapplyArchived" class="btn btn-xxs btn-secondary">↩️ 恢复上一轮任务</button>
+            <button type="button" id="btnCcDismissArchived" class="btn btn-xxs btn-ghost">知道了</button>
+          </div>
+        `;
+        if ($("btnCcReapplyArchived")) {
+          $("btnCcReapplyArchived").onclick = () => {
+            if (!state.archivedRoundDraft) return;
+            if ($("ccGoalInput")) $("ccGoalInput").value = state.archivedRoundDraft.goal || "";
+            if ($("ccPreserveInput") && state.archivedRoundDraft.preserve) $("ccPreserveInput").value = state.archivedRoundDraft.preserve;
+            archBar.classList.add("hidden");
+            renderCoCreateHome();
+          };
+        }
+        if ($("btnCcDismissArchived")) $("btnCcDismissArchived").onclick = () => archBar.classList.add("hidden");
+      }
+      renderCoCreateHome();
+      toast(`⏪ 已恢复快照 ${snapId} 为新版本 (${res.revision || state.revision})，原当前版本已自动备份，上一轮任务已归档！`);
+    } catch (e) {
+      toast("恢复快照失败: " + e.message, "err");
+    }
+  }
+
+  function parseRelativeFeedbackIntent(comment, chosenBasis = "") {
+    const text = String(comment || "").trim();
+    const cmp = state.animComparison || {};
+    const baseRec = cmp.baseline?.recovery ?? cmp.baseline?.recovery_frames ?? null;
+    const curRec = cmp.current?.recovery ?? cmp.current?.recovery_frames ?? null;
+    const hasNums = (baseRec != null && curRec != null);
+
+    // 1. Explicit quick tag or explicit "只快N帧" / "相对原版" wording -> relative to vanilla baseline!
+    const mOnlyFaster = text.match(/只快\s*([一二两三12345])\s*帧/) || text.match(/(?:比原版|相对原版|较原版)快\s*([一二两三12345])\s*帧/);
+    const cnNum = { "一": 1, "二": 2, "两": 2, "三": 3 };
+    if (mOnlyFaster && hasNums) {
+      const k = cnNum[mOnlyFaster[1]] || Number(mOnlyFaster[1]) || 1;
+      const targetRec = Math.max(1, Number(baseRec) - k);
+      return {
+        kind: "resolved",
+        basis: "vs_vanilla",
+        baseline_recovery: Number(baseRec),
+        previous_recovery: Number(curRec),
+        target_recovery: targetRec,
+        player_summary: `继续改这版：原版收招 ${baseRec} 帧，上版调到了 ${curRec} 帧，这次调到 ${targetRec} 帧（比原版快 ${k} 帧）`,
+      };
+    }
+
+    // 2. Ambiguous relative phrasing ("再快一帧" / "再减一帧" / "快一帧") when cur != base -> ask user which baseline!
+    const mAmbig = text.match(/(?:再快|再减|再缩短|再少)\s*([一二两三12345])\s*帧/);
+    if (mAmbig && hasNums && Number(curRec) !== Number(baseRec)) {
+      const k = cnNum[mAmbig[1]] || Number(mAmbig[1]) || 1;
+      if (chosenBasis === "vs_vanilla") {
+        const targetRec = Math.max(1, Number(baseRec) - k);
+        return {
+          kind: "resolved",
+          basis: "vs_vanilla",
+          baseline_recovery: Number(baseRec),
+          previous_recovery: Number(curRec),
+          target_recovery: targetRec,
+          player_summary: `按原版计算：原版 ${baseRec} 帧，上版 ${curRec} 帧 → 本次目标 ${targetRec} 帧（比原版快 ${k} 帧）`,
+        };
+      }
+      if (chosenBasis === "vs_previous") {
+        const targetRec = Math.max(1, Number(curRec) - k);
+        return {
+          kind: "resolved",
+          basis: "vs_previous",
+          baseline_recovery: Number(baseRec),
+          previous_recovery: Number(curRec),
+          target_recovery: targetRec,
+          player_summary: `按上版继续减：原版 ${baseRec} 帧，上版 ${curRec} 帧 → 本次目标 ${targetRec} 帧（比上版再快 ${k} 帧）`,
+        };
+      }
+      return {
+        kind: "ambiguous",
+        k,
+        baseline_recovery: Number(baseRec),
+        previous_recovery: Number(curRec),
+        opt_vanilla: Math.max(1, Number(baseRec) - k),
+        opt_previous: Math.max(1, Number(curRec) - k),
+      };
+    }
+
+    // 3. Free qualitative feedback -> NEVER blindly force "-1 frame"! Keep honest numeric context without inventing target!
+    return {
+      kind: "qualitative",
+      basis: "",
+      baseline_recovery: baseRec != null ? Number(baseRec) : null,
+      previous_recovery: curRec != null ? Number(curRec) : null,
+      target_recovery: null,
+      player_summary: text,
+    };
+  }
+
+  function refreshFeedbackDisambiguation() {
+    const box = $("ccFeedbackDisambig");
+    if (!box) return;
+    const text = ($("ccFeedbackInput")?.value || "").trim();
+    const parsed = parseRelativeFeedbackIntent(text, state.feedbackRelativeChoice);
+    if (parsed.kind === "ambiguous") {
+      box.classList.remove("hidden");
+      box.innerHTML = `
+        <div>🤔 「${text}」是相对哪一版计算？（当前原版 ${parsed.baseline_recovery}f，上版 ${parsed.previous_recovery}f）</div>
+        <div class="cc-inline-alert-btns">
+          <button type="button" class="btn btn-xxs btn-primary" id="btnFbPickVanilla">比原版快 ${parsed.k} 帧 (→ ${parsed.opt_vanilla}f)</button>
+          <button type="button" class="btn btn-xxs btn-secondary" id="btnFbPickPrev">比上版再快 ${parsed.k} 帧 (→ ${parsed.opt_previous}f)</button>
+        </div>
+      `;
+      if ($("btnFbPickVanilla")) $("btnFbPickVanilla").onclick = () => { state.feedbackRelativeChoice = "vs_vanilla"; refreshFeedbackDisambiguation(); };
+      if ($("btnFbPickPrev")) $("btnFbPickPrev").onclick = () => { state.feedbackRelativeChoice = "vs_previous"; refreshFeedbackDisambiguation(); };
+    } else {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+    }
+  }
+
+  async function submitRoundFeedback(verdict, opts = {}) {
+    if (!state.pid) return;
+    const comment = ($("ccFeedbackInput")?.value || "").trim();
+    if (verdict === "needs_changes" && !comment) {
+      toast("请先点选一个快捷标签或写一句哪一刻不满意", "err");
+      return;
+    }
+    const parsed = verdict === "needs_changes"
+      ? parseRelativeFeedbackIntent(comment, state.feedbackRelativeChoice)
+      : null;
+    if (parsed && parsed.kind === "ambiguous") {
+      refreshFeedbackDisambiguation();
+      toast("请先点选你的「再快一帧」是相对原版还是相对上版计算", "err");
+      return;
+    }
+    const cat = (state.meta?.anim_catalog || []).find((x) => String(x.id) === String(state.animId));
+    const animLbl = cat ? `#${state.animId} ${cat.name}` : `#${state.animId}`;
+    const fbSpec = verdict === "needs_changes"
+      ? ccParseModificationSpec(comment, "")
+      : null;
+    const fbAsp = fbSpec?.primary_aspect || "";
+    const fbProt = fbSpec?.protected_aspects || [];
+    const targetsRecovery = fbAsp === "recovery" || (!fbAsp && parsed && parsed.kind === "resolved");
+    const effectiveAsp = targetsRecovery ? "recovery" : fbAsp;
+    const effectiveTargetAsps = Array.from(new Set([
+      ...(fbSpec?.target_aspects || []),
+      ...(effectiveAsp ? [effectiveAsp] : []),
+    ]));
+
+    // B05: Detect intersection between previously approved_items and new feedback target!
+    // Ask ONCE to explicitly release the old approval before sending/recording the new task.
+    const reviewConfBar = $("ccReviewApprovedConflictBar");
+    if (verdict === "needs_changes" && !opts.overrideApprovedConflict) {
+      const conflicts = findConflictingApprovedItems(state.animId, effectiveTargetAsps);
+      if (conflicts.length > 0 && reviewConfBar) {
+        const conflictNames = conflicts.map((c) => `「${c.item}」`).join("、");
+        const aspNames = effectiveTargetAsps.map((a) => CC_ASPECT_LABELS[a] || a).join("、");
+        reviewConfBar.classList.remove("hidden");
+        reviewConfBar.innerHTML = `
+          <div>⚠️ <strong>跨轮意图变更确认</strong>：上一轮你曾认可 ${conflictNames}，但本轮反馈要重新调整「${aspNames}」。是否解除旧认可并按新目标继续？</div>
+          <div class="cc-inline-alert-btns">
+            <button type="button" id="btnCcConfirmReleaseApprovedFb" class="btn btn-xxs btn-primary">✅ 允许重新调整并移除旧认可</button>
+            <button type="button" id="btnCcCancelReleaseApprovedFb" class="btn btn-xxs btn-ghost">取消，暂不发送</button>
+          </div>
+        `;
+        if ($("btnCcConfirmReleaseApprovedFb")) {
+          $("btnCcConfirmReleaseApprovedFb").onclick = async () => {
+            const conflictSet = new Set(conflicts.map((c) => c.item));
+            const remaining = (state.reviewState?.approved_items || []).filter((it) => !conflictSet.has(String(it || "").trim()));
+            if (state.reviewState) state.reviewState = { ...state.reviewState, approved_items: remaining };
+            if ($("ccPreserveInput")) {
+              const cleaned = stripAspectFromPreserveText($("ccPreserveInput").value, effectiveTargetAsps);
+              $("ccPreserveInput").value = cleaned || "其他所有原版招式、物理参数和声音";
+            }
+            reviewConfBar.classList.add("hidden");
+            reviewConfBar.innerHTML = "";
+            await submitRoundFeedback(verdict, { overrideApprovedConflict: true, approvedListOverride: remaining });
+          };
+        }
+        if ($("btnCcCancelReleaseApprovedFb")) {
+          $("btnCcCancelReleaseApprovedFb").onclick = () => {
+            reviewConfBar.classList.add("hidden");
+            reviewConfBar.innerHTML = "";
+            toast("已取消，保留原有认可项，未生成或发送新任务");
+          };
+        }
+        toast("⚠️ 新反馈与旧认可项冲突，请先确认是否解除旧认可", "err");
+        return;
+      }
+    }
+    if (reviewConfBar) { reviewConfBar.classList.add("hidden"); reviewConfBar.innerHTML = ""; }
+
+    const goalForRound2 = (targetsRecovery && parsed && parsed.kind === "resolved")
+      ? `继续改这版 ${animLbl}：${parsed.player_summary}，其余招式和伤害保持不变`
+      : comment;
+
+    // A2: Build dynamic allowed_scope & verification_hint from parsed aspect + protected aspects (NEVER hardcode recovery!)
+    let allowedScope = "";
+    let verifyHint = "";
+    let approvedList = verdict === "approved"
+      ? [animLbl]
+      : (Array.isArray(opts.approvedListOverride)
+          ? [...opts.approvedListOverride]
+          : [...(state.reviewState?.approved_items || [])]);
+    if (verdict === "needs_changes") {
+      // Ensure any item explicitly overridden is NEVER kept in approvedList!
+      if (opts.overrideApprovedConflict) {
+        const conflictsNow = findConflictingApprovedItems(state.animId, effectiveTargetAsps);
+        const cSet = new Set(conflictsNow.map((c) => c.item));
+        approvedList = approvedList.filter((it) => !cSet.has(String(it || "").trim()));
+      }
+      const protLabels = [];
+      const allFramesProtected = fbProt.includes("frames");
+      if (allFramesProtected && !effectiveTargetAsps.some((a) => ["startup", "active", "recovery"].includes(a))) {
+        protLabels.push("全部帧数");
+      } else {
+        if (fbProt.includes("recovery") && effectiveAsp !== "recovery") {
+          protLabels.push("收招帧数");
+          if (!approvedList.some((x) => String(x).includes("收招"))) approvedList.push(`${animLbl} 收招帧数（已满意，保持不动）`);
+        }
+        if (fbProt.includes("startup") && effectiveAsp !== "startup") {
+          protLabels.push("起手帧数");
+          if (!approvedList.some((x) => String(x).includes("起手"))) approvedList.push(`${animLbl} 起手帧数（保持不动）`);
+        }
+      }
+      if (!effectiveTargetAsps.includes("damage")) protLabels.push("伤害");
+      protLabels.push("物理参数及其他原版招式");
+      const protStr = protLabels.join("、");
+
+      if (effectiveAsp === "startup") {
+        allowedScope = `仅精修 ${animLbl} 的起手/前摇帧数，保持${protStr}不变`;
+        verifyHint = "重新核对起手/前摇帧数变化，确认收招帧数、伤害与其余招式保持不变";
+      } else if (effectiveAsp === "damage") {
+        allowedScope = `仅精修 ${animLbl} 的攻击判定伤害数值（attack_hdr.damage），严禁改动任何关键帧时长，保持${protStr}不变`;
+        verifyHint = "核对同距离原版 vs 当前命中伤害变化，确认起手/有效/收招总帧数完全未变";
+      } else if (effectiveAsp === "hitbox") {
+        allowedScope = `仅精修 ${animLbl} 的攻击判定范围（attack_boxes），保持${protStr}不变`;
+        verifyHint = "核对攻击判定范围与不同站位命中表现，确认帧数与伤害未变";
+      } else if (effectiveAsp === "active") {
+        allowedScope = `仅精修 ${animLbl} 的有效判定帧数，保持${protStr}不变`;
+        verifyHint = "重新核对有效帧数与命中窗口，确认起手/收招与伤害未变";
+      } else if (effectiveAsp === "recovery") {
+        allowedScope = `仅精修 ${animLbl} 的收招帧数，保持${protStr}不变`;
+        verifyHint = "重新核对收招帧数（对比原版与上版）、校准命中伤害及可操作时机";
+      } else {
+        allowedScope = `仅针对 ${animLbl} 按本轮反馈定向微调，保持${protStr}不变`;
+        verifyHint = "重新核对本轮指定改动前后差异及实机表现";
+      }
+    }
+
+    const payload = {
+      verdict,
+      comment,
+      anim_id: state.animId ? Number(state.animId) : null,
+      target_aspect: effectiveAsp,
+      protected_aspects: fbProt,
+      rejected_moment: verdict === "needs_changes" ? comment : "",
+      approved_items: approvedList,
+      allowed_scope: allowedScope,
+      verification_hint: verifyHint,
+      baseline_recovery: targetsRecovery ? (parsed?.baseline_recovery ?? null) : null,
+      previous_recovery: targetsRecovery ? (parsed?.previous_recovery ?? null) : null,
+      target_recovery: targetsRecovery ? (parsed?.target_recovery ?? null) : null,
+      relative_basis: targetsRecovery ? (parsed?.basis || "") : "",
+      player_summary: (targetsRecovery && parsed?.player_summary) ? parsed.player_summary : comment,
+    };
+    const res = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/review/feedback`, payload);
+    state.reviewState = res.review || state.reviewState;
+    renderCoCreateHome();
+    if (state.lastAcceptance) renderAcceptanceSummary(state.lastAcceptance);
+    updateCreationStepper();
+    if (verdict === "approved") {
+      toast("👍 已记录本轮认可！你可以继续打磨、跳过发布保留草稿，或前往导出与试玩。");
+    } else {
+      state.pendingRound2Spec = {
+        anim_id: state.animId ? Number(state.animId) : null,
+        revision: state.revision || "",
+        target_aspect: effectiveAsp,
+        protected_aspects: fbProt,
+        for_current_goal: true,
+        rejected_moment: comment,
+        allowed_scope: payload.allowed_scope,
+        verification_hint: payload.verification_hint,
+        baseline_recovery: payload.baseline_recovery,
+        previous_recovery: payload.previous_recovery,
+        target_recovery: payload.target_recovery,
+        relative_basis: payload.relative_basis,
+        player_summary: payload.player_summary,
+      };
+      state.targetAspect = effectiveAsp;
+      state.aspectUserPicked = false;
+      if (isVanillaMod() && state.proj?.vanilla_slot != null) {
+        state.targetFighterSlot = Number(state.proj.vanilla_slot);
+      }
+      state.ccRoute = "continue";
+      if ($("ccGoalInput")) $("ccGoalInput").value = goalForRound2;
+      // Preserve protection derived from feedback, while clearing stale preserve text from an earlier aborted
+      // detour (e.g. "幽助不要动" left in #ccPreserveInput before the player gave Round 2 feedback on Yusuke!).
+      let nextPreserve = ($("ccPreserveInput")?.value || "").trim();
+      const targetsDamageR2 = effectiveTargetAsps.includes("damage");
+      if (nextPreserve) {
+        const probeTr = resolveCurrentTargetState({ goal: goalForRound2, preserve: nextPreserve });
+        if (probeTr?.status === "conflict" && ["fighter_project_mismatch", "same_move_contradiction"].includes(probeTr.conflict_kind)) {
+          nextPreserve = targetsDamageR2 ? "其他所有原版招式、物理参数和声音保持不变" : "其他所有原版招式、命中伤害与物理参数保持不变";
+          if ($("ccPreserveInput")) $("ccPreserveInput").value = nextPreserve;
+        }
+      }
+      // P1-2 (R6-13): Check `frames` protection BEFORE `recovery` (since `frames` expands to startup/active/recovery!),
+      // and NEVER inject "保留收招和伤害" when the user is explicitly modifying damage!
+      if (fbProt.includes("frames") && targetsDamageR2) {
+        if (!nextPreserve.includes("帧")) {
+          nextPreserve = nextPreserve ? `不要动任何帧数，${nextPreserve}` : "不要动任何帧数";
+          if ($("ccPreserveInput")) $("ccPreserveInput").value = nextPreserve;
+        }
+      } else if (fbProt.includes("recovery") && effectiveAsp !== "recovery" && !nextPreserve.includes("收招")) {
+        const recKeepPhrase = targetsDamageR2 ? "保留收招" : "保留收招和伤害";
+        nextPreserve = nextPreserve ? `保留收招，${nextPreserve}` : recKeepPhrase;
+        if ($("ccPreserveInput")) $("ccPreserveInput").value = nextPreserve;
+      }
+      state.draftsByRoute[`continue:${state.pid}`] = {
+        goal: goalForRound2,
+        preserve: nextPreserve || (targetsDamageR2 ? "不要动任何帧数，其他所有原版招式与物理参数保持不变" : "其他所有原版招式、命中伤害与物理参数保持不变"),
+      };
+      if ($("ccRestoreArchiveBanner")) $("ccRestoreArchiveBanner").classList.add("hidden");
+      renderCoCreateHome();
+
+      // P1-2 (R6-14): Check whether the combined Round 2 goal + preserve has a genuine player conflict!
+      // NEVER claim "第二轮精修任务已就绪" or persist a broken intent when a real conflict blocks writing!
+      const r2Check = resolveCurrentTargetState({ goal: goalForRound2, preserve: nextPreserve });
+      const r2Blocked = Boolean(r2Check && (r2Check.status === "conflict" || r2Check.status === "unsupported" || !r2Check.writable));
+      const r2Box = $("ccNextRoundBox");
+      if (r2Blocked) {
+        if (r2Box) {
+          r2Box.classList.add("hidden");
+          r2Box.innerHTML = "";
+        }
+        toast("⚠️ 本轮反馈与「不要动」保留项存在冲突，请先在上方消除矛盾后再生成任务", "err");
+      } else {
+        await persistConfirmedIntent({ goal: goalForRound2, preserve: nextPreserve, fromModal: false } ? buildConfirmedAcceptanceIntent({ goal: goalForRound2, preserve: nextPreserve, fromModal: false }) : null);
+        if (r2Box) {
+          r2Box.classList.remove("hidden");
+          const numLine = (payload.baseline_recovery != null && payload.previous_recovery != null && payload.target_recovery != null)
+            ? `原版 ${payload.baseline_recovery}f · 上版 ${payload.previous_recovery}f → <strong>本次目标 ${payload.target_recovery}f</strong>（仅改 ${animLbl}）`
+            : `已携带反馈：${comment}`;
+          r2Box.innerHTML = `
+            <div><strong>🎯 第二轮精修任务已就绪</strong> · ${numLine}</div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-xxs btn-primary" id="btnCcCopyRound2">📋 复制第二轮任务</button>
+              <button type="button" class="btn btn-xxs btn-ghost" id="btnCcPreviewRound2">👁️ 预览任务原文</button>
+            </div>
+          `;
+          if ($("btnCcCopyRound2")) $("btnCcCopyRound2").onclick = () => window.__yyhCopyActiveTask?.({ source: "round2" });
+          if ($("btnCcPreviewRound2")) $("btnCcPreviewRound2").onclick = () => window.__yyhOpenAgentPromptModal?.("auto");
+        }
+        toast("✍️ 已记录本轮反馈并生成第二轮任务，点「复制第二轮任务」即可继续！");
+      }
+    }
+  }
+
+  // Expose safe read-only context hook & unified copy/handoff hooks for Electron Launcher (E02, E06, C01-C04, A3)
+  window.__yyhGetStudioContext = () => {
+    const modalOpen = Boolean($("modalAgentPrompt") && !$("modalAgentPrompt").classList.contains("hidden"));
+    const payload = typeof window.__yyhBuildActiveTaskPayload === "function"
+      ? window.__yyhBuildActiveTaskPayload("auto", { fromModal: modalOpen, fromHome: !modalOpen })
+      : null;
+    if (payload) {
+      return {
+        studio: payload.studio || "character",
+        route: payload.route || state.ccRoute || "vanilla_tuning",
+        project_mode: payload.project_mode || "",
+        project_id: payload.project?.id || "",
+        project_name: payload.project?.name || "",
+        project_kind: payload.project?.project_kind || "",
+        revision: payload.project?.revision || "",
+        is_example: Boolean(payload.project?.is_example),
+        lang: payload.lang || (window.__yyhGetLang?.() || "zh"),
+        agent_mode: payload.agent_mode || "local",
+        goal: payload.goal || "",
+        preserve: payload.preserve || "",
+        mechanics: payload.mechanics || [],
+        source_reference: payload.source_reference || null,
+        target_locked: Boolean(payload.target_locked),
+        target_confirmed: Boolean(payload.target_confirmed),
+        target_aspect: payload.target_aspect || "",
+        previous_round: payload.previous_round || null,
+        selection: payload.selection || {},
+        studio_url: payload.studio_url || window.location.origin,
+      };
+    }
+    return {
+      studio: "character",
+      route: state.ccRoute || "vanilla_tuning",
+      project_id: state.pid || "",
+      project_name: state.proj?.profile?.name || "",
+      project_kind: state.proj?.project_kind || "",
+      revision: state.revision || "",
+      is_example: Boolean(state.isExample),
+      lang: window.__yyhGetLang?.() || "zh",
+      agent_mode: $("ccAgentMode")?.value || "local",
+      goal: ($("ccGoalInput")?.value || "").trim(),
+      preserve: ($("ccPreserveInput")?.value || "").trim(),
+      selection: {
+        tab: state.activeTab || "anim",
+        anim_id: state.pid ? (state.animId || "") : "",
+        frame: state.pid ? (state.activeFrame || "") : "",
+        skill_slot: state.pid ? (state.activeSkillKey || "") : "",
+      },
+      studio_url: window.location.origin,
+    };
+  };
+
+  window.__yyhOnHostServicesUpdate = () => {
+    if (state.viewMode === "cocreate") renderCoCreateTargetSummary();
+  };
+
+  function applyStudioHandoff(draft) {
+    if (!draft || typeof draft !== "object") return;
+    setStudioViewMode("cocreate", false);
+    const route = draft.route || "original";
+    switchCoCreateRoute(route);
+    if (draft.goal && $("ccGoalInput")) $("ccGoalInput").value = draft.goal;
+    if (draft.preserve && $("ccPreserveInput")) $("ccPreserveInput").value = draft.preserve;
+    if (draft.agent_mode && $("ccAgentMode")) $("ccAgentMode").value = draft.agent_mode;
+    renderCoCreateHome();
+  }
+  window.__yyhReceiveStudioHandoff = applyStudioHandoff;
 
   async function refreshSkillLint() {
     if (!state.pid) return;
@@ -4099,6 +8046,10 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       const payload = { mode };
       if (oppMod) payload.opponent_mod_id = oppMod;
       const res = await apiPost(`/api/projects/${encodeURIComponent(state.pid)}/playtest`, payload);
+      if (state.reviewState) {
+        state.reviewState = { ...state.reviewState, playtested_revision: state.revision, playtested_current_revision: true };
+      }
+      updateCreationStepper();
       const labels = {
         training: "原生内存练功房 (1994 原版像素 · F10 实时判定框 · F1 切画质)",
         hd_training: "原生内存练功房 (1994 原版像素 · F10 实时判定框 · F5 速重开)",
@@ -4124,6 +8075,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
         state.activeTab = btn.dataset.tab;
         $("tab-" + btn.dataset.tab).classList.add("active");
         if (typeof updatePromptSectionLabel === "function") updatePromptSectionLabel();
+        updateCreationStepper();
         if (btn.dataset.tab === "sprites") drawPixelCanvas();
         if (btn.dataset.tab === "anim") drawAnimCanvas();
         if (btn.dataset.tab === "palettes") renderPal4PPreviews();
@@ -4168,9 +8120,10 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       };
     }
     $("btnVerifyMod").onclick = () => doVerifyMod();
+    if ($("btnAutoAcceptance")) $("btnAutoAcceptance").onclick = () => doAutoAcceptance();
     if ($("btnQualityAudit")) {
       $("btnQualityAudit").onclick = async () => {
-        if (state.dirty || state.pixDirty) await saveProject();
+        if (state.dirty || state.pixDirty) await saveProject({ skipAudit: true });
         const rep = await refreshQualityAudit(true);
         if (rep) {
           toast(`🏅 五维质量体检完成：${rep.score}/100 (${rep.grade} 级)`, rep.ok ? "ok" : "err");
@@ -4184,7 +8137,8 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
         await refreshQualityAudit(true);
       };
     }
-    $("btnInstallMod").onclick = () => doInstallModToLauncher();
+    if ($("btnInstallPlaytest")) $("btnInstallPlaytest").onclick = () => doInstallModToLauncher(false);
+    $("btnInstallMod").onclick = () => doInstallModToLauncher(true);
     if ($("btnRecordShowcase")) $("btnRecordShowcase").onclick = () => doRecordShowcase();
     $("btnQuickPlay").onclick = () => doPlaytest("training");
     document.querySelectorAll("[data-play]").forEach((b) => {
@@ -4239,7 +8193,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       },
       build: {
         name: "导出与试玩",
-        focus: "依次完成静态质检（quality-audit≥85、validate 0错误、lint_skills 0错误）、/verify-mod（零 ROM 落盘）、BizHawk 清洁存档分场景验收、连续对战录像，并导出/安装 .yyhchar",
+        focus: "依次完成静态质检（quality-audit≥85、validate 0错误、lint_skills 0错误）、/verify-mod（零 ROM 落盘）、原生纯内存核分场景验收、连续对战录像，并导出/安装 .yyhchar",
       },
     };
 
@@ -4282,196 +8236,336 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       },
       build: {
         name: "Export & Playtest",
-        focus: "Pass static audit (quality-audit ≥ 85, validate 0 errors, lint_skills 0 errors), /verify-mod (zero ROM on disk), BizHawk clean-savestate scenarios, continuous intro-to-results duel capture, and export/install .yyhchar",
+        focus: "Pass static audit (quality-audit ≥ 85, validate 0 errors, lint_skills 0 errors), /verify-mod (zero ROM on disk), native libretro clean-state scenarios, continuous intro-to-results duel capture, and export/install .yyhchar",
       },
     };
 
-    function buildCharacterAgentPrompt(preset = "auto") {
+    const PROMPT_GENE_LABELS = {
+      steerable_dragon_absorb: {
+        zh: "四向十字键遥控召唤 + 拉回自吸收 2× 攻霸体觉醒 (`steerable_dragon_absorb`)",
+        en: "4-Way Steerable Summon + Pull-Back Self-Absorb 2x ATK Armor Awakening (`steerable_dragon_absorb`)",
+      },
+      kickable_stake_detonate: {
+        zh: "三距浮空可斩踢设置物 + 全场连锁落柱引爆 (`kickable_stake_setup` + `stake_chain_detonate`)",
+        en: "3-Distance Kickable Setup Stakes + Chain Sky-Pillar Detonation (`kickable_stake_setup` + `stake_chain_detonate`)",
+      },
+      true_parry_counter: {
+        zh: "原生 $A300 金属弹刀当身(零伤冻敌绕背) + 1.5× 弹道反冲 (`true_parry_counter`)",
+        en: "Authentic $A300 Metallic Melee Parry + 1.5x Projectile Reflect (`true_parry_counter`)",
+      },
+      orbit_body_bombs: {
+        zh: "前后深度遮挡绕身双弹 + 近战爆破击飞 (`orbit_body_bombs`)",
+        en: "Depth-Sorted Orbiting Body Bombs + Melee Blast Launch (`orbit_body_bombs`)",
+      },
+      decoy_lane_switch: {
+        zh: "原线 1:1 实体残影延迟射弹 + 本体原生换线 (`decoy_lane_switch`)",
+        en: "Delayed-Fire 1:1 Phantom Decoy + Native Lane Switch (`decoy_lane_switch`)",
+      },
+      overcharge_beam: {
+        zh: "轻按三连发 / 长按超极限蓄力破防对波 (`overcharge_reigun_triple`)",
+        en: "Tap 3-Shot / Hold Overcharge Guard-Grinding Beam Clash (`overcharge_reigun_triple`)",
+      },
+      time_stop_setup: {
+        zh: "全屏敌方时停 + 交还自由行动布局 (`time_stop_enemies` + `end_move`)",
+        en: "Full-Screen Enemy Time-Stop + Free-Movement Setup (`time_stop_enemies` + `end_move`)",
+      },
+    };
+
+    const PROMPT_PHYSIQUE_MAP = {
+      yusuke: { zh: "浦饭灵巧敏捷型 (~63px 站高 · 走路 24-30f)", en: "Yusuke Agile (~63px idle · 24-30f walk)" },
+      kuwabara: { zh: "桑原标准武斗型 (~71px 站高 · 走路 28-36f)", en: "Kuwabara Balanced (~71px idle · 28-36f walk)" },
+      sensui: { zh: "仙水修长优雅型 (~80px 站高 · 走路 36-52f)", en: "Sensui Tall & Poised (~80px idle · 36-52f walk)" },
+      toguro: { zh: "户愚吕魁梧霸气型 (~84px 站高 · 走路 34-44f)", en: "Toguro Hulking Powerhouse (~84px idle · 34-44f walk)" },
+    };
+
+    function getPromptConfigOptions(fromModal = false) {
+      const genes = Array.from(document.querySelectorAll("#pcGeneChips .pc-chip.active"))
+        .map((el) => el.dataset.gene)
+        .filter(Boolean);
+      const aiEnv = fromModal
+        ? ($("pcAiEnv")?.value || $("ccAgentMode")?.value || "local")
+        : ($("ccAgentMode")?.value || "local");
+      const goal = fromModal
+        ? ($("pcIdeaInput")?.value || "").trim()
+        : ($("ccGoalInput")?.value || "").trim();
+      const preserve = fromModal
+        ? ($("pcPreserveInput")?.value || "").trim()
+        : ($("ccPreserveInput")?.value || "").trim();
+      return {
+        mechanics: genes, // Can be [] — NEVER forced to steerable_dragon_absorb!
+        agent_mode: aiEnv,
+        physique: fromModal ? ($("pcPhysique")?.value || "") : "",
+        voice_plan: fromModal ? ($("pcVoicePlan")?.value || "none") : "none",
+        goal,
+        preserve,
+      };
+    }
+
+    function resolveEffectiveRoute(preset = "auto") {
+      if (preset && preset !== "auto") {
+        if (preset === "vanilla") return "vanilla_skill_mod";
+        return preset;
+      }
+      // Single source of truth: honor the active Co-Creation route (`state.ccRoute`) across Home, Topbar, Preview & Launcher!
+      if (state.ccRoute) return state.ccRoute;
+      return isVanillaMod() ? "vanilla_tuning" : "original";
+    }
+
+    function buildTaskRequestPayload(preset = "auto", opts = {}) {
+      const fromModal = Boolean(opts.fromModal);
       const isEn = window.__yyhGetLang?.() === "en";
-      const base = window.location.origin;
-      const pid = state.pid || "my_fighter";
-      const rawProjName = state.proj?.profile?.name || pid;
-      const projName = isEn && window.__yyhTr ? window.__yyhTr(rawProjName) : rawProjName;
-      const vanilla = isVanillaMod();
       const tabKey = getActiveCharTab();
-      const tabInfo = (isEn ? CHAR_TAB_INFO_EN : CHAR_TAB_INFO)[tabKey] || (isEn ? CHAR_TAB_INFO_EN.anim : CHAR_TAB_INFO.anim);
-      const mode = preset === "auto" ? (vanilla ? "vanilla" : "original") : preset;
+      const resolvedRoute = resolveEffectiveRoute(preset);
+      const cfg = getPromptConfigOptions(fromModal);
 
-      if (isEn) {
-        if (mode === "vanilla") {
-          const slotNote = vanilla && state.vanillaInfo
-            ? `Active vanilla mod project: "${pid}" (${projName}, Vanilla Slot ${state.vanillaInfo.vanilla_slot ?? "?"})`
-            : `Active project: "${pid}" (to start a new vanilla mod, query GET ${base}/api/v1/vanilla-roster then call POST ${base}/api/v1/projects/from-vanilla with skill_mode="hybrid")`;
-          return [
-            `Act as my AI Agent for Yu Yu Hakusho: Makyou Toitsusen — Character Studio to build a [Vanilla 11 Fighter Skill Mod].`,
-            ``,
-            `1. Rules & Discovery (Read First):`,
-            `- Character Studio URL: ${base} (first read GET ${base}/api/v1/agent-guide and ${base}/api/v1/openapi.json; locally use \`from character_studio import StudioClient; StudioClient.local()\`)`,
-            `- If present in workspace, read: .agents/skills/yyh-vanilla-fighter-mod/SKILL.md and .agents/skills/yyh-skill-forge/SKILL.md`,
-            `- Compliance red line: Never modify/write any .md ROM or save vanilla sprites/portraits/voices in the project or .yyhchar (zero ROM assets; pure JSON recipes + optional original FX/voices only).`,
-            ``,
-            `2. Active Context:`,
-            `- ${slotNote}`,
-            `- Active Tab: [${tabInfo.name}]`,
-            ``,
-            `3. Recommended Workflow & Verification Gates:`,
-            `- Tune as needed: Physics (/physics) → Native move tuning & Red-HP unlock (/native-moves) → Frame data & hitboxes (/animations, /hitboxes) → Skill-Forge 68000 native overrides or bonus specials (/skills/{slot}/script) → HUD-safe 4P CRAM palettes.`,
-            `- Must pass: lint_skills (0 errors), verify_mod (zero_rom_modified_on_disk=true), BizHawk clean-savestate playtest (testing both modded & preserved vanilla moves) with screenshot review, then export/install .yyhchar.`,
-            ``,
-            `[My specific vanilla fighter overhaul ideas (or leave blank for proposals):]`,
-          ].join("\n");
+      // Strict Cross-Work Isolation (C01 / C02 / C03):
+      // - `original` (when current project is vanilla_mod or none), `hd_skin`, and `stage` start clean!
+      const isCrossStage = resolvedRoute === "stage";
+      const isCrossHd = resolvedRoute === "hd_skin";
+      const isNewOriginal = resolvedRoute === "original" && (!state.pid || isVanillaMod() || state.isExample);
+      const isNewWork = isCrossStage || isCrossHd || isNewOriginal;
+
+      const activeRepairSpec = opts.repairSpec || ((fromModal && state.modalIsRepair && state.modalRepairSpec) ? state.modalRepairSpec : null);
+
+      const tr = (!activeRepairSpec && !isNewWork && (resolvedRoute === "vanilla_tuning" || resolvedRoute === "continue" || resolvedRoute === "section"))
+        ? resolveCurrentTargetState(fromModal ? { goal: cfg.goal, preserve: cfg.preserve, fromModal: true } : null)
+        : null;
+
+      const conflictBlocked = Boolean(
+        !activeRepairSpec && tr && (
+          tr.status === "unsupported"
+          || tr.status === "conflict"
+        )
+      );
+
+      let effAnimId = "";
+      let effAnimName = "";
+      let effFighterSlot = null;
+      if (tr) {
+        if (tr.fighter) effFighterSlot = tr.fighter.slot;
+        if (tr.status === "resolved" && tr.resolved_move) {
+          effAnimId = String(tr.resolved_move.anim_id);
+          effAnimName = isEn
+            ? `${tr.resolved_move.name_en} (${tr.resolved_move.input})`
+            : `${tr.resolved_move.name_zh} (${tr.resolved_move.input})`;
+        } else if (tr.status === "conflict" && tr.requested_move && !conflictBlocked) {
+          // NEVER send the conflicting/forbidden move (#130) when goal explicitly requested another move (#128)!
+          effAnimId = String(tr.requested_move.anim_id);
+          effAnimName = isEn
+            ? `${tr.requested_move.name_en} (${tr.requested_move.input})`
+            : `${tr.requested_move.name_zh} (${tr.requested_move.input})`;
+        } else if (conflictBlocked && tr.conflict_kind === "move_selection_mismatch") {
+          effAnimId = tr.current_move ? String(tr.current_move.anim_id) : (state.animId || "");
+          effAnimName = tr.current_move
+            ? (isEn ? `${tr.current_move.name_en} (${tr.current_move.input})` : `${tr.current_move.name_zh} (${tr.current_move.input})`)
+            : "";
+        } else if (conflictBlocked && tr.conflict_kind === "fighter_project_mismatch" && tr.requested_move) {
+          effAnimId = String(tr.requested_move.anim_id);
+          effAnimName = isEn
+            ? `${tr.requested_move.name_en} (${tr.requested_move.input})`
+            : `${tr.requested_move.name_zh} (${tr.requested_move.input})`;
+        } else if (state.pid && !conflictBlocked && tr.status !== "ambiguous" && tr.status !== "unselected") {
+          effAnimId = state.animId || "";
+          const cat = (state.meta?.anim_catalog || []).find((x) => String(x.id) === String(effAnimId));
+          effAnimName = cat ? cat.name : "";
         }
-        if (mode === "skill_forge") {
-          const curSkill = state.activeSkillKey || "ground_projectile";
-          return [
-            `Act as my Skill-Forge 68000 Mechanics Agent in YYH Character Studio for project "${pid}" (${projName}).`,
-            ``,
-            `1. Rules & Discovery:`,
-            `- Character Studio URL: ${base} (first query GET ${base}/api/v1/skill-forge/catalog and GET ${base}/api/v1/agent-guide; locally use StudioClient.local())`,
-            `- If present in workspace, read: .agents/skills/yyh-skill-forge/SKILL.md`,
-            `- Selected skill slot: ${curSkill} (Active Tab: ${tabInfo.name})`,
-            ``,
-            `2. 68000 Hardware Guardrails & Verification:`,
-            `- Dry-run compile with /validate-skill-script first; avoid 214 on ground specials (intercepted by free-turn), avoid same-frame play_voice + spawn_fx_burst on on_enter, respect the 3 sub-object VRAM partitions and reachable at_kf indices.`,
-            `- Must pass: lint_skills (0 errors), verify_mod (zero ROM on disk), and BizHawk scenario tests (hit, whiff, block, cross-lane, dual-fighter stability) with visual screenshot verification.`,
-            ``,
-            `[Custom 68000 mechanic I want to implement (e.g., projectile reflect / multi-stage ultimate / charge beam clash / counter stance / time-stop):]`,
-          ].join("\n");
+      } else if (!isNewWork && state.pid) {
+        effAnimId = state.animId || "";
+        const cat = (state.meta?.anim_catalog || []).find((x) => String(x.id) === String(effAnimId));
+        effAnimName = cat ? cat.name : "";
+      }
+
+      // Filter previous_round strictly to matching project + active target move + current revision + compatible aspect (E03 / L03 / A2 / A5)!
+      let previousRound = null;
+      if (!isNewWork && !conflictBlocked && state.pid && !state.isExample) {
+        const revHist = state.reviewState?.feedback_history || [];
+        const lastFb = revHist.length ? revHist[0] : null;
+        const forbiddenIds = new Set(tr?.forbidden_anim_ids || []);
+        const r2 = state.pendingRound2Spec && (!effAnimId || String(state.pendingRound2Spec.anim_id || "") === String(effAnimId))
+          ? state.pendingRound2Spec
+          : null;
+        const fbSrc = r2 || lastFb;
+        const fbAid = fbSrc?.anim_id != null ? Number(fbSrc.anim_id) : null;
+        const fbRev = String(fbSrc?.revision || "").trim();
+        const revStale = Boolean(state.revision && fbRev && fbRev !== state.revision && !fbSrc?.carry_across_revision);
+        const restoredStale = Boolean(state.restoredAtRevision && state.restoredAtRevision === state.revision && !r2?.for_current_goal);
+        const fbConflict = (fbAid != null && ((effAnimId && String(fbAid) !== String(effAnimId)) || forbiddenIds.has(fbAid)))
+          || (Array.from(forbiddenIds).some((fid) => JSON.stringify(fbSrc || {}).includes(`#${fid}`)));
+        const curAsps = tr?.edit_spec?.target_aspects || [];
+        const curProt = tr?.edit_spec?.protected_aspects || [];
+        let fbAsp = String(fbSrc?.target_aspect || "").trim().toLowerCase();
+        if (!fbAsp && fbSrc) {
+          const blob = `${fbSrc.allowed_scope || ""} ${fbSrc.rejected_moment || ""}`;
+          if (blob.includes("收招") && !blob.includes("起手") && !blob.includes("伤害")) fbAsp = "recovery";
+          else if (blob.includes("起手") && !blob.includes("收招")) fbAsp = "startup";
         }
-        if (mode === "section") {
-          const extraCtx = tabKey === "anim"
-            ? `Active Anim ID: #${state.animId}`
-            : tabKey === "sprites"
-              ? `Active Sprite Frame: ${state.activeFrame}`
-              : tabKey === "skills"
-                ? `Active Skill Slot: ${state.activeSkillKey}`
-                : tabKey === "palettes"
-                  ? `Editing Palette: ${state.editPalKey}`
-                  : "";
-          return [
-            `Act as my YYH Character Studio AI Agent focused on the [${tabInfo.name}] tab.`,
-            ``,
-            `1. Studio Connection & Context:`,
-            `- Character Studio URL: ${base} (first read GET ${base}/api/v1/meta, ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json)`,
-            `- Target project: ${pid} (${projName}, mode: ${vanilla ? "Vanilla Skill Mod" : "Original Fighter"})${extraCtx ? " · " + extraCtx : ""}`,
-            `- Skill reference: .agents/skills/${vanilla ? "yyh-vanilla-fighter-mod" : "yyh-character-creator"}/SKILL.md${tabKey === "skills" ? " + .agents/skills/yyh-skill-forge/SKILL.md" : ""}`,
-            `- Compliance red line: Never touch original .md ROMs or bundle copyrighted ROM assets.`,
-            ``,
-            `2. Focus Tasks for This Tab:`,
-            `- ${tabInfo.focus}.`,
-            `- Provide verification evidence via studio previews, quality-audit / validate / lint_skills, or live testing; if any local tool/asset is missing, complete all reachable steps and report what is missing.`,
-            ``,
-            `[Specific edits I want in this section:]`,
-          ].join("\n");
+        const aspectMismatch = Boolean(
+          curAsps.length && fbAsp && !curAsps.includes(fbAsp) && !r2?.for_current_goal
+          && (curProt.includes(fbAsp) || curAsps.some((a) => a !== fbAsp))
+        );
+        if (!fbConflict && !revStale && !restoredStale && !aspectMismatch && fbSrc) {
+          const approvedItems = (state.reviewState?.approved_items || []).filter(
+            (it) => !Array.from(forbiddenIds).some((fid) => String(it).includes(`#${fid}`))
+          );
+          previousRound = {
+            anim_id: effAnimId ? Number(effAnimId) : fbAid,
+            revision: fbRev || state.revision || "",
+            target_aspect: fbAsp,
+            for_current_goal: Boolean(r2?.for_current_goal),
+            approved_items: approvedItems,
+            rejected_moment: r2?.rejected_moment || lastFb?.rejected_moment || lastFb?.issue_summary || lastFb?.comment || "",
+            allowed_scope: r2?.allowed_scope || lastFb?.allowed_scope || "",
+            verification_hint: r2?.verification_hint || lastFb?.verification_hint || lastFb?.proof_target || "",
+            baseline_recovery: r2?.baseline_recovery ?? lastFb?.baseline_recovery ?? null,
+            previous_recovery: r2?.previous_recovery ?? lastFb?.previous_recovery ?? null,
+            target_recovery: r2?.target_recovery ?? lastFb?.target_recovery ?? null,
+            relative_basis: r2?.relative_basis || lastFb?.relative_basis || "",
+            player_summary: r2?.player_summary || lastFb?.player_summary || "",
+          };
         }
-        return [
-          `Act as my co-creation AI Agent in Yu Yu Hakusho: Makyou Toitsusen — Character Studio to craft a [100% Original Mega Drive Fighter (.yyhchar)] from scratch.`,
-          ``,
-          `1. Discovery & Guidelines (Read First):`,
-          `- Character Studio URL: ${base} (first call GET ${base}/api/v1/meta, ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json; locally use \`from character_studio import StudioClient; StudioClient.local()\`)`,
-          `- If present in workspace, read: .agents/skills/yyh-character-creator/SKILL.md (and .agents/skills/yyh-skill-forge/SKILL.md for custom 68000 mechanics).`,
-          `- Compliance red line: Never modify/write any .md ROM; export only original/authorized assets, soft-patched in RAM over a verified official ROM.`,
-          `- Active context: Project "${pid}" (${projName}) · Active Tab [${tabInfo.name}] (for a brand-new fighter, clone azure_fang as scaffold and replace all template frames).`,
-          ``,
-          `2. Phased Co-Creation Workflow:`,
-          `- (1) Gameplay & Visual Plan: Define win condition, counterplay, silhouette/palette, and distinct roles for all 7 specials.`,
-          `- (2) Lock Samples Before Scaling: Present key visual samples (idle, movement, heavy, hurt, signature special) for approval before generating all 117 base slots (112×112 right-facing, X=56, Y=78, ≤56t/frame, zero leftover template frames).`,
-          `- (3) Animations, Hitboxes & HUD: Run /frames/normalize-batch & /hitboxes/auto-fit, hand-tune extreme poses, cover 49 catalog actions, Lane Switch (#15), Throw (#184), 32×32 portrait & dual-custom HUD check.`,
-          `- (4) 7 Specials, Ultimate & Z80 Voices: Prototype 7 specials + full multi-stage Ultimate (startup → hit follow-up → finisher → recovery, tested on whiff/block/cross-lane) + 8-track Z80 DPCM voices (32 KB / 8.18s) checked for mash preemption.`,
-          `- (5) 4-Stage Acceptance: quality-audit ≥ 85 & lint/validate 0 errors → BizHawk clean-savestate scenarios → continuous intro-to-results duel video → export/install .yyhchar.`,
-          ``,
-          `[Align on my fighter concept first! Initial ideas (or leave blank to get 3 original proposals):]`,
-        ].join("\n");
       }
 
-      if (mode === "vanilla") {
-        const slotNote = vanilla && state.vanillaInfo
-          ? `当前已打开原版改造工程 "${pid}"（${projName}，原版槽位 ${state.vanillaInfo.vanilla_slot ?? "?"}）`
-          : `当前工程 "${pid}"（如需新开原版魔改，请先查 GET ${base}/api/v1/vanilla-roster 后调用 POST ${base}/api/v1/projects/from-vanilla，推荐 skill_mode="hybrid"）`;
-        return [
-          `请作为我的《幽游白书 · 魔强统一战》角色工坊 AI Agent，协助完成【原版 11 角色技能魔改】。`,
-          ``,
-          `1. 规范与接入（先读再做）：`,
-          `- 工坊地址：${base}（先读 GET ${base}/api/v1/agent-guide、${base}/api/v1/openapi.json；本地脚本可用 \`from character_studio import StudioClient; StudioClient.local()\`）`,
-          `- 若工作区存在请先阅读：.agents/skills/yyh-vanilla-fighter-mod/SKILL.md 与 .agents/skills/yyh-skill-forge/SKILL.md`,
-          `- 合规红线：严禁修改/写出任何 .md ROM，严禁在工程或 .yyhchar 中保存原版精灵/头像/语音（零原版素材，仅存纯 JSON 配方与可选原创 FX/语音）。`,
-          ``,
-          `2. 当前上下文：`,
-          `- ${slotNote}`,
-          `- 当前所在板块：【${tabInfo.name}】`,
-          ``,
-          `3. 推荐工作流与验收门禁：`,
-          `- 依次按需调整：物理参数（/physics）→ 原版必杀参数与红血解禁（/native-moves）→ 帧数与判定框（/animations, /hitboxes）→ Skill-Forge 68000 原版招式覆写或新增必杀（/skills/{slot}/script）→ 4P CRAM 配色（遵守 HUD 调色板规律）。`,
-          `- 必须通过：lint_skills（0 错误）、verify_mod（zero_rom_modified_on_disk=true）、BizHawk 清洁存档实测（同时验证魔改招式与保留的原版招式）并视觉核对截图，最后导出/安装 .yyhchar。`,
-          ``,
-          `【我的具体改造想法（可直接补充或留空让你先给方案）：例如把飞影/幻海/仙水的某招改造成……】`,
-        ].join("\n");
+      // Separate read-only source reference for HD Skin (C03)
+      let sourceReference = null;
+      if (isCrossHd) {
+        const refSlug = state.hdSourceRef || (state.proj?.vanilla_slot != null ? (CC_FIGHTER_CATALOG.find((f) => f.slot === state.proj.vanilla_slot)?.slug || "") : "");
+        const refFighter = CC_FIGHTER_CATALOG.find((f) => f.slug === refSlug);
+        if (refFighter) {
+          sourceReference = {
+            kind: "vanilla",
+            slug: refFighter.slug,
+            name: refFighter.name_zh,
+            fighter_key: `vanilla:${refFighter.slug}:0`,
+            label: `${refFighter.name_zh} (原版角色参考)`,
+          };
+        } else if (state.pid && state.proj && !state.isExample) {
+          sourceReference = {
+            kind: state.proj.project_kind || "custom",
+            project_id: state.pid,
+            name: state.proj.profile?.name || state.pid,
+            fighter_key: `custom:${state.pid}:0`,
+            label: `${state.proj.profile?.name || state.pid} (自定义角色参考)`,
+          };
+        }
       }
 
-      if (mode === "skill_forge") {
-        const curSkill = state.activeSkillKey || "ground_projectile";
-        return [
-          `请作为我的《幽游白书 · 魔强统一战》Skill-Forge 68000 机制编写 Agent，在角色工坊为工程 "${pid}"（${projName}）编写硬核自定义技能脚本。`,
-          ``,
-          `1. 规范与接入：`,
-          `- 工坊地址：${base}（先查 GET ${base}/api/v1/skill-forge/catalog 与 GET ${base}/api/v1/agent-guide；本地可用 StudioClient.local()）`,
-          `- 若工作区存在请先阅读：.agents/skills/yyh-skill-forge/SKILL.md`,
-          `- 当前选中技能槽：${curSkill}（所在板块：${tabInfo.name}）`,
-          ``,
-          `2. 68000 硬核防坑与验收要求：`,
-          `- 先调用 /validate-skill-script 干跑编译与预算校验，再安装到目标技能槽；地面技能禁用 214（自由转身会拦截），避免 on_enter 同帧 play_voice + spawn_fx_burst 互抢，注意 3 个子物体槽位 VRAM 分区与 at_kf 可达性。`,
-          `- 必须通过 lint_skills（0 错误）、verify_mod（零 ROM 落盘）以及 BizHawk 分场景实机测试（测命中、挥空、格挡、异线与双人同屏稳定性）并核对截图。`,
-          ``,
-          `【我想实现的技能机制（请在这里描述，如：弹反飞行道具 / 三段追位终极技 / 蓄力对波 / 当身反击 / 时停连射）：】`,
-        ].join("\n");
+      const hdSvc = getHostServiceInfo("hd");
+      const stSvc = getHostServiceInfo("stage");
+      const targetStudio = isCrossStage ? "stage" : (isCrossHd ? "hd" : "character");
+      const targetStudioUrl = isCrossStage ? stSvc.url : (isCrossHd ? hdSvc.url : window.location.origin);
+
+      const useProject = (!isNewWork && state.pid && !state.isExample);
+      const projObj = useProject
+        ? {
+            id: state.pid,
+            name: state.proj?.profile?.name || state.pid,
+            project_kind: state.proj?.project_kind || "",
+            vanilla_slot: state.proj?.vanilla_slot ?? undefined,
+            revision: state.revision || "",
+            is_example: false,
+          }
+        : (state.pid && state.isExample && !isNewWork && resolvedRoute === "continue"
+          ? {
+              id: state.pid,
+              name: state.proj?.profile?.name || state.pid,
+              project_kind: state.proj?.project_kind || "",
+              revision: state.revision || "",
+              is_example: true,
+            }
+          : {});
+
+      const modalInputsEdited = Boolean(
+        fromModal && modalBaselineSnapshot && (
+          String(cfg.goal || "").trim() !== String(modalBaselineSnapshot.goal || "").trim()
+          || String(cfg.preserve || "").trim() !== String(modalBaselineSnapshot.preserve || "").trim()
+        )
+      );
+
+      return {
+        studio: targetStudio,
+        route: resolvedRoute,
+        project_mode: isNewWork || !projObj.id ? "new" : "existing",
+        lang: isEn ? "en" : "zh",
+        agent_mode: cfg.agent_mode,
+        studio_url: targetStudioUrl,
+        hd_studio_url: hdSvc.url,
+        stage_studio_url: stSvc.url,
+        project: projObj,
+        source_reference: sourceReference,
+        selection: isNewWork
+          ? (sourceReference ? { fighter_key: sourceReference.fighter_key } : {})
+          : {
+              tab: state.pid ? tabKey : "",
+              anim_id: effAnimId,
+              anim_name: effAnimName,
+              fighter_slot: effFighterSlot,
+              aspect: tr?.aspect || (state.aspectUserPicked ? state.targetAspect : "") || "",
+              frame: state.pid ? (state.activeFrame || "") : "",
+              skill_slot: state.pid ? (state.activeSkillKey || "") : "",
+            },
+        target_locked: Boolean(state.targetLocked && !modalInputsEdited),
+        target_confirmed: Boolean(!conflictBlocked && ((state.targetConfirmed && !modalInputsEdited) || (modalInputsEdited && tr?.status === "resolved"))),
+        target_aspect: tr?.aspect || (state.aspectUserPicked ? state.targetAspect : "") || "",
+        damage_target_mode: tr?.edit_spec?.damage_target_mode || state.damageTargetMode || "config_damage",
+        approved_override_confirmed: Boolean(opts.approvedOverrideConfirmed),
+        start_value_mismatch_confirmed: Boolean(state.startValueMismatchConfirmed && state.startValueMismatchConfirmed === String(cfg.goal || "").trim()),
+        current_move_values: (!isNewWork && effAnimId) ? getCurrentMoveStats(effAnimId) : null,
+        goal: cfg.goal,
+        preserve: cfg.preserve,
+        mechanics: cfg.mechanics,
+        physique: cfg.physique,
+        voice_plan: cfg.voice_plan,
+        previous_round: previousRound,
+        ...(activeRepairSpec ? { repair_spec: activeRepairSpec } : {}),
+      };
+    }
+    window.__yyhBuildActiveTaskPayload = buildTaskRequestPayload;
+
+    async function buildCharacterAgentTask(preset = "auto", opts = {}) {
+      const payload = buildTaskRequestPayload(preset, opts);
+      // C02 / C03 / C04: Cross-studio local tasks MUST call the real target studio service, NEVER Character Studio's port!
+      let endpoint = "/api/v1/task/build";
+      if (payload.studio === "stage") {
+        const stSvc = getHostServiceInfo("stage");
+        if (payload.agent_mode !== "web_chat") {
+          if (!stSvc.running || !stSvc.url) {
+            const err = new Error("地图工坊服务尚未启动或暂时不可用，已保留你的草稿（绝不转发到角色工坊）。请先打开地图工坊后重试。");
+            err.code = "target_studio_unavailable";
+            err.targetStudio = "stage";
+            throw err;
+          }
+          endpoint = `${stSvc.url}/api/v1/task/build`;
+        } else if (stSvc.running && stSvc.url) {
+          endpoint = `${stSvc.url}/api/v1/task/build`;
+        }
+      } else if (payload.studio === "hd") {
+        const hdSvc = getHostServiceInfo("hd");
+        if (payload.agent_mode !== "web_chat") {
+          if (!hdSvc.running || !hdSvc.url) {
+            const err = new Error("高清工坊服务尚未启动或暂时不可用，已保留你的草稿（绝不写回角色工程）。请先打开高清工坊后重试。");
+            err.code = "target_studio_unavailable";
+            err.targetStudio = "hd";
+            throw err;
+          }
+          endpoint = `${hdSvc.url}/api/v1/task/build`;
+        } else if (hdSvc.running && hdSvc.url) {
+          endpoint = `${hdSvc.url}/api/v1/task/build`;
+        }
       }
 
-      if (mode === "section") {
-        const extraCtx = tabKey === "anim"
-          ? `当前选中动作 ID: #${state.animId}`
-          : tabKey === "sprites"
-            ? `当前选中精灵帧: ${state.activeFrame}`
-            : tabKey === "skills"
-              ? `当前选中技能槽: ${state.activeSkillKey}`
-              : tabKey === "palettes"
-                ? `当前编辑配色: ${state.editPalKey}`
-                : "";
-        return [
-          `请作为我的《幽游白书 · 魔强统一战》角色工坊 Agent，聚焦协助处理【${tabInfo.name}】板块。`,
-          ``,
-          `1. 工坊连接与上下文：`,
-          `- 工坊地址：${base}（先读 GET ${base}/api/v1/meta、${base}/api/v1/agent-guide、${base}/api/v1/openapi.json）`,
-          `- 目标工程：${pid}（${projName}，模式：${vanilla ? "原版角色魔改" : "原创角色"}）${extraCtx ? " · " + extraCtx : ""}`,
-          `- 参考规范：.agents/skills/${vanilla ? "yyh-vanilla-fighter-mod" : "yyh-character-creator"}/SKILL.md${tabKey === "skills" ? " + .agents/skills/yyh-skill-forge/SKILL.md" : ""}`,
-          `- 合规红线：绝不修改原版 .md ROM，绝不混入原版版权素材。`,
-          ``,
-          `2. 本板块重点任务：`,
-          `- ${tabInfo.focus}。`,
-          `- 改完后请用对应的工坊预览图 / 体检（quality-audit、validate、lint_skills）或实机测试给出核对证据；若本地缺少某项工具或素材，请完成可达步骤并写明缺项。`,
-          ``,
-          `【我在这块的具体修改需求：】`,
-        ].join("\n");
+      // E05: NEVER silently swallow task build failure or return a fake default prompt!
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+      if (!resp.ok || data.ok === false || !data.prompt) {
+        const err = new Error(data.error || `任务构建失败 (HTTP ${resp.status})`);
+        err.code = "task_build_failed";
+        throw err;
       }
-
-      // Default: "original" — Full Original Character Co-Creation Prompt (distilled from 角色工坊社区共创指南 + yyh-character-creator)
-      return [
-        `请作为我的《幽游白书 · 魔强统一战》角色工坊共创 Agent，从零协助制作一名【100% 原创 Mega Drive 格斗角色（.yyhchar）】。`,
-        ``,
-        `1. 服务发现与技能规范（先读再动工）：`,
-        `- 角色工坊地址：${base}（先调用 GET ${base}/api/v1/meta、${base}/api/v1/agent-guide、${base}/api/v1/openapi.json，以当前版本返回的目录/预算为准；本地可用 \`from character_studio import StudioClient; StudioClient.local()\`）`,
-        `- 若工作区存在请先阅读：.agents/skills/yyh-character-creator/SKILL.md（含 references/ 下 49 动作表、七招与语音验收表、四阶段验收模板）以及 docs/角色工坊社区共创指南.md；涉及复杂 68000 机制时读 .agents/skills/yyh-skill-forge/SKILL.md。`,
-        `- 合规红线：严禁修改/写出任何 .md ROM，发布包仅含原创或有授权资产，所有实测纯内存挂载于官方原版 ROM。`,
-        `- 当前页面上下文：工程 "${pid}"（${projName}），当前板块【${tabInfo.name}】（如需新建请基于 azure_fang 克隆骨架并替换清理全部模板帧）。`,
-        ``,
-        `2. 分阶段社区共创工作流：`,
-        `- ① 先定打法与视觉：一句话定胜负方式与反制手段，规划体型/轮廓/主色与 7 槽必杀各自职责。`,
-        `- ② 先做小样，确认再铺量：先用立绘/设定图和待机、位移、重击、受击、代表招式 5 组低分辨率小样给我确认，通过后再铺全量精灵（112×112 朝右、X=56、Y=78、单帧≤56t、覆盖 117 基础槽位并清理模板残留）。`,
-        `- ③ 动作、判定与 HUD：执行 /frames/normalize-batch 与 /hitboxes/auto-fit 后手调极限伸展/空地/蹲姿，核对 49 项目录动作、换线(#15)、投技(#184)、32×32 头像与双自定义同屏 HUD（确保灵力条配色不被误覆盖）。`,
-        `- ④ 七招、终极技与配音：先用模块化原型跑通 7 招，复杂机制再上 Skill-Forge；终极技做完整「起势→命中推进→末击→收招」并测挥空/格挡/异线；8 轨 Z80 DPCM 配音（0=kiai..7=heal，8.18s）先试听 1=hurt 与 6=super，按 DPCM 编码后实机混音定版并排查连打语音抢断。`,
-        `- ⑤ 四阶段验收交付：静态体检≥85且 lint/validate 0 错误 → 清洁存档分场景实测 → 开场到结算连续实机录像（含原声） → 导出/安装 .yyhchar 并附出招表与未测项清单（若缺插件/素材则完成可达阶段并如实标明）。`,
-        ``,
-        `【请先和我对齐角色设定！我的初步想法是（可留空让你给我 3 个原创方案挑选）：】`,
-      ].join("\n");
+      return data;
     }
 
     async function copyTextSafe(text) {
@@ -4498,50 +8592,439 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     }
 
     const PROMPT_LABELS = {
-      auto: "角色工坊快速启动",
-      original: "原创角色全流程",
-      vanilla: "原版角色技能魔改",
-      skill_forge: "Skill-Forge 68000 机制",
-      section: "当前板块精调",
+      auto: "共创任务",
+      vanilla_tuning: "原版改一招",
+      vanilla_skill_mod: "原版加新招",
+      vanilla: "原版加新招",
+      original: "从零原创角色",
+      hd_skin: "原版高清换皮",
+      stage: "自定义地图",
+      continue: "继续当前修改",
+      section: "继续当前修改",
+      skill_forge: "Skill-Forge 机制",
     };
 
-    let currentModalPreset = "original";
-    function openAgentPromptModal(preset = "auto") {
+    let currentModalPreset = "vanilla_tuning";
+    let modalBaselineSnapshot = null;
+    let modalPreviewPromise = null;
+
+    function isPromptModalOpen() {
+      const m = $("modalAgentPrompt");
+      return Boolean(m && !m.classList.contains("hidden"));
+    }
+
+    function closeAgentPromptModal(restoreBaseline = true) {
+      const m = $("modalAgentPrompt");
+      if (!m) return;
+      m.classList.add("hidden");
+      if (restoreBaseline && modalBaselineSnapshot) {
+        if ($("pcIdeaInput")) $("pcIdeaInput").value = modalBaselineSnapshot.goal || "";
+        if ($("pcPreserveInput")) $("pcPreserveInput").value = modalBaselineSnapshot.preserve || "";
+        if ($("pcAiEnv")) $("pcAiEnv").value = modalBaselineSnapshot.agent_mode || "local";
+      }
+      state.modalTextManuallyEdited = false;
+      state.modalIsRepair = false;
+      state.modalRepairSpec = null;
+    }
+
+    function syncModalEditsToHome(resolvedTargetAid = null) {
+      if ($("pcIdeaInput") && $("ccGoalInput")) $("ccGoalInput").value = $("pcIdeaInput").value;
+      if ($("pcPreserveInput") && $("ccPreserveInput")) $("ccPreserveInput").value = $("pcPreserveInput").value;
+      if ($("pcAiEnv") && $("ccAgentMode")) $("ccAgentMode").value = $("pcAiEnv").value;
+      if (resolvedTargetAid != null && String(resolvedTargetAid).trim() !== "") {
+        const aidS = String(resolvedTargetAid);
+        state.targetMoveId = aidS;
+        state.targetLocked = true;
+        state.targetConfirmed = true;
+        if (state.proj?.animations?.[aidS] && String(state.animId) !== aidS) {
+          state.animId = aidS;
+          selectAnim(aidS);
+        }
+      }
+      saveCurrentRouteDraft();
+      renderCoCreateTargetSummary();
+    }
+
+    async function refreshPromptModalText() {
+      const ta = $("txtAgentPromptModal");
+      if (!ta) return;
+      const showGenes = (currentModalPreset === "original" || currentModalPreset === "vanilla" || currentModalPreset === "vanilla_skill_mod" || currentModalPreset === "skill_forge");
+      if ($("pcRowGenes")) $("pcRowGenes").classList.toggle("hidden", !showGenes);
+      if ($("pcPhysiqueWrap")) $("pcPhysiqueWrap").classList.toggle("hidden", currentModalPreset !== "original");
+      const reqId = ++state.taskReqSeq;
+      const reqRoute = currentModalPreset;
+      const reqPid = state.pid;
+      const reqRev = state.revision;
+      const p = (async () => {
+        try {
+          const res = await buildCharacterAgentTask(currentModalPreset, { fromModal: true });
+          if (reqId !== state.taskReqSeq || reqPid !== state.pid || reqRev !== state.revision || reqRoute !== currentModalPreset) return;
+          ta.value = res.prompt || "";
+          state.lastGeneratedPromptText = res.prompt || "";
+          state.modalTextManuallyEdited = false;
+          state.lastBuiltTaskMeta = res.task || null;
+        } catch (err) {
+          if (reqId !== state.taskReqSeq) return;
+          ta.value = "";
+          showCoCreateError(err.message, {
+            onRetry: () => refreshPromptModalText(),
+            manualLabel: err.targetStudio === "stage" ? "🏯 打开地图工坊" : (err.targetStudio === "hd" ? "🎨 打开高清工坊" : ""),
+            onManual: err.targetStudio
+              ? () => openTargetStudioWithHandoff(err.targetStudio, {
+                  goal: $("ccGoalInput")?.value || "",
+                  preserve: $("ccPreserveInput")?.value || "",
+                  agent_mode: $("ccAgentMode")?.value || "local",
+                })
+              : null,
+          });
+        }
+      })();
+      modalPreviewPromise = p;
+      return p;
+    }
+    window.__yyhRefreshPromptModal = refreshPromptModalText;
+
+    // Preview Modal is strictly READ-ONLY (zero saves, zero snapshots; Cancel restores unsaved modal edits!)
+    function openAgentPromptModal(preset = "auto", prefill = null) {
       updatePromptSectionLabel();
-      currentModalPreset = preset === "auto" ? (isVanillaMod() ? "vanilla" : "original") : preset;
+      let resolved = resolveEffectiveRoute(preset);
+      if (resolved === "section") resolved = "continue";
+      currentModalPreset = resolved;
       const modal = $("modalAgentPrompt");
       const ta = $("txtAgentPromptModal");
       if (!modal || !ta) return;
-      ta.value = buildCharacterAgentPrompt(currentModalPreset);
+      modalBaselineSnapshot = {
+        goal: $("ccGoalInput")?.value || "",
+        preserve: $("ccPreserveInput")?.value || "",
+        agent_mode: $("ccAgentMode")?.value || "local",
+      };
+      const goalVal = prefill && prefill.goal !== undefined ? prefill.goal : modalBaselineSnapshot.goal;
+      const preserveVal = prefill && prefill.preserve !== undefined ? prefill.preserve : modalBaselineSnapshot.preserve;
+      const modeVal = prefill && prefill.agent_mode ? prefill.agent_mode : modalBaselineSnapshot.agent_mode;
+      if ($("pcIdeaInput")) $("pcIdeaInput").value = goalVal;
+      if ($("pcPreserveInput")) $("pcPreserveInput").value = preserveVal;
+      if ($("pcAiEnv")) $("pcAiEnv").value = modeVal;
       modal.querySelectorAll("[data-modal-preset]").forEach((b) => {
         b.classList.toggle("active", b.dataset.modalPreset === currentModalPreset);
       });
+      state.modalIsRepair = Boolean(prefill && prefill.isRepair);
+      state.modalRepairSpec = (prefill && prefill.repairSpec) ? prefill.repairSpec : null;
       modal.classList.remove("hidden");
-    }
-
-    async function copyCharacterPrompt(preset = "auto") {
-      const txt = buildCharacterAgentPrompt(preset);
-      const ok = await copyTextSafe(txt);
-      const tabName = (CHAR_TAB_INFO[getActiveCharTab()] || CHAR_TAB_INFO.anim).name;
-      const resolved = preset === "auto" ? (isVanillaMod() ? "vanilla" : "original") : preset;
-      const lbl = resolved === "section" ? `当前板块「${tabName}」` : (PROMPT_LABELS[resolved] || "快速启动");
-      if (ok) {
-        toast(`📋 已复制「${lbl}」Agent 提示词！直接粘贴给你的 AI Agent 即可开干`);
-        const topBtn = $("btnTopCopyPrompt");
-        if (topBtn) {
-          topBtn.classList.add("copied");
-          topBtn.textContent = "✅ 已复制提示词";
-          clearTimeout(topBtn._t);
-          topBtn._t = setTimeout(() => {
-            topBtn.classList.remove("copied");
-            topBtn.textContent = "🤖 复制提示词";
-          }, 1800);
+      if (prefill && typeof prefill.manualText === "string") {
+        ta.value = prefill.manualText;
+        if (prefill.isManualCopyFallback) {
+          state.lastGeneratedPromptText = prefill.manualText;
+          state.modalTextManuallyEdited = false;
+        } else {
+          state.modalTextManuallyEdited = true;
         }
       } else {
-        openAgentPromptModal(resolved);
-        toast("剪贴板受限，已在弹窗中展开提示词供手动全选复制", "err");
+        refreshPromptModalText();
       }
     }
+
+    async function copyCharacterPrompt(preset = "auto", opts = {}) {
+      clearCoCreateError();
+      const modalOpen = isPromptModalOpen();
+      const fromModal = opts.fromModal !== undefined ? Boolean(opts.fromModal) : modalOpen;
+      const effectivePreset = (fromModal && preset === "auto") ? (currentModalPreset || "auto") : preset;
+      // A3: If modal preview is currently refreshing after fast typing, wait for it so outer & modal copy NEVER read stale text!
+      if (fromModal && modalPreviewPromise) {
+        try { await modalPreviewPromise; } catch {}
+      }
+      const reqId = ++state.taskReqSeq;
+      const resolvedRoute = resolveEffectiveRoute(effectivePreset);
+      const reqPid = state.pid;
+      const reqRev = state.revision;
+      const cfg = getPromptConfigOptions(fromModal);
+      const isRepairCopy = Boolean(opts.isRepair || (fromModal && state.modalIsRepair));
+      const activeRepairSpec = opts.repairSpec || ((fromModal && state.modalIsRepair && state.modalRepairSpec) ? state.modalRepairSpec : null);
+
+      // 1. Check conflict / fighter-mismatch / unsupported intent BEFORE any save or snapshot (E03, A1, A2, R6-04)
+      let hardConflictBlocked = false;
+      let trCheck = null;
+      if (!isRepairCopy && !["original", "hd_skin", "stage"].includes(resolvedRoute)) {
+        trCheck = resolveCurrentTargetState(fromModal ? { goal: cfg.goal, preserve: cfg.preserve, fromModal: true } : null);
+        if (
+          trCheck.status === "unsupported"
+          || trCheck.status === "conflict"
+        ) {
+          // R6-04: ANY unresolved conflict (including unconfirmed move_selection_mismatch!) MUST emit read-only
+          // clarification ONLY — ZERO snapshot, ZERO write authorization, ZERO rebinding of active_intent!
+          hardConflictBlocked = true;
+          if (!fromModal) renderCoCreateTargetSummary();
+        }
+        // B05: Check intersection with previously approved_items on the same move!
+        // Ask ONCE to explicitly release the old approval before sending a contradictory task or taking a snapshot.
+        if (!hardConflictBlocked && !opts.approvedOverrideConfirmed && state.pid && !state.isExample) {
+          const checkAid = trCheck?.resolved_move?.anim_id ?? trCheck?.requested_move?.anim_id ?? (state.animId ? Number(state.animId) : null);
+          const checkAsps = trCheck?.edit_spec?.target_aspects || [];
+          const appConflicts = findConflictingApprovedItems(checkAid, checkAsps);
+          if (appConflicts.length > 0) {
+            const confBar = $("ccApprovedConflictBar");
+            const conflictNames = appConflicts.map((c) => `「${c.item}」`).join("、");
+            const aspNames = checkAsps.map((a) => CC_ASPECT_LABELS[a] || a).join("、");
+            if (confBar) {
+              confBar.classList.remove("hidden");
+              confBar.innerHTML = `
+                <div>⚠️ <strong>跨轮意图变更确认</strong>：之前你曾确认 ${conflictNames}，但本轮任务要重新调整「${aspNames}」。是否解除旧认可，改为允许重新调整？</div>
+                <div class="cc-inline-alert-btns">
+                  <button type="button" id="btnCcConfirmReleaseApprovedTask" class="btn btn-xxs btn-primary">✅ 允许重新调整并移除旧认可</button>
+                  <button type="button" id="btnCcCancelReleaseApprovedTask" class="btn btn-xxs btn-ghost">取消，暂不发送</button>
+                </div>
+              `;
+              if ($("btnCcConfirmReleaseApprovedTask")) {
+                $("btnCcConfirmReleaseApprovedTask").onclick = async () => {
+                  const cSet = new Set(appConflicts.map((c) => c.item));
+                  const remaining = (state.reviewState?.approved_items || []).filter((it) => !cSet.has(String(it || "").trim()));
+                  await persistApprovedItemsUpdate(remaining);
+                  if ($("ccPreserveInput")) {
+                    const cleaned = stripAspectFromPreserveText($("ccPreserveInput").value, checkAsps);
+                    $("ccPreserveInput").value = cleaned || "其他所有原版招式、物理参数和声音";
+                  }
+                  confBar.classList.add("hidden");
+                  confBar.innerHTML = "";
+                  renderCoCreateHome();
+                  await copyCharacterPrompt(preset, { ...opts, approvedOverrideConfirmed: true });
+                };
+              }
+              if ($("btnCcCancelReleaseApprovedTask")) {
+                $("btnCcCancelReleaseApprovedTask").onclick = () => {
+                  confBar.classList.add("hidden");
+                  confBar.innerHTML = "";
+                  toast("已取消，保留原有认可项，未发送任务");
+                };
+              }
+            }
+            toast("⚠️ 本轮目标与先前认可项冲突，请先确认是否解除旧认可", "err");
+            return { ok: false, blocked: true, error: "approved_item_conflict", conflicts: appConflicts };
+          }
+        }
+      }
+
+      // 2. For writable character project tasks: validate dirty save (409 aborts!) and create/dedup auto-snapshot (failure aborts!) (E05, A1)
+      // CRITICAL (A1): NEVER save or create a snapshot on `mod_yusuke_vanilla` when conflict/mismatch/unsupported blocks writing!
+      const isWritableCharTask = (
+        !hardConflictBlocked
+        && !["stage", "hd_skin"].includes(resolvedRoute)
+        && !(resolvedRoute === "original" && (!state.pid || isVanillaMod() || state.isExample))
+        && Boolean(state.pid)
+        && !state.isExample
+        && !opts.skipAutoSnapshot
+      );
+
+      if (isWritableCharTask) {
+        if (state.dirty || state.pixDirty) {
+          const saved = await saveProject({ skipAudit: true });
+          if (!saved) {
+            const msg = "保存当前修改遇到冲突或失败，已中止复制可写任务（你的界面草稿已保留，未覆盖磁盘）。";
+            showCoCreateError(msg, { onRetry: () => copyCharacterPrompt(preset, opts) });
+            return { ok: false, blocked: true, error: "save_failed_or_conflict", message: msg };
+          }
+        }
+        // Snapshot dedup: reuse existing `before_agent` snapshot if it already matches current `state.revision`!
+        const hasDupSnap = (state.snapshots || []).some(
+          (s) => s.source === "before_agent" && s.revision && s.revision === state.revision
+        );
+        if (!hasDupSnap) {
+          try {
+            const snapResp = await apiPost(`/api/v1/projects/${encodeURIComponent(state.pid)}/snapshots`, {
+              label: `发任务前自动快照 (${state.revision || "cur"})`,
+              source: "before_agent",
+            });
+            if (reqId !== state.taskReqSeq || state.pid !== reqPid) {
+              return { ok: false, stale: true, error: "stale_request" };
+            }
+            state.snapshots = snapResp.snapshots || state.snapshots;
+            renderCoCreateSnapshots();
+          } catch (snapErr) {
+            const msg = `发任务前自动保存快照失败（${snapErr.message}），已暂停发任务，未覆盖草稿。`;
+            showCoCreateError(msg, { onRetry: () => copyCharacterPrompt(preset, opts) });
+            toast("⚠️ " + msg, "err");
+            return { ok: false, blocked: true, error: "snapshot_failed", message: msg };
+          }
+        }
+      }
+
+      // 3. Build task from real target studio service (NEVER fallback to fake default prompt on error!)
+      let txt = "";
+      let res = null;
+      const modalManualTxt = (fromModal && state.modalTextManuallyEdited)
+        ? ($("txtAgentPromptModal")?.value || "").trim()
+        : "";
+      const isUserManualPromptEdit = Boolean(
+        !isRepairCopy
+        && !opts.isManualCopyRetry
+        && (
+          (fromModal && state.modalTextManuallyEdited && modalManualTxt && modalManualTxt !== String(state.lastGeneratedPromptText || "").trim())
+          || (typeof opts.overrideText === "string" && opts.overrideText.trim() && state.modalTextManuallyEdited && opts.overrideText.trim() !== String(state.lastGeneratedPromptText || "").trim())
+        )
+      );
+
+      // P0-1 (R6-01): Build the SINGLE authoritative structured intent directly from the ACTUAL submitted inputs
+      // (reading modal inputs when `fromModal === true`, NEVER stale Home inputs!).
+      const submittedIntent = (!hardConflictBlocked && !isRepairCopy && !isUserManualPromptEdit)
+        ? buildConfirmedAcceptanceIntent({ goal: cfg.goal, preserve: cfg.preserve, fromModal })
+        : null;
+
+      if (typeof opts.overrideText === "string" && opts.overrideText.trim()) {
+        txt = opts.overrideText;
+        res = { ok: true, prompt: txt, task: state.lastBuiltTaskMeta || { route: resolvedRoute } };
+      } else if (modalManualTxt) {
+        txt = modalManualTxt;
+        res = { ok: true, prompt: txt, task: state.lastBuiltTaskMeta || { route: resolvedRoute } };
+      } else {
+        try {
+          res = await buildCharacterAgentTask(effectivePreset, { ...opts, fromModal, repairSpec: activeRepairSpec });
+        } catch (buildErr) {
+          if (reqId !== state.taskReqSeq) return { ok: false, stale: true, error: "stale_request" };
+          showCoCreateError(buildErr.message, {
+            onRetry: () => copyCharacterPrompt(preset, opts),
+            manualLabel: buildErr.targetStudio === "stage" ? "🏯 打开地图工坊" : (errLabelForStudio(buildErr.targetStudio)),
+            onManual: buildErr.targetStudio
+              ? () => openTargetStudioWithHandoff(buildErr.targetStudio, {
+                  goal: cfg.goal,
+                  preserve: cfg.preserve,
+                  agent_mode: cfg.agent_mode,
+                })
+              : null,
+          });
+          toast("⚠️ " + buildErr.message, "err");
+          return { ok: false, blocked: true, error: buildErr.code || "task_build_failed", message: buildErr.message };
+        }
+        if (reqId !== state.taskReqSeq || (reqPid && state.pid !== reqPid) || (!fromModal && reqRouteMismatch(resolvedRoute, effectivePreset))) {
+          return { ok: false, stale: true, error: "stale_request" };
+        }
+        txt = res.prompt || "";
+        state.lastGeneratedPromptText = txt;
+        if (res?.task?.writable === false) hardConflictBlocked = true;
+      }
+
+      // 4. Write to clipboard — if BOTH clipboard mechanisms fail, show manual-copy modal & NEVER say "已复制"! (E05, R6-03b)
+      const copied = await copyTextSafe(txt);
+      const resolved = res?.task?.route || resolvedRoute;
+      const lbl = hardConflictBlocked
+        ? "澄清建议（只读·未授权写入）"
+        : (isUserManualPromptEdit ? "手工自由文本（未绑定自动验收目标）" : (PROMPT_LABELS[resolved] || "共创任务"));
+      const revShown = hardConflictBlocked ? "" : (res?.task?.project?.revision || (isWritableCharTask ? state.revision : ""));
+
+      if (!copied) {
+        if ($("ccReceiptBanner")) $("ccReceiptBanner").classList.add("hidden");
+        const clipMsg = "系统剪贴板被拒绝（尚未复制成功），已在弹窗中展开完整任务供手动复制。";
+        showCoCreateError(clipMsg, {
+          onRetry: () => copyCharacterPrompt(preset, {
+            ...opts,
+            fromModal,
+            skipAutoSnapshot: true,
+            isManualCopyRetry: !isUserManualPromptEdit,
+            overrideText: txt,
+          }),
+        });
+        openAgentPromptModal(resolved, {
+          manualText: txt,
+          isManualCopyFallback: !isUserManualPromptEdit,
+          goal: cfg.goal,
+          preserve: cfg.preserve,
+          agent_mode: cfg.agent_mode,
+          isRepair: isRepairCopy,
+          repairSpec: activeRepairSpec,
+        });
+        toast("⚠️ " + clipMsg, "err");
+        return { ok: true, prompt: txt, copied: false, manual_copy_available: true, task: res?.task || null };
+      }
+
+      const canBindProjectIntent = Boolean(
+        !hardConflictBlocked
+        && !["stage", "hd_skin"].includes(resolvedRoute)
+        && !(resolvedRoute === "original" && (!state.pid || isVanillaMod() || state.isExample))
+        && state.pid
+        && !state.isExample
+      );
+      let boundIntent = null;
+      if (canBindProjectIntent) {
+        state.lastCopiedRevision = state.revision;
+        if (isUserManualPromptEdit) {
+          // P0-1 (R6-03c): NEVER silently keep an old structured intent when user manually rewrote the full prompt text!
+          boundIntent = await persistConfirmedIntent(null, false, {
+            unboundManualPrompt: true,
+            note: "手工自由文本，未绑定自动验收目标",
+            manualPromptExcerpt: txt,
+          });
+        } else {
+          if (fromModal && !isRepairCopy) {
+            syncModalEditsToHome(submittedIntent?.target_anim_id ?? null);
+          }
+          if (isRepairCopy) {
+            boundIntent = await persistConfirmedIntent(
+              state.reviewState?.active_intent || buildConfirmedAcceptanceIntent(),
+              false,
+              { forceNewRound: false, preserveFrozenBaseline: true }
+            );
+          } else if (submittedIntent) {
+            boundIntent = await persistConfirmedIntent(submittedIntent, false, {
+              forceNewRound: true,
+              preserveFrozenBaseline: false,
+            });
+          }
+        }
+        renderCoCreateTargetSummary();
+        renderCoCreateCompareBrief();
+        if (state.lastAcceptance) renderAcceptanceSummary(state.lastAcceptance);
+      }
+      if ($("ccReceiptBanner") && $("ccReceiptText")) {
+        if (hardConflictBlocked) {
+          $("ccReceiptText").textContent = `⚠️ 目标存在冲突，仅复制了只读澄清提示（未创建快照、禁止写入当前工程）。请先在上方目标卡解决冲突。`;
+        } else if (isUserManualPromptEdit) {
+          $("ccReceiptText").textContent = `⚠️ 已复制手工改写的自由文本（未绑定自动验收目标，已解除旧目标绑定）。如需自动核对数值，请改在「想改什么」输入框修改后重新生成。`;
+        } else {
+          const revPart = revShown ? `（基准版本 ${revShown}）` : "";
+          $("ccReceiptText").textContent = `📋 已复制「${lbl}」任务${revPart}，等待外部 Agent 返回或写回改动。`;
+        }
+        $("ccReceiptBanner").classList.remove("hidden");
+      }
+      toast(
+        hardConflictBlocked
+          ? "⚠️ 检测到冲突：仅复制了只读澄清提示，未授权写入旧工程"
+          : (isUserManualPromptEdit
+            ? "⚠️ 已复制手工自由文本（未绑定自动验收目标）"
+            : `📋 已复制「${lbl}」任务（等待外部 Agent 返回结果）`),
+        (hardConflictBlocked || isUserManualPromptEdit) ? "err" : "ok"
+      );
+      const topBtn = $("btnTopCopyPrompt");
+      if (topBtn) {
+        topBtn.classList.add("copied");
+        topBtn.textContent = hardConflictBlocked ? "⚠️ 已复制澄清" : (isUserManualPromptEdit ? "⚠️ 已复制自由文本" : "✅ 已复制任务");
+        clearTimeout(topBtn._t);
+        topBtn._t = setTimeout(() => {
+          topBtn.classList.remove("copied");
+          topBtn.textContent = "🤖 复制提示词";
+        }, 1800);
+      }
+      return {
+        ok: true,
+        prompt: txt,
+        copied: true,
+        writable: !hardConflictBlocked,
+        unbound_manual_prompt: isUserManualPromptEdit,
+        intent: boundIntent,
+        task: res?.task || null,
+      };
+    }
+
+    function errLabelForStudio(st) {
+      return st === "hd" ? "🎨 打开高清工坊" : (st === "stage" ? "🏯 打开地图工坊" : "");
+    }
+
+    function reqRouteMismatch(resolvedRoute, preset) {
+      return preset === "auto" && state.ccRoute && state.ccRoute !== resolvedRoute;
+    }
+
+    // Unified hook for Electron Launcher topbar Copy Prompt button (E02 & A3: respects live Preview Modal when open!)
+    window.__yyhCopyActiveTask = (opts = {}) => {
+      const useModal = opts.fromModal !== undefined ? Boolean(opts.fromModal) : isPromptModalOpen();
+      return copyCharacterPrompt(useModal ? (currentModalPreset || "auto") : "auto", { ...opts, fromModal: useModal });
+    };
+    window.__yyhOpenAgentPromptModal = (preset = "auto", prefill = null) => openAgentPromptModal(preset, prefill);
 
     const topCopyBtn = $("btnTopCopyPrompt");
     const topMenuBtn = $("btnTopPromptMenu");
@@ -4553,7 +9036,9 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     if (topCopyBtn) {
       topCopyBtn.onclick = () => {
         closePromptMenu();
-        copyCharacterPrompt("auto");
+        // Uses the EXACT same unified draft (or visible modal preview when open!) as Home Copy & Electron Launcher (E02, A3)!
+        const useModal = isPromptModalOpen();
+        copyCharacterPrompt(useModal ? (currentModalPreset || "auto") : "auto", { fromModal: useModal });
       };
     }
     if (topMenuBtn && promptMenu) {
@@ -4569,7 +9054,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
           const p = item.dataset.promptPreset;
           closePromptMenu();
           if (p === "preview") openAgentPromptModal("auto");
-          else copyCharacterPrompt(p);
+          else copyCharacterPrompt(p, { fromModal: false });
         };
       });
       document.addEventListener("click", (e) => {
@@ -4581,7 +9066,10 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
         if (e.key === "Escape") {
           closePromptMenu();
           if ($("modalAgentPrompt") && !$("modalAgentPrompt").classList.contains("hidden")) {
-            $("modalAgentPrompt").classList.add("hidden");
+            closeAgentPromptModal(true);
+          }
+          if ($("modalSaveConflict") && !$("modalSaveConflict").classList.contains("hidden")) {
+            $("modalSaveConflict").classList.add("hidden");
           }
         }
       });
@@ -4594,25 +9082,357 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
           modalPrompt.querySelectorAll("[data-modal-preset]").forEach((x) => {
             x.classList.toggle("active", x === b);
           });
-          $("txtAgentPromptModal").value = buildCharacterAgentPrompt(currentModalPreset);
+          refreshPromptModalText();
         };
       });
-      if ($("btnCloseAgentPrompt")) $("btnCloseAgentPrompt").onclick = () => modalPrompt.classList.add("hidden");
-      modalPrompt.onclick = (e) => { if (e.target === modalPrompt) modalPrompt.classList.add("hidden"); };
+      // Optional mechanic chips: allow 0, 1, or 2 active (NEVER force >=1!)
+      modalPrompt.querySelectorAll("#pcGeneChips .pc-chip").forEach((chip) => {
+        chip.onclick = () => {
+          const active = modalPrompt.querySelectorAll("#pcGeneChips .pc-chip.active");
+          if (chip.classList.contains("active")) {
+            chip.classList.remove("active");
+          } else {
+            if (active.length >= 2) active[0].classList.remove("active");
+            chip.classList.add("active");
+          }
+          refreshPromptModalText();
+        };
+      });
+      ["pcAiEnv", "pcPhysique", "pcVoicePlan"].forEach((id) => {
+        if ($(id)) $(id).onchange = refreshPromptModalText;
+      });
+      if ($("pcIdeaInput")) {
+        $("pcIdeaInput").oninput = () => {
+          if (state.modalIsRepair) { state.modalRepairSpec = null; state.modalIsRepair = false; }
+          refreshPromptModalText();
+        };
+      }
+      if ($("pcPreserveInput")) {
+        $("pcPreserveInput").oninput = () => {
+          if (state.modalIsRepair) { state.modalRepairSpec = null; state.modalIsRepair = false; }
+          refreshPromptModalText();
+        };
+      }
+      if ($("txtAgentPromptModal")) {
+        $("txtAgentPromptModal").oninput = () => {
+          const curVal = ($("txtAgentPromptModal")?.value || "").trim();
+          state.modalTextManuallyEdited = (curVal !== String(state.lastGeneratedPromptText || "").trim());
+        };
+      }
+      if ($("btnCloseAgentPrompt")) $("btnCloseAgentPrompt").onclick = () => closeAgentPromptModal(true);
+      modalPrompt.onclick = (e) => { if (e.target === modalPrompt) closeAgentPromptModal(true); };
       if ($("btnCopyAgentPromptModal")) {
         $("btnCopyAgentPromptModal").onclick = async () => {
-          const txt = $("txtAgentPromptModal").value;
-          const ok = await copyTextSafe(txt);
-          if (ok) {
-            toast("📋 已复制编辑后的 AI Agent 提示词！");
-            modalPrompt.classList.add("hidden");
-          } else {
-            $("txtAgentPromptModal").select();
-            toast("请按 Ctrl+C 复制已选中的提示词", "err");
+          if (modalPreviewPromise) {
+            try { await modalPreviewPromise; } catch {}
+          }
+          const txt = ($("txtAgentPromptModal")?.value || "").trim();
+          if (!txt) {
+            toast("当前没有可复制的有效任务文本", "err");
+            return;
+          }
+          const isRepModal = Boolean(state.modalIsRepair);
+          const repSpecModal = state.modalRepairSpec || null;
+          const isManualDiff = Boolean(state.modalTextManuallyEdited && txt !== String(state.lastGeneratedPromptText || "").trim());
+          const res = await copyCharacterPrompt(currentModalPreset, {
+            fromModal: true,
+            isRepair: isRepModal,
+            repairSpec: repSpecModal,
+            overrideText: isManualDiff ? txt : undefined,
+          });
+          if (res?.copied) {
+            state.modalIsRepair = false;
+            state.modalRepairSpec = null;
+            closeAgentPromptModal(false);
           }
         };
       }
     }
+    if ($("btnOpenCoCreateWizard")) $("btnOpenCoCreateWizard").onclick = () => openAgentPromptModal("auto");
+
+    // --- Co-Creation Starter Home & View Toggle ---
+    let initView = "cocreate";
+    try {
+      const sv = localStorage.getItem("yyh_char_studio_view");
+      if (sv === "editor" || sv === "cocreate") initView = sv;
+    } catch {}
+    setStudioViewMode(initView, false);
+
+    if ($("btnOpenExpertEditor")) $("btnOpenExpertEditor").onclick = () => setStudioViewMode("editor");
+    if ($("btnCcDiy")) {
+      $("btnCcDiy").onclick = async () => {
+        const r = state.ccRoute || "vanilla_tuning";
+        if (r === "stage") {
+          openTargetStudioWithHandoff("stage", { goal: $("ccGoalInput")?.value || "", preserve: $("ccPreserveInput")?.value || "" });
+          return;
+        }
+        if (r === "hd_skin") {
+          openTargetStudioWithHandoff("hd", { goal: $("ccGoalInput")?.value || "", preserve: $("ccPreserveInput")?.value || "" });
+          return;
+        }
+        if (r === "original" && (!state.pid || isVanillaMod() || state.isExample)) {
+          openNewModal("original");
+          return;
+        }
+        if (!state.pid || state.isExample) {
+          const tr = resolveCurrentTargetState();
+          if (tr.status === "resolved" && tr.fighter && tr.resolved_move) {
+            const created = await quickCreateDraftForTarget();
+            if (!created) return;
+          } else {
+            openNewModal("vanilla");
+            return;
+          }
+        } else if (state.targetMoveId && state.proj?.animations?.[state.targetMoveId]) {
+          selectAnim(state.targetMoveId);
+        }
+        setStudioViewMode("editor");
+      };
+    }
+    if ($("btnToggleCoCreateView")) {
+      $("btnToggleCoCreateView").onclick = () => setStudioViewMode(state.viewMode === "cocreate" ? "editor" : "cocreate");
+    }
+    document.querySelectorAll("#ccRoutePills .cc-route-btn").forEach((b) => {
+      b.onclick = () => switchCoCreateRoute(b.dataset.ccRoute || "vanilla_tuning");
+    });
+    if ($("ccGoalInput")) {
+      $("ccGoalInput").oninput = () => {
+        state.targetConfirmed = false;
+        state.aspectUserPicked = false;
+        state.startValueMismatchConfirmed = "";
+        if (state.pendingRound2Spec) state.pendingRound2Spec.for_current_goal = false;
+        if ($("ccRestoreArchiveBanner")) $("ccRestoreArchiveBanner").classList.add("hidden");
+        saveCurrentRouteDraft();
+        renderCoCreateTargetSummary();
+        renderCoCreateCompareBrief();
+        updateCreationStepper();
+      };
+    }
+    if ($("ccPreserveInput")) {
+      $("ccPreserveInput").oninput = () => {
+        state.targetConfirmed = false;
+        saveCurrentRouteDraft();
+        renderCoCreateTargetSummary();
+        renderCoCreateCompareBrief();
+      };
+    }
+    if ($("ccAgentMode")) {
+      $("ccAgentMode").onchange = () => {
+        saveCurrentRouteDraft();
+        clearCoCreateError();
+      };
+    }
+    if ($("ccTargetFighter")) {
+      $("ccTargetFighter").onchange = (e) => {
+        state.targetFighterSlot = e.target.value !== "" ? Number(e.target.value) : null;
+        saveCurrentRouteDraft();
+        renderCoCreateTargetSummary();
+      };
+    }
+    if ($("ccTargetMove")) {
+      $("ccTargetMove").onchange = (e) => {
+        state.targetMoveId = e.target.value || "";
+        state.targetLocked = Boolean(state.targetMoveId);
+        state.targetConfirmed = Boolean(state.targetMoveId);
+        if (state.targetMoveId && state.pid && state.proj?.animations?.[state.targetMoveId]) {
+          selectAnim(state.targetMoveId);
+        } else if (state.targetMoveId) {
+          state.animId = state.targetMoveId;
+        }
+        saveCurrentRouteDraft();
+        renderCoCreateTargetSummary();
+        updateCreationStepper();
+      };
+    }
+    if ($("ccTargetAspect")) {
+      $("ccTargetAspect").onchange = (e) => {
+        state.targetAspect = e.target.value || "";
+        state.aspectUserPicked = Boolean(state.targetAspect);
+        saveCurrentRouteDraft();
+        renderCoCreateTargetSummary();
+      };
+    }
+    if ($("ccDamageModeSelect")) {
+      $("ccDamageModeSelect").onchange = (e) => {
+        state.damageTargetMode = e.target.value === "runtime_hp_drop" ? "runtime_hp_drop" : "config_damage";
+        renderCoCreateTargetSummary();
+        persistConfirmedIntent();
+      };
+    }
+    if ($("btnCcQuickDraft")) $("btnCcQuickDraft").onclick = () => quickCreateDraftForTarget();
+    if ($("btnCcRetryAction")) {
+      $("btnCcRetryAction").onclick = () => {
+        if (typeof state.lastRetryAction === "function") state.lastRetryAction();
+      };
+    }
+    if ($("btnCcCopyTask")) $("btnCcCopyTask").onclick = () => copyCharacterPrompt("auto", { fromModal: false });
+    if ($("btnCcPreviewTask")) {
+      $("btnCcPreviewTask").onclick = () => openAgentPromptModal("auto");
+    }
+    if ($("btnCcCheckUpdate")) $("btnCcCheckUpdate").onclick = () => checkExternalRevisionSync();
+    if ($("btnCcPlaytest")) $("btnCcPlaytest").onclick = () => doPlaytest("training");
+    if ($("btnCcApprove")) $("btnCcApprove").onclick = () => submitRoundFeedback("approved").catch((e) => toast(e.message, "err"));
+    if ($("btnCcNeedsRefine")) $("btnCcNeedsRefine").onclick = () => submitRoundFeedback("needs_changes").catch((e) => toast(e.message, "err"));
+    if ($("ccFeedbackInput")) {
+      $("ccFeedbackInput").oninput = () => {
+        state.feedbackRelativeChoice = "";
+        refreshFeedbackDisambiguation();
+      };
+    }
+    document.querySelectorAll("#ccFeedbackTags .cc-tag-btn").forEach((b) => {
+      b.onclick = () => {
+        const inp = $("ccFeedbackInput");
+        if (!inp) return;
+        const t = b.dataset.fbTag || "";
+        state.feedbackRelativeChoice = "";
+        inp.value = inp.value.trim() ? `${inp.value.trim()}；${t}` : t;
+        inp.focus();
+        refreshFeedbackDisambiguation();
+      };
+    });
+    if ($("btnCcSaveSnap")) $("btnCcSaveSnap").onclick = () => saveSnapshotNow().catch((e) => toast(e.message, "err"));
+    if ($("btnSaveSnapshotTop")) $("btnSaveSnapshotTop").onclick = () => saveSnapshotNow().catch((e) => toast(e.message, "err"));
+    if ($("btnCcNewWork")) {
+      $("btnCcNewWork").onclick = () => {
+        const r = state.ccRoute || "vanilla_tuning";
+        if (r === "stage") {
+          const ok = openTargetStudioWithHandoff("stage", {
+            goal: $("ccGoalInput")?.value || "",
+            preserve: $("ccPreserveInput")?.value || "",
+            agent_mode: $("ccAgentMode")?.value || "local",
+          });
+          if (!ok) {
+            showCoCreateError("地图工坊尚未启动，请从左侧栏打开「地图工坊」新建地图（你的草稿已保留）。", {});
+          }
+          return;
+        }
+        if (r === "hd_skin") {
+          const ok = openTargetStudioWithHandoff("hd", {
+            goal: $("ccGoalInput")?.value || "",
+            preserve: $("ccPreserveInput")?.value || "",
+            agent_mode: $("ccAgentMode")?.value || "local",
+          });
+          if (!ok) {
+            showCoCreateError("高清工坊尚未启动，请从左侧栏打开「高清工坊」新建高清包（你的草稿已保留）。", {});
+          }
+          return;
+        }
+        if (r === "original") {
+          openNewModal("original");
+          return;
+        }
+        openNewModal("vanilla");
+      };
+    }
+
+    // --- External Update Banner Handlers ---
+    if ($("btnExtReload")) {
+      $("btnExtReload").onclick = () => loadProject(state.pid, { preserveSelection: true });
+    }
+    if ($("btnExtViewDiff")) {
+      $("btnExtViewDiff").onclick = () => {
+        refreshAnimComparison();
+        toast("已在动画区和共创页刷新本轮前后对比");
+      };
+    }
+    if ($("btnExtDismiss")) {
+      $("btnExtDismiss").onclick = () => $("externalUpdateBanner")?.classList.add("hidden");
+    }
+
+    // --- HTTP 409 Save Conflict Modal Handlers (SAVE02) ---
+    if ($("btnConflictCancel")) {
+      $("btnConflictCancel").onclick = () => {
+        // Keep UI draft & dirty state completely intact!
+        $("modalSaveConflict")?.classList.add("hidden");
+        toast("已取消覆盖，你的界面草稿完整保留");
+      };
+    }
+    if ($("btnConflictUseServer")) {
+      $("btnConflictUseServer").onclick = async () => {
+        $("modalSaveConflict")?.classList.add("hidden");
+        await loadProject(state.pid, { preserveSelection: true });
+        toast("已载入磁盘最新版本");
+      };
+    }
+    if ($("btnConflictUseMine")) {
+      $("btnConflictUseMine").onclick = async () => {
+        const curServerRev = state.pendingConflict?.data?.current_revision || "";
+        $("modalSaveConflict")?.classList.add("hidden");
+        await saveProject({ forceOverwrite: true, expectedRevision: curServerRev });
+      };
+    }
+    if ($("btnConflictSaveCopy")) {
+      $("btnConflictSaveCopy").onclick = async () => {
+        const draftProj = deepClone(state.proj);
+        const copyId = `${state.pid}_copy_${Math.floor(Date.now() / 1000) % 10000}`;
+        try {
+          await apiPost("/api/projects/create", {
+            id: copyId,
+            name: `${draftProj.profile?.name || state.pid} (副本)`,
+            kanji: draftProj.profile?.kanji || "副本",
+            clone_from: state.pid,
+          });
+          await apiPost(`/api/projects/${encodeURIComponent(copyId)}/save`, {
+            profile: draftProj.profile,
+            palettes: draftProj.palettes,
+            slot_to_frame: draftProj.slot_to_frame,
+            frames_meta: draftProj.frames_meta,
+            animations: draftProj.animations,
+            hitboxes: draftProj.hitboxes,
+            skills: draftProj.skills,
+            fx_config: draftProj.fx_config,
+            voices: draftProj.voices,
+          });
+          $("modalSaveConflict")?.classList.add("hidden");
+          await refreshProjectList();
+          await loadProject(copyId);
+          toast(`已将你的草稿另存为副本：${copyId}`);
+        } catch (err) {
+          toast("另存副本失败: " + err.message, "err");
+        }
+      };
+    }
+
+    // Auto-check external revision on focus / visibility return
+    window.addEventListener("focus", () => { checkExternalRevisionSync(); });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkExternalRevisionSync();
+    });
+
+    // Beginner / Expert View Mode Toggle (hides hex/ROM internal clutter in Beginner Mode)
+    const applyBeginnerMode = (isBeginner) => {
+      document.body.classList.toggle("beginner-mode", Boolean(isBeginner));
+      const btn = $("btnBeginnerMode");
+      if (btn) btn.textContent = isBeginner ? "🌱 新手视图" : "🔧 专家视图";
+      try { localStorage.setItem("yyh_char_studio_beginner", isBeginner ? "1" : "0"); } catch {}
+    };
+    let initBeginner = true;
+    try {
+      const saved = localStorage.getItem("yyh_char_studio_beginner");
+      if (saved === "0") initBeginner = false;
+    } catch {}
+    applyBeginnerMode(initBeginner);
+    if ($("btnBeginnerMode")) {
+      $("btnBeginnerMode").onclick = () => {
+        const next = !document.body.classList.contains("beginner-mode");
+        applyBeginnerMode(next);
+        toast(next ? "🌱 已切换至新手引导视图（隐藏底层十六进制字节）" : "🔧 已切换至专家视图（显示全部 Treasure 底层字段）");
+      };
+    }
+
+    // 5-Stage Honest Creation Stepper Navigation
+    document.querySelectorAll("#creationStepper .cs-step").forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.gotoView === "cocreate") {
+          setStudioViewMode("cocreate");
+          return;
+        }
+        setStudioViewMode("editor");
+        const t = b.dataset.gotoTab;
+        const dock = document.querySelector(`.dock-btn[data-tab="${t}"]`);
+        if (dock) dock.click();
+      };
+    });
     const btnCopyPrompt = $("btnCopyAgentPrompt");
     if (btnCopyPrompt) btnCopyPrompt.onclick = () => copyCharacterPrompt("auto");
     if ($("btnPreviewAgentPrompt")) $("btnPreviewAgentPrompt").onclick = () => openAgentPromptModal("auto");
@@ -4663,20 +9483,45 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
         $("newProjName").value = `${f.name_zh}·${modeLbl}`;
       }
     };
+    const populateStarterTemplates = () => {
+      const sel = $("newProjTemplate");
+      const list = state.meta?.starter_templates;
+      if (!sel || !Array.isArray(list) || !list.length) return;
+      sel.innerHTML = "";
+      for (const tpl of list) {
+        const opt = document.createElement("option");
+        opt.value = tpl.id;
+        opt.textContent = tpl.name;
+        opt.title = tpl.desc || "";
+        sel.appendChild(opt);
+      }
+      sel.value = list[0].id;
+    };
     const setNewProjMode = (mode) => {
-      state.newProjMode = mode === "vanilla" ? "vanilla" : "original";
-      const isVan = state.newProjMode === "vanilla";
-      if ($("btnModeOriginal")) $("btnModeOriginal").classList.toggle("active", !isVan);
+      const m = (mode === "vanilla" || mode === "hd_skin") ? mode : "original";
+      state.newProjMode = m;
+      const isVan = m === "vanilla";
+      const isHd = m === "hd_skin";
+      if ($("btnModeOriginal")) $("btnModeOriginal").classList.toggle("active", m === "original");
       if ($("btnModeVanilla")) $("btnModeVanilla").classList.toggle("active", isVan);
+      if ($("btnModeHdSkin")) $("btnModeHdSkin").classList.toggle("active", isHd);
       if ($("newProjVanillaFields")) $("newProjVanillaFields").classList.toggle("hidden", !isVan);
-      if ($("newProjOriginalFields")) $("newProjOriginalFields").classList.toggle("hidden", isVan);
+      if ($("newProjHdSkinFields")) $("newProjHdSkinFields").classList.toggle("hidden", !isHd);
+      if ($("newProjCommonFields")) $("newProjCommonFields").classList.toggle("hidden", isHd);
+      if ($("newProjOriginalFields")) $("newProjOriginalFields").classList.toggle("hidden", isVan || isHd);
+      if ($("btnConfirmNewProj")) $("btnConfirmNewProj").classList.toggle("hidden", isHd);
       if ($("newProjModalTitle")) {
-        $("newProjModalTitle").textContent = isVan ? "⚔️ 从本机 ROM 载入原版角色技能 Mod" : "＋ 新建原创角色工程";
+        $("newProjModalTitle").textContent = isHd
+          ? "✨ 原版角色高清换皮 / 性转（最简单 10 分钟路线）"
+          : isVan
+            ? "⚔️ 从本机 ROM 载入原版角色技能 Mod（0 画图）"
+            : "🔥 新建原创角色工程（推荐精简 4 招特色骨架）";
       }
       if (isVan) {
         populateVanillaFighterSelect();
         autoFillVanillaDefaults();
-      } else {
+      } else if (m === "original") {
+        populateStarterTemplates();
         $("newProjId").value = "";
         $("newProjName").value = "";
       }
@@ -4689,6 +9534,19 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
     if ($("btnNewVanillaMod")) $("btnNewVanillaMod").onclick = () => openNewModal("vanilla");
     if ($("btnModeOriginal")) $("btnModeOriginal").onclick = () => setNewProjMode("original");
     if ($("btnModeVanilla")) $("btnModeVanilla").onclick = () => setNewProjMode("vanilla");
+    if ($("btnModeHdSkin")) $("btnModeHdSkin").onclick = () => setNewProjMode("hd_skin");
+    if ($("btnJumpHdStudioFromModal")) {
+      $("btnJumpHdStudioFromModal").onclick = () => {
+        window.open("http://127.0.0.1:19960/", "_blank");
+        toast("🎨 已打开 YYH 高清工坊 (19960)，如未启动请先在启动器左侧点「高清工坊」或运行 启动_高清工坊.bat", "ok");
+      };
+    }
+    if ($("btnCopyHdSkinPromptFromModal")) {
+      $("btnCopyHdSkinPromptFromModal").onclick = () => {
+        $("modalNewProj").classList.add("hidden");
+        copyCharacterPrompt("hd_skin");
+      };
+    }
     if ($("newVanillaSlot")) $("newVanillaSlot").onchange = autoFillVanillaDefaults;
     if ($("newVanillaMode")) $("newVanillaMode").onchange = autoFillVanillaDefaults;
     $("btnCancelNewProj").onclick = () => $("modalNewProj").classList.add("hidden");
@@ -4962,9 +9820,9 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       renderKeyframeStrip(); drawAnimCanvas();
     };
 
-    // Hitbox inspector bindings
+    // Hitbox inspector bindings (B01: auto-isolate shared hitbox slots before mutating!)
     $("inpHbMetaSlot").oninput = async () => {
-      const hb = currentHb();
+      const hb = ensureEditableHbForCurrentAnim("修改精灵槽");
       if (!hb) return;
       const maxMeta = Math.max(155, (state.vanillaInfo?.n_meta || 156) - 1);
       hb.meta_slot = Math.max(0, Math.min(maxMeta, parseInt($("inpHbMetaSlot").value, 10) || 0));
@@ -4973,13 +9831,38 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       renderKeyframeStrip(); drawAnimCanvas();
     };
     const ensureAtkHdr = (hb) => hb.attack_hdr || (hb.attack_hdr = { damage: 8, chip_stun: 3, hit_prop: 0x0c, hit_flag: 0x10 });
-    $("inpAtkDmg").oninput = () => { const hb = currentHb(); if (!hb) return; ensureAtkHdr(hb).damage = Math.max(0, Math.min(223, parseInt($("inpAtkDmg").value, 10) || 0)); markDirty(true); renderFrameMeter(); };
-    $("inpAtkChip").oninput = () => { const hb = currentHb(); if (!hb) return; ensureAtkHdr(hb).chip_stun = Math.max(0, Math.min(127, parseInt($("inpAtkChip").value, 10) || 0)); markDirty(true); };
-    $("inpAtkProp").onchange = () => { const hb = currentHb(); if (!hb) return; ensureAtkHdr(hb).hit_prop = parseByte($("inpAtkProp").value, 0x0c); $("inpAtkProp").value = hex2(hb.attack_hdr.hit_prop); markDirty(true); };
-    $("inpAtkFlag").onchange = () => { const hb = currentHb(); if (!hb) return; ensureAtkHdr(hb).hit_flag = parseByte($("inpAtkFlag").value, 0x10); $("inpAtkFlag").value = hex2(hb.attack_hdr.hit_flag); markDirty(true); };
+    $("inpAtkDmg").oninput = () => {
+      const val = Math.max(0, Math.min(223, parseInt($("inpAtkDmg").value, 10) || 0));
+      const hb = ensureEditableHbForCurrentAnim("修改伤害");
+      if (!hb) return;
+      ensureAtkHdr(hb).damage = val;
+      markDirty(true);
+      renderFrameMeter();
+    };
+    $("inpAtkChip").oninput = () => {
+      const val = Math.max(0, Math.min(127, parseInt($("inpAtkChip").value, 10) || 0));
+      const hb = ensureEditableHbForCurrentAnim("修改削血/眩晕");
+      if (!hb) return;
+      ensureAtkHdr(hb).chip_stun = val;
+      markDirty(true);
+    };
+    $("inpAtkProp").onchange = () => {
+      const hb = ensureEditableHbForCurrentAnim("修改命中属性");
+      if (!hb) return;
+      ensureAtkHdr(hb).hit_prop = parseByte($("inpAtkProp").value, 0x0c);
+      $("inpAtkProp").value = hex2(hb.attack_hdr.hit_prop);
+      markDirty(true);
+    };
+    $("inpAtkFlag").onchange = () => {
+      const hb = ensureEditableHbForCurrentAnim("修改硬直标志");
+      if (!hb) return;
+      ensureAtkHdr(hb).hit_flag = parseByte($("inpAtkFlag").value, 0x10);
+      $("inpAtkFlag").value = hex2(hb.attack_hdr.hit_flag);
+      markDirty(true);
+    };
 
     $("btnAddAtkBox").onclick = () => {
-      const hb = currentHb(); if (!hb) return;
+      const hb = ensureEditableHbForCurrentAnim("新增攻击框"); if (!hb) return;
       hb.attack_boxes = hb.attack_boxes || [];
       ensureAtkHdr(hb);
       if (hb.attack_hdr.damage === 0) hb.attack_hdr.damage = 10;
@@ -4989,7 +9872,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       syncKeyframeInspector(); renderFrameMeter(); renderKeyframeStrip(); drawAnimCanvas();
     };
     $("btnAddHrtBox").onclick = () => {
-      const hb = currentHb(); if (!hb) return;
+      const hb = ensureEditableHbForCurrentAnim("新增受击框"); if (!hb) return;
       hb.hurtboxes = hb.hurtboxes || [];
       hb.hurtboxes.push({ cx: 0, cy: -34, hw: 10, hh: 14 });
       state.selectedBox = { type: "hurt", idx: hb.hurtboxes.length - 1 };
@@ -4997,7 +9880,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       renderBoxList(); drawAnimCanvas();
     };
     $("btnAddGrdBox").onclick = () => {
-      const hb = currentHb(); if (!hb) return;
+      const hb = ensureEditableHbForCurrentAnim("新增防御框"); if (!hb) return;
       hb.guard_boxes = hb.guard_boxes || [];
       hb.guard_boxes.push({ cx: 24, cy: -38, hw: 20, hh: 14 });
       state.selectedBox = { type: "guard", idx: hb.guard_boxes.length - 1 };
@@ -5005,14 +9888,14 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
       renderBoxList(); drawAnimCanvas();
     };
     $("btnTogglePsh").onclick = () => {
-      const hb = currentHb(); if (!hb) return;
+      const hb = ensureEditableHbForCurrentAnim("切换推挤框"); if (!hb) return;
       hb.pushbox = hb.pushbox ? null : { cx: 0, cy: -14, hw: 9, hh: 26 };
       state.selectedBox = hb.pushbox ? { type: "push", idx: 0 } : null;
       markDirty(true);
       renderBoxList(); drawAnimCanvas();
     };
     $("btnDelSelBox").onclick = () => {
-      const hb = currentHb(); if (!hb || !state.selectedBox) return;
+      const hb = ensureEditableHbForCurrentAnim("删除判定框"); if (!hb || !state.selectedBox) return;
       const { type, idx } = state.selectedBox;
       if (type === "attack") hb.attack_boxes.splice(idx, 1);
       else if (type === "hurt") hb.hurtboxes.splice(idx, 1);
@@ -5071,7 +9954,9 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
 
     [["inpBoxCx", "cx"], ["inpBoxCy", "cy"], ["inpBoxHw", "hw"], ["inpBoxHh", "hh"]].forEach(([id, prop]) => {
       $(id).oninput = () => {
-        const box = getBoxObj(currentHb(), state.selectedBox);
+        const hb = ensureEditableHbForCurrentAnim("调整判定框尺寸");
+        if (!hb) return;
+        const box = getBoxObj(hb, state.selectedBox);
         if (!box) return;
         box[prop] = parseInt($(id).value, 10) || 0;
         if (prop === "hw" || prop === "hh") box[prop] = Math.max(1, Math.min(120, box[prop]));
@@ -5213,7 +10098,7 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
             target_height: parseInt($("impTargetH").value, 10) || 68,
             strip_greenscreen: $("impStripGreen").checked,
             auto_fit: $("impAutoFit").checked,
-            preset: $("impAiPreset")?.checked ? "ai_concept" : "standard",
+            preset: $("impPresetSelect")?.value || ($("impAiPreset")?.checked ? "treasure_1994" : "standard"),
           });
           state.pixelCache.set(fname, b64ToUint8(res.pixels_b64));
           const existing = state.framesInfo.find((x) => x.name === fname);
@@ -5426,12 +10311,10 @@ Z80 语音库 : ${r.voice_patched ? `内存挂载 @ ${r.voice_bank_addr || "0x00
 
   window.__yyhOnLangChange?.(() => {
     const m = $("modalAgentPrompt");
-    const ta = $("txtAgentPromptModal");
-    if (m && ta && !m.classList.contains("hidden")) {
-      const actBtn = $("agentPromptModalTabs")?.querySelector("[data-modal-preset].btn-secondary");
-      ta.value = buildCharacterAgentPrompt(actBtn?.dataset?.modalPreset || "auto");
+    if (m && !m.classList.contains("hidden") && window.__yyhRefreshPromptModal) {
+      window.__yyhRefreshPromptModal();
     }
-    try { renderAnimCanvas(); } catch {}
+    try { drawAnimCanvas(); } catch {}
   });
 
   bindEvents();

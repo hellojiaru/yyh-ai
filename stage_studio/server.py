@@ -16,9 +16,12 @@ from urllib.parse import unquote, urlparse
 
 from . import DEFAULT_PORT, STAGE_MODS_DIR, STUDIO_DIR, __version__
 from .openapi_spec import build_agent_guide, build_openapi_spec
+from character_studio.storage_core import RevisionConflictError
+from character_studio.task_engine import build_studio_task
 from .project_io import (
     audit_project,
     create_project,
+    create_stage_snapshot,
     delete_bgm_wav,
     delete_project,
     delete_stage_layer,
@@ -31,18 +34,24 @@ from .project_io import (
     get_playtest_status,
     get_project_detail,
     get_safe_zone_blueprint_png,
+    get_stage_mods_dir,
+    get_stage_review,
     get_studio_catalog,
     import_bgm_wav,
     import_stage_layer,
     import_yyhstage_bytes,
     install_project_to_launcher,
     launch_stage_playtest,
+    verify_stage_gimmicks_isolated,
     list_projects,
+    list_stage_snapshots,
     process_stage_layer,
     project_dir,
+    restore_stage_snapshot,
     sanitize_id,
     stop_active_playtest,
     update_stage_config,
+    update_stage_review,
 )
 
 WEB_DIR = STUDIO_DIR / "web"
@@ -120,7 +129,9 @@ class StageStudioHandler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8")) if raw else {}
 
     def _handle_exc(self, exc: Exception) -> None:
-        if isinstance(exc, FileNotFoundError):
+        if isinstance(exc, RevisionConflictError):
+            self._send_json(exc.to_dict(), status=409)
+        elif isinstance(exc, FileNotFoundError):
             self._send_json({"ok": False, "error": str(exc)}, status=404)
         elif isinstance(exc, FileExistsError):
             self._send_json({"ok": False, "error": str(exc)}, status=409)
@@ -177,6 +188,28 @@ class StageStudioHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/blueprint.png":
                 self._send_bytes(get_safe_zone_blueprint_png(), "image/png", filename="yyh_stage_blueprint_2048x1024.png")
                 return
+            if path == "/api/v1/task/build":
+                req = dict(body)
+                req.setdefault("studio", "stage")
+                req.setdefault("studio_url", self._base_url())
+                proj_in = dict(req.get("project") or {})
+                pid_in = str(proj_in.get("id") or req.get("project_id") or "").strip()
+                if pid_in and not proj_in.get("revision"):
+                    try:
+                        det = get_project_detail(pid_in)
+                        cfg_d = det.get("config") or {}
+                        proj_in["id"] = pid_in
+                        proj_in.setdefault("name", cfg_d.get("name", pid_in))
+                        proj_in["revision"] = det.get("revision", "")
+                        proj_in.setdefault("weather_type", (cfg_d.get("visual") or {}).get("weather_type", "none"))
+                        proj_in.setdefault("gimmick_count", len([g for g in (cfg_d.get("gimmicks") or []) if g.get("enabled", True)]))
+                        proj_in.setdefault("has_bgm", bool((det.get("bgm") or {}).get("exists")))
+                    except Exception:
+                        pass
+                req["project"] = proj_in
+                self._send_json(build_studio_task(req))
+                return
+
             if path == "/api/v1/playtest/stop":
                 self._send_json(stop_active_playtest())
                 return
@@ -195,6 +228,12 @@ class StageStudioHandler(BaseHTTPRequestHandler):
                 sub = parts[4]
                 if sub == "audit" and len(parts) == 5:
                     self._send_json(audit_project(pid))
+                    return
+                if sub == "snapshots" and len(parts) == 5:
+                    self._send_json({"ok": True, "snapshots": list_stage_snapshots(pid)})
+                    return
+                if sub == "review" and len(parts) == 5:
+                    self._send_json({"ok": True, "review": get_stage_review(pid)})
                     return
                 if sub == "export" and len(parts) == 5:
                     raw, rep = export_yyhstage_bytes(pid)
@@ -223,6 +262,28 @@ class StageStudioHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_json()
 
+            if path == "/api/v1/task/build":
+                req = dict(body)
+                req.setdefault("studio", "stage")
+                req.setdefault("studio_url", self._base_url())
+                proj_in = dict(req.get("project") or {})
+                pid_in = str(proj_in.get("id") or req.get("project_id") or "").strip()
+                if pid_in and not proj_in.get("revision"):
+                    try:
+                        det = get_project_detail(pid_in)
+                        cfg_d = det.get("config") or {}
+                        proj_in["id"] = pid_in
+                        proj_in.setdefault("name", cfg_d.get("name", pid_in))
+                        proj_in["revision"] = det.get("revision", "")
+                        proj_in.setdefault("weather_type", (cfg_d.get("visual") or {}).get("weather_type", "none"))
+                        proj_in.setdefault("gimmick_count", len([g for g in (cfg_d.get("gimmicks") or []) if g.get("enabled", True)]))
+                        proj_in.setdefault("has_bgm", bool((det.get("bgm") or {}).get("exists")))
+                    except Exception:
+                        pass
+                req["project"] = proj_in
+                self._send_json(build_studio_task(req))
+                return
+
             if path == "/api/v1/playtest/stop":
                 self._send_json(stop_active_playtest())
                 return
@@ -244,7 +305,7 @@ class StageStudioHandler(BaseHTTPRequestHandler):
             if path == "/api/v1/projects/import":
                 src_mod_id = str(body.get("source_mod_id") or "").strip()
                 if src_mod_id:
-                    cand = STAGE_MODS_DIR / (src_mod_id if src_mod_id.endswith(".yyhstage") else f"{src_mod_id}.yyhstage")
+                    cand = get_stage_mods_dir() / (src_mod_id if src_mod_id.endswith(".yyhstage") else f"{src_mod_id}.yyhstage")
                     if not cand.is_file():
                         raise FileNotFoundError(f"找不到已安装地图模组: {cand}")
                     raw_b = cand.read_bytes()
@@ -342,6 +403,16 @@ class StageStudioHandler(BaseHTTPRequestHandler):
                     self._send_json(res)
                     return
 
+                if sub in ("verify-gimmicks", "verify_gimmicks") and len(parts) == 5:
+                    res = verify_stage_gimmicks_isolated(
+                        pid,
+                        p1_slug=str(body.get("p1_slug") or "yusuke"),
+                        p2_slug=str(body.get("p2_slug") or "toguro"),
+                        headless_frames=int(body.get("headless_frames", 365)),
+                    )
+                    self._send_json(res)
+                    return
+
                 if sub == "install" and len(parts) == 5:
                     res = install_project_to_launcher(
                         pid,
@@ -354,6 +425,25 @@ class StageStudioHandler(BaseHTTPRequestHandler):
                 if sub == "feed" and len(parts) == 5:
                     res = generate_feed_entry(pid, download_url=str(body.get("download_url") or ""))
                     self._send_json(res)
+                    return
+
+                if sub == "snapshots" and len(parts) == 5:
+                    snap = create_stage_snapshot(
+                        pid,
+                        label=str(body.get("label") or ""),
+                        source=str(body.get("source") or "manual"),
+                    )
+                    self._send_json({"ok": True, "snapshot": snap, "snapshots": list_stage_snapshots(pid)})
+                    return
+
+                if sub == "snapshots" and len(parts) == 7 and parts[6] == "restore":
+                    res = restore_stage_snapshot(pid, parts[5])
+                    self._send_json(res)
+                    return
+
+                if sub == "review" and len(parts) == 5:
+                    rev = update_stage_review(pid, body)
+                    self._send_json({"ok": True, "review": rev})
                     return
 
             self._send_json({"ok": False, "error": f"Unknown POST endpoint: {path}"}, status=404)

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import struct
 import tempfile
 import time
@@ -241,7 +242,33 @@ _VOICE_DESC_TAILS: tuple[bytes, ...] = (
     b"\x14\xC1\xC0\x00",  # 7: heal / win
 )
 
-CHAR_MODS_DIR = REPO_DIR / "char_mods"
+_DEFAULT_CHAR_MODS_DIR = REPO_DIR / "char_mods"
+CHAR_MODS_DIR = _DEFAULT_CHAR_MODS_DIR
+_DEFAULT_USER_SETTINGS_PATH = REPO_DIR / "user_settings.json"
+USER_SETTINGS_PATH = _DEFAULT_USER_SETTINGS_PATH
+
+
+def get_char_mods_dir() -> Path:
+    if CHAR_MODS_DIR != _DEFAULT_CHAR_MODS_DIR:
+        return Path(CHAR_MODS_DIR)
+    env_p = os.environ.get("YYH_CHAR_MODS_DIR", "").strip()
+    if env_p:
+        return Path(env_p)
+    return _DEFAULT_CHAR_MODS_DIR
+
+
+def get_user_settings_path() -> Path:
+    if USER_SETTINGS_PATH != _DEFAULT_USER_SETTINGS_PATH:
+        return Path(USER_SETTINGS_PATH)
+    env_p = os.environ.get("YYH_USER_SETTINGS_PATH", "").strip()
+    if env_p:
+        return Path(env_p)
+    return _DEFAULT_USER_SETTINGS_PATH
+
+
+def _write_user_settings_atomic(settings_path: Path, cfg: dict[str, Any]) -> None:
+    from .storage_core import atomic_write_json
+    atomic_write_json(settings_path, cfg, indent=2)
 
 # Strict whitelist of official / verified base ROMs allowed for runtime Mod soft-patching
 VERIFIED_OFFICIAL_ROMS: dict[str, dict[str, str]] = {
@@ -295,7 +322,7 @@ def verify_official_rom(custom_path: str | Path | None = None) -> dict[str, Any]
             p = REPO_DIR / p
         candidates.append(p)
     else:
-        us = REPO_DIR / "user_settings.json"
+        us = get_user_settings_path()
         if us.exists():
             try:
                 d = json.loads(us.read_text(encoding="utf-8"))
@@ -1614,7 +1641,7 @@ def build_multi_mod_runtime_patch(
 # =============================================================================
 def scan_char_mods(mods_root: Path | None = None) -> list[dict[str, Any]]:
     """Scan all installed `.yyhchar` community character mods under `char_mods/`."""
-    base = mods_root if mods_root is not None else CHAR_MODS_DIR
+    base = mods_root if mods_root is not None else get_char_mods_dir()
     if not base.exists():
         return []
     out: list[dict[str, Any]] = []
@@ -1651,10 +1678,18 @@ def scan_char_mods(mods_root: Path | None = None) -> list[dict[str, Any]]:
     return out
 
 
-def install_yyhchar_bytes_to_launcher(zip_bytes: bytes, override_id: str | None = None, mods_root: Path | None = None) -> dict[str, Any]:
-    """Validate (rejects any copyrighted ROM files inside!) and install a `.yyhchar` Mod into `char_mods/`."""
-    base = mods_root if mods_root is not None else CHAR_MODS_DIR
+def install_yyhchar_bytes_to_launcher(
+    zip_bytes: bytes,
+    override_id: str | None = None,
+    mods_root: Path | None = None,
+) -> dict[str, Any]:
+    """Validate (rejects any copyrighted ROM files inside!), atomically write, and SHA-256 readback-verify a `.yyhchar` Mod."""
+    import hashlib
+    from .storage_core import atomic_write_bytes
+
+    base = mods_root if mods_root is not None else get_char_mods_dir()
     base.mkdir(parents=True, exist_ok=True)
+    expected_sha256 = hashlib.sha256(zip_bytes).hexdigest()
     with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
         names = zf.namelist()
         if "character.json" not in names:
@@ -1666,32 +1701,91 @@ def install_yyhchar_bytes_to_launcher(zip_bytes: bytes, override_id: str | None 
         d = json.loads(zf.read("character.json").decode("utf-8"))
         mod_id = sanitize_project_id(override_id or d.get("id") or d.get("profile", {}).get("name", "char_mod"))
         dst = base / f"{mod_id}.yyhchar"
-        dst.write_bytes(zip_bytes)
+        atomic_write_bytes(dst, zip_bytes)
+        actual_sha256 = hashlib.sha256(dst.read_bytes()).hexdigest()
+        if actual_sha256 != expected_sha256:
+            raise IOError(f"安装后文件校验失败: expected={expected_sha256[:12]} actual={actual_sha256[:12]}")
         prof = d.get("profile", {})
         return {
             "ok": True,
+            "installed": True,
+            "activated": False,
+            "status": "installed",
             "id": mod_id,
             "path": str(dst.resolve()),
             "name": prof.get("name", mod_id),
             "size_kb": round(len(zip_bytes) / 1024.0, 1),
+            "sha256": actual_sha256,
+            "verified_readback": True,
         }
 
 
-def install_project_as_char_mod(pid: str, activate_in_launcher: bool = True) -> dict[str, Any]:
-    """Export Studio project `pid` as a copyright-free `.yyhchar` Mod straight into `char_mods/`!"""
-    zbytes = export_yyhchar_bytes(pid)
-    res = install_yyhchar_bytes_to_launcher(zbytes, override_id=pid)
+def install_project_as_char_mod(
+    pid: str,
+    activate_in_launcher: bool = True,
+    *,
+    prebuilt_bytes: bytes | None = None,
+    revision: str | None = None,
+    mods_root: Path | None = None,
+    settings_path: Path | None = None,
+) -> dict[str, Any]:
+    """Install a single immutable `.yyhchar` candidate into `char_mods/`, with atomic settings activation & failure isolation."""
+    from .project_io import get_project_revision, update_project_review_state
+
+    eff_rev = revision
+    if eff_rev is None:
+        try:
+            eff_rev = get_project_revision(pid)["revision"]
+        except Exception:
+            eff_rev = None
+    zbytes = prebuilt_bytes if prebuilt_bytes is not None else export_yyhchar_bytes(pid)
+    res = install_yyhchar_bytes_to_launcher(zbytes, override_id=pid, mods_root=mods_root)
+    res["revision"] = eff_rev
+
     if activate_in_launcher:
-        us = REPO_DIR / "user_settings.json"
-        cfg: dict[str, Any] = {}
-        if us.exists():
-            try:
-                cfg = json.loads(us.read_text(encoding="utf-8"))
-            except Exception:
-                cfg = {}
-        cfg["active_char_mod"] = res["id"]
-        us.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        res["activated"] = True
+        us = settings_path if settings_path is not None else get_user_settings_path()
+        try:
+            cfg: dict[str, Any] = {}
+            if us.exists():
+                raw_txt = us.read_text(encoding="utf-8")
+                parsed = json.loads(raw_txt)
+                if not isinstance(parsed, dict):
+                    raise ValueError("user_settings.json 根节点不是 JSON 对象，拒绝覆盖")
+                cfg = parsed
+            cfg["active_char_mod"] = res["id"]
+            # Also ensure it is not in disabled_char_mods
+            if isinstance(cfg.get("disabled_char_mods"), list):
+                cfg["disabled_char_mods"] = [x for x in cfg["disabled_char_mods"] if x != res["id"]]
+            _write_user_settings_atomic(us, cfg)
+            res["activated"] = True
+            res["status"] = "installed_and_activated"
+        except Exception as exc:
+            res["ok"] = False
+            res["installed"] = True
+            res["activated"] = False
+            res["status"] = "copied_not_activated"
+            res["error"] = f"已复制到 char_mods/，但写入启动器设置激活失败: {exc}"
+            res["activation_error"] = str(exc)
+    else:
+        res["activated"] = False
+        res["status"] = "installed_only"
+
+    try:
+        update_project_review_state(
+            pid,
+            {
+                "delivery": {
+                    "installed": True,
+                    "activated": bool(res.get("activated")),
+                    "sha256": res.get("sha256"),
+                    "installed_path": res.get("path"),
+                    "installed_revision": eff_rev,
+                    "verified_readback": bool(res.get("verified_readback")),
+                }
+            },
+        )
+    except Exception:
+        pass
     return res
 
 
@@ -1700,7 +1794,7 @@ def remove_char_mod(mod_id: str, mods_root: Path | None = None, *, permanent: bo
     By default (`permanent=False`), NEVER destroys the user's `.yyhchar` file — safely moves it into
     `char_mods/archived/<mod_id>.yyhchar` so it can always be re-imported later!
     """
-    base = mods_root if mods_root is not None else CHAR_MODS_DIR
+    base = mods_root if mods_root is not None else get_char_mods_dir()
     clean_id = sanitize_project_id(mod_id)
     p = base / f"{clean_id}.yyhchar"
     if not p.exists():

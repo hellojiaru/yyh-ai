@@ -151,9 +151,10 @@ assert vid["ok"] and vid["zero_rom_modified_on_disk"] is True
 ```
 **Visually inspect the PNG screenshots in `bh["scenarios"][i]["screenshots"]` (and extracted frames from `vid["mp4_path"]`) with `read_file`** to verify authentic CRAM colors, zero VRAM corruption, clear multi-projectile separation, and accurate hit feedback!
 
-Finally, export and install:
+Finally, keep export, playtest install (`activate=False`), and activation (`activate=True`) separate until the player confirms after playtesting:
 ```python
-api.export_yyhchar(pid, f"character_studio/projects/{pid}/build/{pid}.yyhchar")
-api.install_mod_to_launcher(pid, activate=True)
+# Recommended: single candidate snapshot with matching SHA-256 (activate=False by default!)
+delivered = api.export_and_install(pid, activate=False)
+# Pass activate=True ONLY when the player explicitly asks to set this mod active in Launcher.
 ```
-Keep the project in `character_studio/projects/{pid}/` so the user can open Character Studio, view the `🧩 已由 Skill-Forge 68000 脚本接管` badges on the Native Moves tab, and immediately click **「▶ 内存试玩」**!
+Note: If BizHawk is unavailable (e.g. macOS or portable client), `api.auto_acceptance(pid)` and `POST /api/v1/projects/{pid}/native-test` automatically verify scenarios on the pure-RAM `native_libretro` core (zero BizHawk / zero ffmpeg). Always save a snapshot before major edits and pass `base_revision` (or use granular PATCH/PUT endpoints) to avoid overwriting player UI edits!

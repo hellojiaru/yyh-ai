@@ -74,24 +74,35 @@ TEAM_META: dict[str, dict[int, tuple[str, str, str]]] = {
 # Brain catalog: (key, zh_label, en_label, kind, short_badge)
 # kind: "human" | "ai" | "rom_cpu"
 BRAIN_CATALOG: tuple[tuple[str, str, str, str, str], ...] = (
-    ("human",       "👤 人类玩家",           "👤 Human Player",         "human",   "P"),
-    ("v22_master",  "🤖 AI · V3.0S 宗师",    "🤖 AI · V3.0S Master",    "ai",      "V3.0S"),
-    ("v22_pro",     "🤖 AI · V3.0A 高手",    "🤖 AI · V3.0A Pro",       "ai",      "V3.0A"),
-    ("v22_veteran", "🤖 AI · V3.0B 进阶",    "🤖 AI · V3.0B Veteran",   "ai",      "V3.0B"),
-    ("v22_casual",  "🤖 AI · V3.0C 休闲",    "🤖 AI · V3.0C Casual",    "ai",      "V3.0C"),
-    ("v50_crowd",   "🤖 AI · V1.5 1v3专精",  "🤖 AI · V1.5 1v3 Spec",   "ai",      "V1.5"),
-    ("agile",       "🤖 AI · V1.6 未禁止冲B", "🤖 AI · V1.6 No Dash-B Ban", "ai",  "V1.6"),
-    ("rom_super",   "💻 原版 PC · 最高难度",  "💻 ROM CPU · SUPER",      "rom_cpu", "CP"),
-    ("rom_hard",    "💻 原版 PC · 困难",      "💻 ROM CPU · HARD",       "rom_cpu", "CP"),
-    ("rom_normal",  "💻 原版 PC · 普通",      "💻 ROM CPU · NORMAL",     "rom_cpu", "CP"),
-    ("rom_easy",    "💻 原版 PC · 简单",      "💻 ROM CPU · EASY",       "rom_cpu", "CP"),
+    ("human",       "👤 人类玩家",                 "👤 Human Player",               "human",   "P"),
+    ("v35_release", "👑 AI · V3.5 巅峰冠军 (推荐)", "👑 AI · V3.5 Champion (Rec.)", "ai",      "V3.5"),
+    ("v22_master",  "🤖 AI · V3.0S 宗师",          "🤖 AI · V3.0S Master",          "ai",      "V3.0S"),
+    ("v22_pro",     "🤖 AI · V3.0A 高手",          "🤖 AI · V3.0A Pro",             "ai",      "V3.0A"),
+    ("v22_veteran", "🤖 AI · V3.0B 进阶",          "🤖 AI · V3.0B Veteran",         "ai",      "V3.0B"),
+    ("v22_casual",  "🤖 AI · V3.0C 休闲",          "🤖 AI · V3.0C Casual",          "ai",      "V3.0C"),
+    ("v50_crowd",   "🤖 AI · V1.5 1v3专精",        "🤖 AI · V1.5 1v3 Spec",         "ai",      "V1.5"),
+    ("agile",       "🤖 AI · V1.6 未禁止冲B",       "🤖 AI · V1.6 No Dash-B Ban",    "ai",      "V1.6"),
+    ("rom_super",   "💻 原版 PC · 最高难度",        "💻 ROM CPU · SUPER",            "rom_cpu", "CP"),
+    ("rom_hard",    "💻 原版 PC · 困难",            "💻 ROM CPU · HARD",             "rom_cpu", "CP"),
+    ("rom_normal",  "💻 原版 PC · 普通",            "💻 ROM CPU · NORMAL",           "rom_cpu", "CP"),
+    ("rom_easy",    "💻 原版 PC · 简单",            "💻 ROM CPU · EASY",             "rom_cpu", "CP"),
 )
 
 BRAIN_INFO: dict[str, tuple[str, str, str, str]] = {
     k: (zh, en, kind, badge) for k, zh, en, kind, badge in BRAIN_CATALOG
 }
 
+# Retired intermediate AI keys auto-migrated cleanly to V3.5 Release Champion on saved settings load
+LEGACY_UPGRADE_TO_V35: frozenset[str] = frozenset({
+    "v70_release", "v69_apex", "v66a_apex", "v65_apex", "v71_apex", "v70_omni",
+    "v62_pro", "v61_pro", "v60_pro",
+    "v53_master", "v53_pro", "v53_veteran", "v53_casual",
+})
+LEGACY_UPGRADE_TO_V70 = LEGACY_UPGRADE_TO_V35  # backward-compat alias
+LEGACY_UPGRADE_TO_V69 = LEGACY_UPGRADE_TO_V35  # backward-compat alias
+
 BRAIN_DESC_PILL: dict[str, tuple[str, str]] = {
+    "v35_release": ("新一代旗舰冠军 · 385/385防套路满分 · 全角色均衡", "Next-Gen Champion · 385/385 Anti-Cheese · All-Role"),
     "v22_master":  ("纯胜率纯净 · 涌现4分身", "Pure-Win Clean · 4-Niche"),
     "v22_pro":     ("纯胜率纯净 · 涌现4分身", "Pure-Win Clean · 4-Niche"),
     "v22_veteran": ("纯胜率纯净 · 涌现4分身", "Pure-Win Clean · 4-Niche"),
@@ -132,10 +143,11 @@ KB2_PRESET_TKL: dict[str, str] = {
 # 1-Click Scenario Chips per Mode: (id, zh_title, en_title, brains_by_active_seat, devices_by_active_seat)
 QUICK_SCENARIOS: dict[str, tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...]] = {
     "1v1": (
-        ("p_vs_v24",  "人机单挑",     "1P vs AI",      ("human", "v22_pro"),     ("auto", "auto")),
-        ("p_vs_p",    "本地双人对战", "Local 2P VS",   ("human", "human"),       ("auto", "auto")),
-        ("p_vs_rom",  "挑战原版最高PC","vs ROM SUPER", ("human", "rom_super"),   ("auto", "auto")),
-        ("ai_vs_ai",  "AI 巅峰内战",  "AI vs AI",      ("v22_master", "agile"),  ("auto", "auto")),
+        ("p_vs_v35",  "👑 挑战 V3.5 巅峰AI", "👑 vs V3.5 Champ", ("human", "v35_release"),    ("auto", "auto")),
+        ("p_vs_v24",  "🤖 挑战 V3.0 AI",     "🤖 vs V3.0 AI",   ("human", "v22_pro"),     ("auto", "auto")),
+        ("p_vs_p",    "👥 本地双人对战",     "👥 Local 2P VS",  ("human", "human"),       ("auto", "auto")),
+        ("p_vs_rom",  "💻 挑战原版最高PC",   "💻 vs ROM SUPER", ("human", "rom_super"),   ("auto", "auto")),
+        ("ai_vs_ai",  "⚔ AI 巅峰内战",       "⚔ AI vs AI",      ("v35_release", "v22_master"), ("auto", "auto")),
     ),
     "2v2": (
         ("coop_ai",   "1人+AI vs 双AI",   "1P+AI vs 2AI",   ("human", "v50_crowd", "v50_crowd", "rom_super"), ("auto", "auto", "auto", "auto")),
@@ -188,6 +200,8 @@ class SeatConfig:
         brain = str(d.get("brain") or "human")
         if brain in ("pragmatic", "sparring"):
             brain = "v22_pro"
+        elif brain in LEGACY_UPGRADE_TO_V35:
+            brain = "v35_release"
         elif brain not in BRAIN_INFO:
             brain = "human"
         dev = str(d.get("device") or "auto")
@@ -232,12 +246,15 @@ def default_seats_for_mode(mode: str) -> dict[int, SeatConfig]:
         }
     return {
         0: SeatConfig(0, "random", "human", "auto"),
-        3: SeatConfig(3, "random", "v22_pro", "auto"),
+        3: SeatConfig(3, "random", "v35_release", "auto"),
     }
 
 
 def brain_supports_style(brain: str) -> bool:
-    return brain in ("v22_master", "v22_pro", "v22_veteran", "v22_casual", "agile")
+    return brain in (
+        "v35_release",
+        "v22_master", "v22_pro", "v22_veteran", "v22_casual", "agile",
+    )
 
 
 def brain_label(brain: str, lang: str = "zh") -> str:

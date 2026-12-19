@@ -16,7 +16,7 @@
   let API_TOKEN = "";
 
   const state = {
-    version: "3.2.0",
+    version: "3.3.0",
     lang: "zh",
     sfx: true,
     activeTab: "battle",        // "battle" | "mods" | "controls" | "replays" | "settings" | "studio:character" | "studio:hd" | "studio:stage"
@@ -655,7 +655,10 @@
     });
 
     const wrapSL = $("#wrapSingleLane");
-    const hasV28 = curMode === "1v1" && ["0", "3"].some(sl => String(state.settings.roster_by_mode["1v1"][sl].brain).startsWith("v22_"));
+    const hasV28 = curMode === "1v1" && ["0", "3"].some(sl => {
+      const b = String(state.settings.roster_by_mode["1v1"][sl].brain);
+      return b.startsWith("v35_") || b.startsWith("v22_");
+    });
     wrapSL.style.opacity = hasV28 ? "1" : "0.35";
     wrapSL.style.pointerEvents = hasV28 ? "auto" : "none";
   }
@@ -2691,7 +2694,8 @@
   const ROOM_QUICK_SCENARIOS = {
     "1v1": [
       { id: "r_1v1_pvp",  zh: "👤 真人 1v1 (留空位)", en: "👤 Human 1v1",       brains: ["human", "human"] },
-      { id: "r_1v1_v3s",  zh: "👑 1P vs V3.0 S",       en: "👑 1P vs V3.0 S",    brains: ["human", "v22_master"] },
+      { id: "r_1v1_v35",  zh: "👑 1P vs V3.5 巅峰",    en: "👑 1P vs V3.5 Champ", brains: ["human", "v35_release"] },
+      { id: "r_1v1_v3s",  zh: "🤖 1P vs V3.0 S",       en: "🤖 1P vs V3.0 S",    brains: ["human", "v22_master"] },
       { id: "r_1v1_v3a",  zh: "⚡ 1P vs V3.0 A",       en: "⚡ 1P vs V3.0 A",    brains: ["human", "v22_pro"] },
       { id: "r_1v1_rom",  zh: "🎮 1P vs 原版PC 困难",  en: "🎮 1P vs ROM Hard",  brains: ["human", "rom_hard"] },
     ],
@@ -4336,35 +4340,138 @@
       return `http://127.0.0.1:${port}`;
     }
 
-    function buildStudioQuickPrompt(studioKey) {
-      return I18N_MOD.buildStudioQuickPrompt(state.lang, studioKey, getStudioBaseUrl(studioKey));
+    async function writeTextToClipboardSafe(txt) {
+      if (navigator.clipboard) {
+        try { await navigator.clipboard.writeText(txt); return true; } catch {}
+      }
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = txt;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        return Boolean(ok);
+      } catch {
+        return false;
+      }
     }
 
     async function copyStudioQuickPrompt(studioKey) {
-      const txt = buildStudioQuickPrompt(studioKey);
-      let ok = false;
-      if (navigator.clipboard) {
-        try { await navigator.clipboard.writeText(txt); ok = true; } catch {}
-      }
-      if (!ok) {
+      const en = state.lang === "en";
+      // 1. Primary path: delegate directly to the active Studio's unified copy pipeline (guarantees 100% parity with Home / Topbar / Preview!)
+      if (desktop?.copyStudioPrompt) {
         try {
-          const ta = document.createElement("textarea");
-          ta.value = txt;
-          ta.style.position = "fixed";
-          ta.style.opacity = "0";
-          document.body.appendChild(ta);
-          ta.focus();
-          ta.select();
-          ok = document.execCommand("copy");
-          document.body.removeChild(ta);
+          const r = await desktop.copyStudioPrompt(studioKey);
+          if (r && r.ok && r.prompt) {
+            let copied = Boolean(r.copied);
+            if (!copied) {
+              copied = await writeTextToClipboardSafe(r.prompt);
+            }
+            if (copied) {
+              playSfx("confirm");
+              toast(t("toastPromptCopied", { name: studioName(studioKey) }));
+              return;
+            }
+            toast(
+              en
+                ? "Clipboard blocked — full task opened in Studio for manual copy (not copied yet)"
+                : "剪贴板被系统拒绝，已在当前工坊展开完整任务供手动复制（尚未复制成功）",
+              4200
+            );
+            return;
+          }
+          if (r && r.blocked) {
+            toast(`⚠️ ${r.message || (en ? "Please confirm target or resolve conflict in the active Studio first." : "请先在当前工坊确认目标或处理提示后再复制。")}`, 4200);
+            return;
+          }
+          if (r && r.error && r.error !== "copy_hook_missing") {
+            toast(`⚠️ ${r.message || r.error}`, 4200);
+            return;
+          }
         } catch {}
       }
-      if (ok) {
-        playSfx("confirm");
-        toast(t("toastPromptCopied", { name: studioName(studioKey) }));
-      } else {
-        toast(t("toastPromptFail"));
+
+      // 2. Fallback: read full live context via IPC; NEVER silently force local mode or blank goal if context is unavailable (E06)!
+      let ctx = null;
+      let realBase = getStudioBaseUrl(studioKey);
+      if (desktop?.getStudioContext) {
+        try {
+          const r = await desktop.getStudioContext(studioKey);
+          if (r?.url) realBase = String(r.url).replace(/\/+$/, "");
+          if (r?.ok && r.context) ctx = r.context;
+        } catch {}
       }
+      if (!ctx) {
+        toast(
+          en
+            ? `Cannot read active draft from ${studioName(studioKey)} yet — please click Copy inside the Studio page instead.`
+            : `暂无法读取「${studioName(studioKey)}」当前草稿，请直接在工坊页面内点击复制任务（未擅自切换目标）。`,
+          4200
+        );
+        return;
+      }
+
+      const targetStudio = ctx.studio || studioKey;
+      const route = ctx.route || (targetStudio === "stage" ? "stage" : (targetStudio === "hd" ? "hd_skin" : (ctx.project_id ? "continue" : "vanilla_tuning")));
+      const apiBase = ctx.studio_url || realBase;
+      try {
+        const resp = await fetch(`${apiBase}/api/v1/task/build`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            studio: targetStudio,
+            route,
+            project_mode: ctx.project_mode || "",
+            lang: ctx.lang || (state.lang === "en" ? "en" : "zh"),
+            agent_mode: ctx.agent_mode || "local",
+            studio_url: apiBase,
+            project: {
+              id: ctx.project_id || "",
+              name: ctx.project_name || "",
+              project_kind: ctx.project_kind || "",
+              revision: ctx.revision || "",
+              is_example: Boolean(ctx.is_example),
+            },
+            source_reference: ctx.source_reference || undefined,
+            selection: ctx.selection || {},
+            target_locked: Boolean(ctx.target_locked),
+            target_confirmed: Boolean(ctx.target_confirmed),
+            target_aspect: ctx.target_aspect || "",
+            goal: ctx.goal || "",
+            preserve: ctx.preserve || "",
+            mechanics: Array.isArray(ctx.mechanics) ? ctx.mechanics : [],
+            previous_round: ctx.previous_round || undefined,
+          }),
+        });
+        const j = await resp.json();
+        if (!resp.ok || !j?.ok || !j.prompt) {
+          toast(en ? "Task builder failed — draft preserved, nothing copied." : "任务构建失败，草稿已保留（未发送默认任务）。", 4200);
+          return;
+        }
+        const ok = await writeTextToClipboardSafe(j.prompt);
+        if (ok) {
+          playSfx("confirm");
+          toast(t("toastPromptCopied", { name: studioName(studioKey) }));
+        } else {
+          toast(t("toastPromptFail"), 4200);
+        }
+      } catch {
+        toast(en ? "Studio task service unreachable — please retry inside the Studio." : "无法连接当前工坊任务服务，请稍后重试（未发送默认任务）。", 4200);
+      }
+    }
+
+    // Listen for safe cross-studio handoff events from main process (C02/C03)
+    if (desktop?.onStudioSwitchTab) {
+      desktop.onStudioSwitchTab((payload) => {
+        const sk = payload?.studio;
+        if (["character", "hd", "stage"].includes(sk)) {
+          switchTab(`studio:${sk}`);
+        }
+      });
     }
 
     // Studio Titlebar Toolbar actions

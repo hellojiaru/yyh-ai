@@ -45,7 +45,8 @@ except Exception:
 
 
 def _has_bizhawk_sandbox() -> bool:
-    return sys.platform == "win32" and EMU_EXE.is_file() and BUILD_STATE.is_file() and BASE_CFG.is_file()
+    """BizHawk sandbox is permanently retired — unified native yyh_hd engine is used on all platforms."""
+    return False
 
 
 def _visible_win32_popen_kwargs() -> dict[str, Any]:
@@ -787,34 +788,10 @@ def launch_playtest(
             "patch_bytes": rep["patch_bytes"],
         }
 
-    # Local dev BizHawk Training Sandbox (unmodified official ROM + Lua in-RAM MD CART soft-patch!)
-    if not _has_bizhawk_sandbox():
-        raise FileNotFoundError(f"未找到 BizHawk 模拟器或练功房存档: {EMU_EXE} / {BUILD_STATE}")
-    official_ascii_rom = _stage_unmodified_official_rom_ascii(rom_info)
-    stage_state = stage_dir / "build_2p.state"
-    shutil.copy2(BUILD_STATE, stage_state)
-    cfg = _build_training_config(stage_dir, sound_on=True)
-    proj_skills = proj_data.get("skills")
-    p1_slot = int(rep.get("target_slot", 3))
-    p1_rom_idx = ROM_FIGHTER_SLOTS[p1_slot]["rom_idx"]
-    lua = _write_studio_training_lua(
-        stage_dir, stage_state, patch_path, char_title or pid,
-        smoke_frames=0, skills=proj_skills, p1_rom_idx=p1_rom_idx,
-        p2_rom_idx=p2_rom_idx, p2_label=p2_label,
+    # BizHawk training sandbox is permanently retired; never launch EmuHawk.exe.
+    raise RuntimeError(
+        "BizHawk 练功房已彻底停用：请改用原生 1994 像素练功房 (mode='training') 或 L3/L4 高清试玩 (mode='hd_client')。"
     )
-    proc = subprocess.Popen(
-        [str(EMU_EXE), f"--config={cfg}", f"--lua={lua}", str(official_ascii_rom)],
-        cwd=str(REPO_DIR),
-        **_visible_win32_popen_kwargs(),
-    )
-    return {
-        "ok": True,
-        "mode": "training",
-        "pid": proc.pid,
-        "opponent_mod_id": opponent_mod_id,
-        "rom_crc32": rom_info["crc32"],
-        "patch_bytes": rep["patch_bytes"],
-    }
 
 
 def _run_hd_dll_headless_smoke(
@@ -882,6 +859,7 @@ def _run_hd_dll_headless_smoke(
     cfg_p.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
 
     helper = _make_hd_dll_runner_code(["yyh_hd", "--ai-cfg", str(cfg_p)])
+    _nw = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     proc = subprocess.run(
         [sys.executable, "-c", helper],
         cwd=str(REPO_DIR),
@@ -889,6 +867,7 @@ def _run_hd_dll_headless_smoke(
         text=True,
         timeout=75,
         check=False,
+        creationflags=_nw,
     )
     if proc.returncode != 0 or not ver_json.is_file():
         return {
@@ -911,7 +890,7 @@ def _run_hd_dll_headless_smoke(
 
 
 def run_headless_smoke_test(pid: str, frames: int = 95, base_rom_path: str | None = None) -> dict[str, Any]:
-    """Run automated headless verification strictly via UNMODIFIED Official ROM + in-RAM `.yyhpatch`!"""
+    """Run automated headless verification strictly via UNMODIFIED Official ROM + in-RAM `.yyhpatch` on native yyh_hd engine!"""
     rom_info = verify_official_rom(base_rom_path)
     clean_pid = sanitize_project_id(pid)
     stage_dir = Path(tempfile.gettempdir()) / f"yyh_studio_smoke_{clean_pid}"
@@ -920,40 +899,4 @@ def run_headless_smoke_test(pid: str, frames: int = 95, base_rom_path: str | Non
     stage_dir.mkdir(parents=True, exist_ok=True)
     patch_path = stage_dir / f"{clean_pid}.yyhpatch"
     _, rep = build_runtime_mod_patch_from_project(pid, out_patch_path=patch_path, base_rom_path=rom_info["path"])
-    if HD_DLL.is_file() or not _has_bizhawk_sandbox():
-        return _run_hd_dll_headless_smoke(pid, frames, rom_info, stage_dir, patch_path, rep)
-    official_ascii_rom = _stage_unmodified_official_rom_ascii(rom_info)
-    stage_state = stage_dir / "build_2p.state"
-    shutil.copy2(BUILD_STATE, stage_state)
-    cfg = _build_training_config(stage_dir, sound_on=False)
-    proj_data = load_project_json(pid)
-    proj_skills = normalize_skills_commands(proj_data.get("skills"))
-    p1_slot = int(rep.get("target_slot", 3))
-    p1_rom_idx = ROM_FIGHTER_SLOTS[p1_slot]["rom_idx"]
-    # Choose smoke skill index: slot 2 if enabled, else first enabled custom skill, else 0 (native 236+B)
-    smoke_sk = 0
-    if proj_data.get("project_kind") != "vanilla_mod" or proj_data.get("vanilla_skill_mode") != "vanilla":
-        if proj_skills.get("ground_projectile", {}).get("enabled", True):
-            smoke_sk = 2
-        else:
-            for idx_s, k_s in enumerate(SKILL_ORDER, start=1):
-                if proj_skills.get(k_s, {}).get("enabled", True):
-                    smoke_sk = idx_s
-                    break
-    lua = _write_studio_training_lua(
-        stage_dir, stage_state, patch_path, pid,
-        smoke_frames=frames, skills=proj_skills, p1_rom_idx=p1_rom_idx, smoke_skill_idx=smoke_sk,
-    )
-    subprocess.run(
-        [str(EMU_EXE), f"--config={cfg}", f"--lua={lua}", "--chromeless", str(official_ascii_rom)],
-        cwd=str(REPO_DIR),
-        timeout=75,
-        check=False,
-    )
-    res_file = stage_dir / "smoke_result.json"
-    if not res_file.exists():
-        return {"ok": False, "error": "Smoke test did not produce output"}
-    out = json.loads(res_file.read_text(encoding="utf-8"))
-    out["rom_crc32"] = rom_info["crc32"]
-    out["zero_rom_modified_on_disk"] = True
-    return out
+    return _run_hd_dll_headless_smoke(pid, frames, rom_info, stage_dir, patch_path, rep)

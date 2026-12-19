@@ -37,6 +37,17 @@ from character_studio.mod_patcher import (
     get_official_rom_status,
     verify_official_rom,
 )
+from character_studio.storage_core import (
+    atomic_write_bytes,
+    atomic_write_json,
+    create_project_snapshot,
+    list_project_snapshots,
+    load_project_review,
+    project_write_lock,
+    restore_project_snapshot,
+    save_project_review,
+    sync_project_revision,
+)
 
 from . import (
     CHAR_MODS_DIR,
@@ -77,6 +88,30 @@ try:
 except Exception:
     HD_DLL = REPO_DIR / "hd_client" / "bin" / ("yyh_hd.dll" if sys.platform == "win32" else ("libyyh_hd.dylib" if sys.platform == "darwin" else "libyyh_hd.so"))
 USER_SETTINGS_PATH = REPO_DIR / "user_settings.json"
+_DEFAULT_PROJECTS_DIR = PROJECTS_DIR
+_DEFAULT_HD_PACKS_DIR = HD_PACKS_DIR
+_DEFAULT_USER_SETTINGS_PATH = USER_SETTINGS_PATH
+
+
+def get_projects_dir() -> Path:
+    if PROJECTS_DIR != _DEFAULT_PROJECTS_DIR:
+        return PROJECTS_DIR
+    env = os.environ.get("YYH_HD_PROJECTS_DIR", "").strip()
+    return Path(env) if env else PROJECTS_DIR
+
+
+def get_hd_packs_dir() -> Path:
+    if HD_PACKS_DIR != _DEFAULT_HD_PACKS_DIR:
+        return HD_PACKS_DIR
+    env = os.environ.get("YYH_HD_PACKS_DIR", "").strip()
+    return Path(env) if env else HD_PACKS_DIR
+
+
+def get_user_settings_path() -> Path:
+    if USER_SETTINGS_PATH != _DEFAULT_USER_SETTINGS_PATH:
+        return USER_SETTINGS_PATH
+    env = os.environ.get("YYH_USER_SETTINGS_PATH", "").strip()
+    return Path(env) if env else USER_SETTINGS_PATH
 
 
 def sanitize_id(raw: str, default: str = "hd_pack") -> str:
@@ -85,7 +120,28 @@ def sanitize_id(raw: str, default: str = "hd_pack") -> str:
 
 
 def project_dir(pid: str) -> Path:
-    return PROJECTS_DIR / sanitize_id(pid)
+    return get_projects_dir() / sanitize_id(pid)
+
+
+def _list_hd_tracked_rel_paths(pd: Path) -> list[str]:
+    rels: list[str] = []
+    if not pd.is_dir():
+        return rels
+    for sub in ("fighters", "custom_fighters", "stages"):
+        sdir = pd / sub
+        if not sdir.is_dir():
+            continue
+        for fp in sorted(sdir.rglob("*")):
+            if fp.is_file() and fp.suffix.lower() in (".json", ".png"):
+                rels.append(fp.relative_to(pd).as_posix())
+    return rels
+
+
+def _sync_hd_revision(pd: Path, meta: dict[str, Any] | None = None, *, force_bump: bool = False) -> dict[str, Any]:
+    if meta is None:
+        pj = pd / "project.json"
+        meta = json.loads(pj.read_text(encoding="utf-8")) if pj.is_file() else {}
+    return sync_project_revision(pd, meta, _list_hd_tracked_rel_paths(pd), force_bump=force_bump)
 
 
 def _sha1_bytes(raw: bytes) -> str:
@@ -157,16 +213,19 @@ def load_project_meta(pid: str) -> dict[str, Any]:
 def save_project_meta(pid: str, meta: dict[str, Any]) -> dict[str, Any]:
     pd = project_dir(pid)
     pd.mkdir(parents=True, exist_ok=True)
-    meta["updated_at"] = _now_str()
-    (pd / "project.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    with project_write_lock(pd):
+        meta["updated_at"] = _now_str()
+        atomic_write_json(pd / "project.json", meta)
+        _sync_hd_revision(pd, meta)
     return meta
 
 
 def list_projects() -> list[dict[str, Any]]:
-    if not PROJECTS_DIR.is_dir():
+    pdir = get_projects_dir()
+    if not pdir.is_dir():
         return []
     out: list[dict[str, Any]] = []
-    for d in sorted(PROJECTS_DIR.iterdir(), key=lambda p: p.name.lower()):
+    for d in sorted(pdir.iterdir(), key=lambda p: p.name.lower()):
         pj = d / "project.json"
         if not pj.is_file():
             continue
@@ -232,10 +291,11 @@ def _summarize_project(pid: str, meta: dict[str, Any]) -> dict[str, Any]:
 
 def list_installed_hd_packs() -> list[dict[str, Any]]:
     """List installed external packs in `hd_packs/` available for 1-click import & secondary editing."""
-    if not HD_PACKS_DIR.is_dir():
+    pdir = get_hd_packs_dir()
+    if not pdir.is_dir():
         return []
     out: list[dict[str, Any]] = []
-    for d in sorted(HD_PACKS_DIR.iterdir(), key=lambda p: p.name.lower()):
+    for d in sorted(pdir.iterdir(), key=lambda p: p.name.lower()):
         if not d.is_dir() or d.name.startswith((".", "_")):
             continue
         meta: dict[str, Any] = {}
@@ -964,11 +1024,15 @@ def get_project_detail(pid: str) -> dict[str, Any]:
             "plane_a_modified": bool(srec.get("plane_a", {}).get("modified", False)),
         })
 
+    rev_info = _sync_hd_revision(pd, meta)
     return {
         "meta": meta,
         "summary": _summarize_project(pid, meta),
         "fighters": fighters_summary,
         "stages": stages_summary,
+        "revision": rev_info["revision"],
+        "snapshots": list_hd_snapshots(pid),
+        "review": get_hd_review(pid),
     }
 
 
@@ -1304,6 +1368,269 @@ def process_pose_image(
     return pentry
 
 
+def _analyze_pose_main_body_bbox(img: Image.Image) -> dict[str, Any]:
+    """Find the full foreground bbox AND the main connected-component body bbox (ignoring detached FX sparks)."""
+    rgba = img.convert("RGBA")
+    w, h = rgba.size
+    if w <= 0 or h <= 0:
+        return {"empty": True, "has_detached_fx": False}
+    # Downsample to <= 128px for fast (<1ms) connected-component analysis
+    scale = min(1.0, 128.0 / float(max(w, h)))
+    sw = max(1, int(round(w * scale)))
+    sh = max(1, int(round(h * scale)))
+    small = rgba.resize((sw, sh), Image.Resampling.BILINEAR) if scale < 1.0 else rgba
+    alpha = np.array(small, dtype=np.uint8)[:, :, 3] > 28
+    if not np.any(alpha):
+        return {"empty": True, "has_detached_fx": False}
+
+    ys, xs = np.where(alpha)
+    full_x0, full_x1 = int(xs.min()), int(xs.max())
+    full_y0, full_y1 = int(ys.min()), int(ys.max())
+    full_w = max(1, full_x1 - full_x0 + 1)
+    full_h = max(1, full_y1 - full_y0 + 1)
+
+    # 8-connected BFS to isolate the largest contiguous body silhouette
+    visited = np.zeros((sh, sw), dtype=bool)
+    best_area = 0
+    best_bbox = (full_x0, full_y0, full_x1, full_y1)
+    total_area = int(alpha.sum())
+    for y in range(full_y0, full_y1 + 1):
+        for x in range(full_x0, full_x1 + 1):
+            if not alpha[y, x] or visited[y, x]:
+                continue
+            q = [(y, x)]
+            visited[y, x] = True
+            head = 0
+            bx0 = bx1 = x
+            by0 = by1 = y
+            while head < len(q):
+                cy, cx = q[head]
+                head += 1
+                if cx < bx0: bx0 = cx
+                if cx > bx1: bx1 = cx
+                if cy < by0: by0 = cy
+                if cy > by1: by1 = cy
+                for ny in range(max(0, cy - 1), min(sh, cy + 2)):
+                    for nx in range(max(0, cx - 1), min(sw, cx + 2)):
+                        if alpha[ny, nx] and not visited[ny, nx]:
+                            visited[ny, nx] = True
+                            q.append((ny, nx))
+            if len(q) > best_area:
+                best_area = len(q)
+                best_bbox = (bx0, by0, bx1, by1)
+
+    bx0, by0, bx1, by1 = best_bbox
+    body_w = max(1, bx1 - bx0 + 1)
+    body_h = max(1, by1 - by0 + 1)
+    h_cov = body_h / float(full_h)
+    w_cov = body_w / float(full_w)
+    area_cov = best_area / float(max(1, total_area))
+    has_detached_fx = (h_cov < 0.84) or (w_cov < 0.80) or (area_cov < 0.82)
+    return {
+        "empty": False,
+        "has_detached_fx": bool(has_detached_fx),
+        "body_h_frac": round(body_h / float(sh), 4),
+        "body_w_frac": round(body_w / float(sw), 4),
+        "body_cx_frac": round(((bx0 + bx1) * 0.5) / float(sw), 4),
+        "body_bottom_gap_frac": round(max(0.0, (sh - 1 - by1) / float(sh)), 4),
+        "full_h_cov": round(h_cov, 3),
+        "full_w_cov": round(w_cov, 3),
+        "area_cov": round(area_cov, 3),
+    }
+
+
+def audit_fighter_vanilla_geometry(
+    pid: str,
+    fkey: str,
+    *,
+    max_px_err: float = 4.0,
+    target_mode: str = "fighter_frames",
+) -> dict[str, Any]:
+    """Audit EVERY HD pose of a fighter against its exact native 1994 MD bbox (`md_w`, `md_h`, center & footline).
+
+    Directly prevents the '忽大忽小 / frame-to-frame size jumping' issue where naive audit=100 misses
+    per-pose scale/offset drift or detached-FX bbox shrinkage!
+    """
+    pdoc = _load_fighter_pdoc(pid, fkey)
+    fdir = _fighter_root_dir(pid, fkey)
+    checked = 0
+    max_dh_err = 0.0
+    max_dw_err = 0.0
+    max_cx_err = 0.0
+    max_foot_err = 0.0
+    outliers: list[dict[str, Any]] = []
+    detached_fx_poses: list[dict[str, Any]] = []
+
+    for p in pdoc.get("poses", []):
+        if not p.get("has_hd"):
+            continue
+        checked += 1
+        md_w = max(1.0, float(p.get("md_w", 40)))
+        md_h = max(1.0, float(p.get("md_h", 60)))
+        draw_w = float(p.get("draw_w", md_w))
+        draw_h = float(p.get("draw_h", md_h))
+        off_x = float(p.get("off_x", 0.0))
+        off_y = float(p.get("off_y", 0.0))
+
+        # Effective main-body draw height/center when detached FX exist inside the PNG
+        body_info = {"empty": True, "has_detached_fx": False}
+        fp = fdir / "frames" / f"{p['pose_id']}.png"
+        if fp.is_file():
+            try:
+                body_info = _analyze_pose_main_body_bbox(Image.open(fp))
+            except Exception:
+                pass
+
+        use_body = (not body_info.get("empty")) and bool(body_info.get("has_detached_fx"))
+        eff_h = draw_h * float(body_info["body_h_frac"]) if use_body else draw_h
+        eff_cx = (off_x + draw_w * float(body_info.get("body_cx_frac", 0.5))) if use_body else (off_x + draw_w * 0.5)
+        eff_foot = (off_y - draw_h * float(body_info.get("body_bottom_gap_frac", 0.0))) if use_body else off_y
+        dh_err = abs(eff_h - md_h)
+        dw_err = abs(draw_w - md_w)
+        cx_err = abs(eff_cx - md_w * 0.5)
+        foot_err = abs(eff_foot)
+
+        max_dh_err = max(max_dh_err, dh_err)
+        max_dw_err = max(max_dw_err, dw_err)
+        max_cx_err = max(max_cx_err, cx_err)
+        max_foot_err = max(max_foot_err, foot_err)
+
+        if body_info.get("has_detached_fx"):
+            detached_fx_poses.append({
+                "pose_id": p["pose_id"],
+                "rom_idx": p.get("rom_idx"),
+                "full_h_cov": body_info.get("full_h_cov"),
+                "full_w_cov": body_info.get("full_w_cov"),
+                "area_cov": body_info.get("area_cov"),
+            })
+
+        if dh_err > max_px_err or cx_err > max_px_err or foot_err > max_px_err:
+            outliers.append({
+                "pose_id": p["pose_id"],
+                "rom_idx": p.get("rom_idx"),
+                "md_w": md_w,
+                "md_h": md_h,
+                "draw_w": round(draw_w, 2),
+                "draw_h": round(draw_h, 2),
+                "off_x": round(off_x, 2),
+                "off_y": round(off_y, 2),
+                "dh_err_px": round(dh_err, 2),
+                "cx_err_px": round(cx_err, 2),
+                "foot_err_px": round(foot_err, 2),
+                "has_detached_fx": bool(body_info.get("has_detached_fx")),
+            })
+
+    outliers.sort(key=lambda x: -(max(x["dh_err_px"], x["cx_err_px"], x["foot_err_px"])))
+    if checked == 0:
+        if str(target_mode).lower() == "portrait_only":
+            g_ok = True
+            g_status = "not_applicable"
+            g_reason = "仅头像目标 (portrait_only)，不要求角色动作帧全覆盖"
+        else:
+            g_ok = False
+            g_status = "fail"
+            g_reason = "尚未导入任何已校验的角色高清帧 (checked_poses=0)，零姿势角色目标不可判通过"
+    else:
+        g_ok = len(outliers) == 0
+        g_status = "pass" if g_ok else "fail"
+        g_reason = "" if g_ok else f"发现 {len(outliers)} 帧几何偏差超过 {max_px_err}px 阈值"
+    return {
+        "ok": g_ok,
+        "status": g_status,
+        "reason": g_reason,
+        "target_mode": target_mode,
+        "project_id": pid,
+        "fighter_key": fkey,
+        "checked_poses": checked,
+        "pass_threshold_px": float(max_px_err),
+        "max_dh_err_px": round(max_dh_err, 3),
+        "max_dw_err_px": round(max_dw_err, 3),
+        "max_cx_err_px": round(max_cx_err, 3),
+        "max_foot_err_px": round(max_foot_err, 3),
+        "outlier_count": len(outliers),
+        "outliers": outliers[:40],
+        "detached_fx_count": len(detached_fx_poses),
+        "detached_fx_poses": detached_fx_poses[:30],
+    }
+
+
+def align_fighter_to_vanilla_geometry(
+    pid: str,
+    fkey: str,
+    *,
+    pose_ids: list[str] | None = None,
+    height_scale: float = 1.0,
+    foot_y_bias: float = 0.0,
+    preserve_detached_fx_body: bool = True,
+) -> dict[str, Any]:
+    """Lock EVERY HD pose's `draw_w`, `draw_h`, `off_x`, `off_y` strictly to its native 1994 MD bbox geometry!
+
+    When `preserve_detached_fx_body=True` and a pose contains detached floating FX particles, scales using
+    the main-body connected component height against `md_h` (so detached sparks never shrink the character!).
+    """
+    pdoc = _load_fighter_pdoc(pid, fkey)
+    fdir = _fighter_root_dir(pid, fkey)
+    target_set = set(pose_ids) if pose_ids else None
+    updated = 0
+    detached_adjusted = 0
+
+    for p in pdoc.get("poses", []):
+        if not p.get("has_hd"):
+            continue
+        if target_set is not None and p["pose_id"] not in target_set:
+            continue
+        fp = fdir / "frames" / f"{p['pose_id']}.png"
+        if not fp.is_file():
+            continue
+        im = Image.open(fp).convert("RGBA")
+        pw, ph = im.size
+        if pw <= 0 or ph <= 0:
+            continue
+
+        md_w = max(1.0, float(p.get("md_w", 40)))
+        md_h = max(1.0, float(p.get("md_h", 60)))
+        aspect = pw / float(max(1, ph))
+        body_info = _analyze_pose_main_body_bbox(im) if preserve_detached_fx_body else {"has_detached_fx": False}
+
+        if preserve_detached_fx_body and not body_info.get("empty") and body_info.get("has_detached_fx"):
+            body_h_frac = max(0.35, min(1.0, float(body_info.get("body_h_frac", 1.0))))
+            draw_h = (md_h * float(height_scale)) / body_h_frac
+            draw_w = draw_h * aspect
+            # Center the MAIN BODY horizontally on md_w/2, and anchor MAIN BODY feet to md_h!
+            body_cx_px = float(body_info.get("body_cx_frac", 0.5)) * draw_w
+            off_x = (md_w * 0.5) - body_cx_px
+            bottom_gap_px = float(body_info.get("body_bottom_gap_frac", 0.0)) * draw_h
+            off_y = float(foot_y_bias) + bottom_gap_px
+            detached_adjusted += 1
+        else:
+            draw_h = max(8.0, md_h * float(height_scale))
+            draw_w = draw_h * aspect
+            if md_w > md_h * 1.25 and draw_w > md_w * 1.18:
+                draw_w = md_w * float(height_scale)
+                draw_h = draw_w / max(0.05, aspect)
+            off_x = (md_w - draw_w) * 0.5
+            off_y = float(foot_y_bias)
+
+        p["draw_w"] = round(max(4.0, min(260.0, draw_w)), 3)
+        p["draw_h"] = round(max(4.0, min(260.0, draw_h)), 3)
+        p["off_x"] = round(max(-160.0, min(160.0, off_x)), 3)
+        p["off_y"] = round(max(-160.0, min(160.0, off_y)), 3)
+        p["flags"] = int(p.get("flags", 1)) | 1
+        p["modified"] = _check_pose_modified(p)
+        updated += 1
+
+    _save_fighter_pdoc(pid, fkey, pdoc)
+    post = audit_fighter_vanilla_geometry(pid, fkey)
+    return {
+        "ok": True,
+        "project_id": pid,
+        "fighter_key": fkey,
+        "updated_count": updated,
+        "detached_fx_adjusted": detached_adjusted,
+        "post_geometry_audit": post,
+    }
+
+
 def batch_calibrate_fighter(
     pid: str,
     fkey: str,
@@ -1312,8 +1639,17 @@ def batch_calibrate_fighter(
     op: str = "auto_calibrate",
     params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Apply calibration, fast character-wide transform (`scale_mul`/`dx`/`dy`), de-fringe, or grading in batch."""
+    """Apply calibration, fast character-wide transform (`scale_mul`/`dx`/`dy`), vanilla geometry align, de-fringe, or grading in batch."""
     params = params or {}
+    if op == "align_vanilla_geometry":
+        return align_fighter_to_vanilla_geometry(
+            pid,
+            fkey,
+            pose_ids=pose_ids,
+            height_scale=float(params.get("height_scale", 1.0)),
+            foot_y_bias=float(params.get("foot_y_bias", 0.0)),
+            preserve_detached_fx_body=bool(params.get("preserve_detached_fx_body", True)),
+        )
     pdoc = _load_fighter_pdoc(pid, fkey)
     target_set = set(pose_ids) if pose_ids else None
     updated = 0
@@ -1776,7 +2112,7 @@ def get_reference_silhouette_png(slug: str = "yusuke") -> tuple[bytes, dict[str,
                     pass
 
     # Fallback: local verified ROM pixel reference
-    bun = get_vanilla_l4_reference_bundle(int(vinfo["slot0"]))
+    bun = get_vanilla_l4_reference_bundle(int(vinfo["slot"]))
     ridx = 1 if 1 in bun["crops_by_ridx"] else bun["pose_order"][0]
     crop_idx = bun["crops_by_ridx"][ridx]
     im = indexed_to_rgba(crop_idx, bun["palettes"]["p1"])
@@ -2128,8 +2464,22 @@ def render_fighter_contact_sheet(
 # =============================================================================
 # 8. 5-Dimension Quality Audit (0..100 Gate for Humans & AI Agents)
 # =============================================================================
-def audit_project(pid: str) -> dict[str, Any]:
-    """Compute a 5-dimension 0–100 Quality Audit report for the HD Pack project."""
+def audit_project(
+    pid: str,
+    *,
+    geometry_max_px_err: float = 4.0,
+    target_mode: str = "auto",
+) -> dict[str, Any]:
+    """Compute BOTH the 5-dimension pack score AND the independent specialized geometry_audit (HD01).
+
+    Key guarantees:
+      - `score` and `geometry_audit` are cleanly separated so a high total score NEVER hides geometry outliers.
+      - Detached-FX poses use the same main-body bbox calculation as `align_fighter_to_vanilla_geometry`,
+        eliminating the false 100 -> 92 score drop after geometry alignment.
+      - A fighter-frame target with 0 checked poses fails `geometry_audit` (`ok=False, status='fail'`).
+      - A portrait-only target (`target_mode='portrait_only'` or auto-detected portrait-only pack) does NOT
+        force full fighter frame coverage (`geometry_audit.status='not_applicable'`).
+    """
     meta = load_project_meta(pid)
     pd = project_dir(pid)
     hard_errors: list[str] = []
@@ -2138,6 +2488,7 @@ def audit_project(pid: str) -> dict[str, Any]:
     total_poses = 0
     hd_poses = 0
     mod_poses = 0
+    portrait_count = 0
     fringe_samples: list[float] = []
     bad_fringe_frames: list[str] = []
     scale_outliers: list[str] = []
@@ -2145,15 +2496,36 @@ def audit_project(pid: str) -> dict[str, Any]:
     atlas_est_ok = True
     total_assets = 0
 
+    portrait_checks: list[dict[str, Any]] = []
     all_fkeys = list(meta.get("fighters", {}).keys()) + list(meta.get("custom_fighters", {}).keys())
     for fkey in all_fkeys:
         fdir = _fighter_root_dir(pid, fkey)
         pj = fdir / "poses.json"
         if (fdir / "portrait.png").is_file():
             total_assets += 1
-            pim = Image.open(fdir / "portrait.png")
+            portrait_count += 1
+            pim = Image.open(fdir / "portrait.png").convert("RGBA")
+            p_issues: list[str] = []
             if pim.width != pim.height:
-                warnings.append(f"{fkey} 头像非正方形 ({pim.width}x{pim.height})")
+                w_msg = f"{fkey} 头像非正方形 ({pim.width}x{pim.height})"
+                warnings.append(w_msg)
+                p_issues.append(w_msg)
+            if pim.width < 128 or pim.height < 128:
+                w_msg = f"{fkey} 头像分辨率偏低 ({pim.width}x{pim.height}，推荐 256x256)"
+                warnings.append(w_msg)
+                p_issues.append(w_msg)
+            p_arr = np.asarray(pim)
+            if int(np.count_nonzero(p_arr[..., 3] > 16)) < 32:
+                e_msg = f"{fkey} 头像几乎全透明，请导入有效头像图"
+                hard_errors.append(e_msg)
+                p_issues.append(e_msg)
+            portrait_checks.append({
+                "fighter_key": fkey,
+                "width": pim.width,
+                "height": pim.height,
+                "ok": len(p_issues) == 0,
+                "issues": p_issues,
+            })
         if not pj.is_file():
             continue
         pdoc = json.loads(pj.read_text(encoding="utf-8"))
@@ -2171,13 +2543,30 @@ def audit_project(pid: str) -> dict[str, Any]:
             if not fp.is_file():
                 hard_errors.append(f"{fkey}/{p['pose_id']} 标记有高清图但文件丢失")
                 continue
-            md_h = max(1, int(p.get("md_h", 60)))
+            md_w = max(1.0, float(p.get("md_w", 40)))
+            md_h = max(1.0, float(p.get("md_h", 60)))
+            dw = float(p.get("draw_w", md_w))
             dh = float(p.get("draw_h", md_h))
-            ratio_h = dh / float(md_h)
-            if ratio_h < 0.65 or ratio_h > 1.55:
+            off_x = float(p.get("off_x", 0.0))
+            off_y = float(p.get("off_y", 0.0))
+            # Match main-body detached-FX adjustment so aligned detached-FX poses aren't falsely penalized!
+            body_info = {"empty": True, "has_detached_fx": False}
+            try:
+                with Image.open(fp) as fim:
+                    body_info = _analyze_pose_main_body_bbox(fim)
+            except Exception:
+                pass
+            use_body = (not body_info.get("empty")) and bool(body_info.get("has_detached_fx"))
+            eff_h = dh * float(body_info["body_h_frac"]) if use_body else dh
+            eff_cx = (off_x + dw * float(body_info.get("body_cx_frac", 0.5))) if use_body else (off_x + dw * 0.5)
+            eff_foot = (off_y - dh * float(body_info.get("body_bottom_gap_frac", 0.0))) if use_body else off_y
+
+            ratio_h = eff_h / md_h
+            cx_err = abs(eff_cx - md_w * 0.5)
+            if ratio_h < 0.78 or ratio_h > 1.28:
                 scale_outliers.append(f"{fkey}/{p['pose_id']} (h_ratio={ratio_h:.2f})")
-            if abs(float(p.get("off_y", 0.0))) > 14.0:
-                foot_outliers.append(f"{fkey}/{p['pose_id']} (off_y={p['off_y']:.1f})")
+            if abs(eff_foot) > 8.0 or cx_err > 8.0:
+                foot_outliers.append(f"{fkey}/{p['pose_id']} (foot={eff_foot:.1f}, cx_err={cx_err:.1f})")
             area_sum += int(p.get("hd_w", 200)) * int(p.get("hd_h", 260))
             if len(fringe_samples) < 40:
                 try:
@@ -2193,12 +2582,14 @@ def audit_project(pid: str) -> dict[str, Any]:
 
     # Stage checks
     stage_ok_cnt = 0
+    stage_planes = 0
     for st in STAGES_CATALOG:
         sid = st["stage_id"]
         for pl in ("plane_b", "plane_a"):
             fp = pd / "stages" / f"stage_{sid:02d}_{pl}.png"
             if fp.is_file():
                 total_assets += 1
+                stage_planes += 1
                 im = Image.open(fp)
                 if im.size != (2048, 1024):
                     warnings.append(f"Stage {sid:02d} {pl} 分辨率为 {im.width}x{im.height}（推荐 2048x1024）")
@@ -2208,13 +2599,138 @@ def audit_project(pid: str) -> dict[str, Any]:
     if total_assets == 0:
         hard_errors.append("工程中尚未包含任何高清资源（至少需 1 张角色帧、头像或舞台图层）。")
 
-    # 5-Dimension scoring (20 pts each = 100)
+    eff_target_mode = str(target_mode or "auto").lower()
+    if eff_target_mode == "auto":
+        if hd_poses == 0 and portrait_count > 0 and stage_planes == 0:
+            eff_target_mode = "portrait_only"
+        elif hd_poses == 0 and stage_planes > 0 and not all_fkeys:
+            eff_target_mode = "stage_only"
+        else:
+            eff_target_mode = "fighter_frames"
+
+    # Independent per-fighter specialized geometry audit (HD01)
+    geom_fighters: dict[str, Any] = {}
+    geom_total_checked = 0
+    geom_all_outliers: list[dict[str, Any]] = []
+    geom_all_ok = True
+    geom_any_applicable = False
+    for fkey in all_fkeys:
+        if not (_fighter_root_dir(pid, fkey) / "poses.json").is_file():
+            continue
+        f_mode = "portrait_only" if eff_target_mode == "portrait_only" else "fighter_frames"
+        grep = audit_fighter_vanilla_geometry(pid, fkey, max_px_err=geometry_max_px_err, target_mode=f_mode)
+        geom_fighters[fkey] = grep
+        geom_total_checked += int(grep.get("checked_poses", 0))
+        if grep.get("status") != "not_applicable":
+            geom_any_applicable = True
+            if not grep.get("ok"):
+                geom_all_ok = False
+        for o in grep.get("outliers") or []:
+            geom_all_outliers.append({"fighter_key": fkey, **o})
+
+    if not geom_any_applicable:
+        geom_status = "not_applicable"
+        geom_ok = True
+    elif total_assets == 0 or (eff_target_mode == "fighter_frames" and hd_poses == 0):
+        geom_status = "no_frames"
+        geom_ok = False
+    else:
+        geom_ok = geom_all_ok and (geom_total_checked > 0)
+        geom_status = "pass" if geom_ok else "fail"
+
+    # Find first idle pose ID for actionable first-step navigation (S03)
+    first_fighter_key = all_fkeys[0] if all_fkeys else ""
+    first_idle_pose_id = ""
+    if first_fighter_key:
+        pj0 = _fighter_root_dir(pid, first_fighter_key) / "poses.json"
+        if pj0.is_file():
+            try:
+                p_list0 = json.loads(pj0.read_text(encoding="utf-8")).get("poses") or []
+                idle_p = next((p for p in p_list0 if "idle" in str(p.get("anim_label", "")).lower() or "待机" in str(p.get("anim_label", "")) or int(p.get("rom_idx", 999)) in (0, 1)), None)
+                first_idle_pose_id = str((idle_p or (p_list0[0] if p_list0 else {})).get("pose_id") or "")
+            except Exception:
+                pass
+
+    geometry_audit = {
+        "ok": geom_ok,
+        "status": geom_status,
+        "target_mode": eff_target_mode,
+        "pass_threshold_px": float(geometry_max_px_err),
+        "checked_poses": geom_total_checked,
+        "outlier_count": len(geom_all_outliers),
+        "outliers": geom_all_outliers[:40],
+        "fighters": geom_fighters,
+        "message": (
+            f"尚无可检查的角色高清帧（已制作 {hd_poses}/{total_poses} 帧 · 等待第一张样图）"
+            if geom_status == "no_frames"
+            else (
+                "纯头像/舞台模式无需检查角色动作几何"
+                if geom_status == "not_applicable"
+                else (
+                    f"已检查 {geom_total_checked} 帧，全部符合 ±{geometry_max_px_err}px 原版几何对齐"
+                    if geom_ok
+                    else f"在已检查的 {geom_total_checked} 帧中发现 {len(geom_all_outliers)} 帧超过 ±{geometry_max_px_err}px 几何阈值"
+                )
+            )
+        ),
+    }
+    if geom_status == "fail" and geom_all_outliers:
+        warnings.append(
+            f"独立几何检查发现 {len(geom_all_outliers)} 帧超过 ±{geometry_max_px_err}px 阈值（请执行对齐原版几何并复核）"
+        )
+
+    # S03: Zero-asset project MUST NEVER show a misleading 80/100 B score or "all checks passed"!
+    if total_assets == 0:
+        return {
+            "ok": False,
+            "status": "not_started",
+            "score_applicable": False,
+            "score_ok": False,
+            "geometry_ok": False,
+            "exportable": False,
+            "partial_exportable": False,
+            "full_set_complete": False,
+            "score": 0,
+            "display_score": None,
+            "grade": "--",
+            "target_mode": eff_target_mode,
+            "coverage_summary": f"0/{total_poses}" if total_poses > 0 else "0/0",
+            "hard_errors": hard_errors,
+            "warnings": warnings,
+            "geometry_audit": geometry_audit,
+            "portrait_checks": portrait_checks,
+            "next_step": {
+                "action": "import_first_idle_pose",
+                "fighter_key": first_fighter_key,
+                "pose_id": first_idle_pose_id,
+                "label": "定位待机帧并导入第一张样图",
+            },
+            "dimensions": {
+                "coverage": None,
+                "alignment": None,
+                "alpha_cleanliness": None,
+                "gpu_budget": None,
+                "compliance": None,
+            },
+            "stats": {
+                "total_assets": 0,
+                "total_poses": total_poses,
+                "hd_poses": 0,
+                "portrait_count": 0,
+                "modified_poses": 0,
+                "avg_white_fringe_pct": 0.0,
+            },
+        }
+
+    # 5-Dimension scoring (20 pts each = 100) for projects with >= 1 imported asset
     # 1. Coverage
-    if total_poses > 0:
+    if eff_target_mode == "portrait_only":
+        dim_cov = 20 if portrait_count > 0 else 0
+    elif total_poses > 0:
         cov_ratio = hd_poses / float(total_poses)
         dim_cov = int(round(20.0 * min(1.0, cov_ratio if hd_poses > 0 else 0.0)))
         if hd_poses == 0 and total_assets > 0:
-            dim_cov = 18  # Stage/portrait-only pack
+            dim_cov = 18  # Stage-only pack
     else:
         dim_cov = 20 if total_assets > 0 else 0
 
@@ -2225,7 +2741,7 @@ def audit_project(pid: str) -> dict[str, Any]:
         warnings.append(f"{len(scale_outliers)} 帧高度缩放偏离原版比例: {', '.join(scale_outliers[:4])}")
     if foot_outliers:
         dim_align -= min(10, len(foot_outliers) * 2)
-        warnings.append(f"{len(foot_outliers)} 帧脚底偏移超过 14px: {', '.join(foot_outliers[:4])}")
+        warnings.append(f"{len(foot_outliers)} 帧脚底偏移超过 8px: {', '.join(foot_outliers[:4])}")
 
     # 3. Alpha / Zero White Fringe
     avg_fringe = (sum(fringe_samples) / len(fringe_samples)) if fringe_samples else 0.0
@@ -2246,13 +2762,44 @@ def audit_project(pid: str) -> dict[str, Any]:
 
     score = max(0, min(100, dim_cov + dim_align + dim_alpha + dim_gpu + dim_comp))
     grade = "S" if score >= 95 else ("A" if score >= 85 else ("B" if score >= 70 else "C"))
+    score_ok = len(hard_errors) == 0 and score >= 70
+    is_partial_sample = bool(eff_target_mode == "fighter_frames" and total_poses > 0 and 0 < hd_poses < total_poses)
+    full_set_complete = bool(
+        (eff_target_mode == "portrait_only" and portrait_count > 0)
+        or (eff_target_mode == "stage_only" and stage_planes > 0)
+        or (total_poses > 0 and hd_poses >= total_poses)
+    )
+    overall_ok = bool(len(hard_errors) == 0 and geom_ok)
+    audit_status = "partial_sample" if (is_partial_sample and overall_ok) else ("pass" if overall_ok else "fail")
 
     return {
-        "ok": len(hard_errors) == 0,
+        "ok": overall_ok,
+        "status": audit_status,
+        "score_applicable": True,
+        "score_ok": score_ok,
+        "geometry_ok": geom_ok,
+        "exportable": len(hard_errors) == 0,
+        "partial_exportable": bool(is_partial_sample and len(hard_errors) == 0),
+        "full_set_complete": full_set_complete,
         "score": score,
+        "display_score": score,
         "grade": grade,
+        "target_mode": eff_target_mode,
+        "coverage_summary": (
+            f"头像 {portrait_count} 张"
+            if eff_target_mode == "portrait_only"
+            else (f"{hd_poses}/{total_poses}" if total_poses > 0 else f"{total_assets} 项")
+        ),
         "hard_errors": hard_errors,
         "warnings": warnings,
+        "geometry_audit": geometry_audit,
+        "portrait_checks": portrait_checks,
+        "next_step": {
+            "action": "continue_poses" if is_partial_sample else "ready",
+            "fighter_key": first_fighter_key,
+            "pose_id": first_idle_pose_id,
+            "label": f"已制作 {hd_poses}/{total_poses} 帧，可预览或继续补齐其余动作帧" if is_partial_sample else "当前范围质检通过",
+        },
         "dimensions": {
             "coverage": dim_cov,
             "alignment": dim_align,
@@ -2264,10 +2811,78 @@ def audit_project(pid: str) -> dict[str, Any]:
             "total_assets": total_assets,
             "total_poses": total_poses,
             "hd_poses": hd_poses,
+            "portrait_count": portrait_count,
             "modified_poses": mod_poses,
             "avg_white_fringe_pct": round(avg_fringe * 100.0, 2),
         },
     }
+
+
+def create_hd_snapshot(pid: str, label: str = "", source: str = "manual") -> dict[str, Any]:
+    pd = project_dir(pid)
+    meta = load_project_meta(pid)
+    rev_state = _sync_hd_revision(pd, meta)
+    rel_paths = ["project.json"] + _list_hd_tracked_rel_paths(pd)
+    return create_project_snapshot(
+        pd,
+        revision=rev_state["revision"],
+        content_hash=rev_state["content_hash"],
+        tracked_rel_paths=rel_paths,
+        label=label,
+        source=source,
+    )
+
+
+def list_hd_snapshots(pid: str) -> list[dict[str, Any]]:
+    pd = project_dir(pid)
+    load_project_meta(pid)
+    return list_project_snapshots(pd)
+
+
+def restore_hd_snapshot(pid: str, snapshot_id: str) -> dict[str, Any]:
+    pd = project_dir(pid)
+    meta = load_project_meta(pid)
+    cur_rev = _sync_hd_revision(pd, meta)
+    cur_paths = ["project.json"] + _list_hd_tracked_rel_paths(pd)
+    res = restore_project_snapshot(
+        pd,
+        snapshot_id,
+        current_tracked_paths=cur_paths,
+        current_revision=cur_rev["revision"],
+        current_hash=cur_rev["content_hash"],
+    )
+    new_meta = load_project_meta(pid)
+    new_rev = _sync_hd_revision(pd, new_meta, force_bump=True)
+    return {
+        "ok": True,
+        "project_id": pid,
+        "revision": new_rev["revision"],
+        "restored_from": res["restored_from"],
+        "backup_snapshot": res.get("backup_snapshot"),
+    }
+
+
+def get_hd_review(pid: str) -> dict[str, Any]:
+    pd = project_dir(pid)
+    load_project_meta(pid)
+    return load_project_review(pd)
+
+
+def update_hd_review(pid: str, patch: dict[str, Any]) -> dict[str, Any]:
+    pd = project_dir(pid)
+    load_project_meta(pid)
+    cur = load_project_review(pd)
+    for k in ("status", "approved_items", "feedback_history", "last_agent_summary"):
+        if k in patch:
+            cur[k] = patch[k]
+    if "add_feedback" in patch and isinstance(patch["add_feedback"], dict):
+        fb = dict(patch["add_feedback"])
+        fb.setdefault("created_at", _now_str())
+        fb.setdefault("revision", _sync_hd_revision(pd)["revision"])
+        cur.setdefault("feedback_history", []).append(fb)
+        if fb.get("verdict") in ("approved", "needs_changes"):
+            cur["status"] = fb["verdict"]
+    return save_project_review(pd, cur)
 
 
 def get_project_diff(pid: str) -> dict[str, Any]:
@@ -2548,18 +3163,23 @@ def export_yyhpack_bytes(pid: str, *, mode: str = "full") -> tuple[bytes, dict[s
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def install_project_to_launcher(pid: str, *, mode: str = "full", enable: bool = True) -> dict[str, Any]:
-    """Compile & install the HD Pack straight into `hd_packs/<pack_id>/` and activate it at top priority in Launcher!"""
+def install_project_to_launcher(pid: str, *, mode: str = "full", enable: bool = False) -> dict[str, Any]:
+    """Compile & install the HD Pack straight into `hd_packs/<pack_id>/`; activation in `user_settings.json` is explicit."""
     meta = load_project_meta(pid)
     eff_id = sanitize_id(f"{meta['id']}_patch" if mode == "patch" else meta["id"])
-    dst = HD_PACKS_DIR / eff_id
+    dst = get_hd_packs_dir() / eff_id
     rep = build_pack_to_dir(pid, dst, mode=mode)
+    rep["installed"] = True
+    rep["installed_dir"] = str(dst.resolve())
+    rep["activated"] = False
+    rep["status"] = "installed"
 
     if enable:
+        settings_path = get_user_settings_path()
         settings: dict[str, Any] = {}
-        if USER_SETTINGS_PATH.is_file():
+        if settings_path.is_file():
             try:
-                settings = json.loads(USER_SETTINGS_PATH.read_text(encoding="utf-8"))
+                settings = json.loads(settings_path.read_text(encoding="utf-8"))
             except Exception:
                 settings = {}
         en = [str(x) for x in settings.get("enabled_hd_packs", []) if str(x).strip()]
@@ -2569,10 +3189,17 @@ def install_project_to_launcher(pid: str, *, mode: str = "full", enable: bool = 
         order.insert(0, eff_id)
         settings["enabled_hd_packs"] = en
         settings["hd_pack_order"] = order
-        USER_SETTINGS_PATH.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    rep["installed_dir"] = str(dst.resolve())
-    rep["enabled_in_launcher"] = enable
+        try:
+            atomic_write_json(settings_path, settings)
+            rep["activated"] = True
+            rep["enabled_in_launcher"] = True
+        except Exception as exc:
+            rep["activated"] = False
+            rep["enabled_in_launcher"] = False
+            rep["status"] = "copied_not_activated"
+            rep["activation_error"] = str(exc)
+    else:
+        rep["enabled_in_launcher"] = False
     return rep
 
 
@@ -2607,27 +3234,33 @@ def _build_playtest_input_bytes(action_preset: str = "idle", headless_frames: in
 
 
 def _get_enabled_launcher_pack_dirs(exclude_ids: set[str] | None = None) -> list[Path]:
-    """Read currently enabled HD packs from `user_settings.json` (in user priority order) for automatic stacking."""
+    """Read currently enabled HD packs from `user_settings.json` (honoring `enabled_hd_packs` & `hd_pack_order`)."""
     excl = {x.lower() for x in (exclude_ids or set())}
     out: list[Path] = []
-    if not HD_PACKS_DIR.is_dir():
+    packs_dir = get_hd_packs_dir()
+    if not packs_dir.is_dir():
         return out
+    settings_path = get_user_settings_path()
     try:
-        settings = json.loads(USER_SETTINGS_PATH.read_text(encoding="utf-8")) if USER_SETTINGS_PATH.is_file() else {}
+        settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
     except Exception:
         settings = {}
+    en_raw = settings.get("enabled_hd_packs")
+    en_set = {str(x).lower() for x in en_raw} if isinstance(en_raw, list) else None
     disabled = {str(x).lower() for x in (settings.get("disabled_hd_packs") or [])}
     order = [str(x) for x in (settings.get("hd_pack_order") or [])]
     seen: set[str] = set()
     ordered_names = list(order)
-    for d in sorted(HD_PACKS_DIR.iterdir(), key=lambda p: p.name.lower()):
+    for d in sorted(packs_dir.iterdir(), key=lambda p: p.name.lower()):
         if d.is_dir() and d.name not in ordered_names:
             ordered_names.append(d.name)
     for nm in ordered_names:
         lo = nm.lower()
         if lo in excl or lo in disabled or lo in seen or nm.startswith((".", "_")):
             continue
-        p = HD_PACKS_DIR / nm
+        if en_set is not None and lo not in en_set:
+            continue
+        p = packs_dir / nm
         if p.is_dir() and (p / "pack.json").is_file():
             out.append(p.resolve())
             seen.add(lo)

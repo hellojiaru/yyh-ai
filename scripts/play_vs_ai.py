@@ -88,7 +88,7 @@ from multiplayer_config import (
 )
 from multi_ai_runtime import MultiSeatAIRuntime, seat_to_pad_port
 
-LAUNCHER_VERSION = "3.2.0"
+LAUNCHER_VERSION = "3.3.0"
 LAUNCHER_BUILD_DATE = "2026-12-11"
 ENABLE_ONLINE_UPDATER = True
 
@@ -142,6 +142,7 @@ sustain_action_for_hold: Any = None
 encode_mode_vec: Any = None
 InRoundAdaptTracker: Any = None
 Z_DASH_FWD_ACTION: int = 37
+X_DASH_BACK_ACTION: int = 38
 FA_THROW_ACTION: int = 13
 HORIZ_MOVE_ACTIONS: frozenset[int] = frozenset()
 FWD_DIR_ACTIONS: frozenset[int] = frozenset()
@@ -160,6 +161,7 @@ DASH_BACK_MOTION: int = 0x0C
 WALK_MOTIONS: frozenset[int] = frozenset((0x03, 0x04))
 THROW_TUMBLE_MOTIONS: frozenset[int] = frozenset((0x26, 0x2F, 0x30))
 TIME_FREEZE_ROUTINE: int = 0x15094
+CHARGE_BALL_ROUTINE: int = 0x132DE
 CHARGE_ACTION_ID: int = 40
 
 
@@ -202,9 +204,9 @@ def ensure_ai_backend() -> None:
     global HIEI_BUFF_PTR_VAL, HIEI_ROLE_ID, HITSTUN_MOTIONS, OBJ_CAT_COUNT, OBS_SCALAR_DIM, STACK_FRAMES
     global encode_frame, GUARD_ACTION_IDS, PASSIVE_FAR_ACTION_IDS
     global apply_human_rules_mask, sustain_action_for_hold, encode_mode_vec, InRoundAdaptTracker
-    global Z_DASH_FWD_ACTION, FA_THROW_ACTION, HORIZ_MOVE_ACTIONS, FWD_DIR_ACTIONS, DOUBLE_TAP_DASH_WINDOW_FRAMES, CROUCH_B_ACTIONS, DASH_B_BLOCKED_SET
+    global Z_DASH_FWD_ACTION, X_DASH_BACK_ACTION, FA_THROW_ACTION, HORIZ_MOVE_ACTIONS, FWD_DIR_ACTIONS, DOUBLE_TAP_DASH_WINDOW_FRAMES, CROUCH_B_ACTIONS, DASH_B_BLOCKED_SET
     global DASH_B_LOCKOUT_FRAMES, HUMAN_22_SETTLE_FRAMES, LANE_TRAP_THROW_BLOCKED_SET, LANE_TRAP_THROW_LOCKOUT_FRAMES
-    global SKILL_IS_22_GROUND, ROLE_TO_IDX, TIME_FREEZE_ROUTINE
+    global SKILL_IS_22_GROUND, ROLE_TO_IDX, TIME_FREEZE_ROUTINE, CHARGE_BALL_ROUTINE
 
     if _BACKEND_LOADED:
         return
@@ -264,6 +266,7 @@ def ensure_ai_backend() -> None:
                 encode_mode_vec = getattr(yi, "encode_mode_vec", None)
                 InRoundAdaptTracker = getattr(yi, "InRoundAdaptTracker", None)
                 Z_DASH_FWD_ACTION = int(getattr(yi, "Z_DASH_FWD_ACTION", 37))
+                X_DASH_BACK_ACTION = int(getattr(yi, "X_DASH_BACK_ACTION", 38))
                 FA_THROW_ACTION = int(getattr(yi, "FA_THROW_ACTION_IDX", ACTION_NAMES.index("F+A")))
                 HORIZ_MOVE_ACTIONS = getattr(yi, "HORIZ_MOVE_ACTIONS", frozenset({37, 12, 28, 38}))
                 FWD_DIR_ACTIONS = getattr(yi, "FWD_DIR_ACTIONS", frozenset({8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19}))
@@ -277,6 +280,7 @@ def ensure_ai_backend() -> None:
                 SKILL_IS_22_GROUND = getattr(yi, "SKILL_IS_22_GROUND", None)
                 ROLE_TO_IDX = getattr(yi, "ROLE_TO_IDX", {})
                 TIME_FREEZE_ROUTINE = int(getattr(yi, "TIME_FREEZE_ROUTINE", 0x15094))
+                CHARGE_BALL_ROUTINE = int(getattr(yi, "CHARGE_BALL_ROUTINE", 0x132DE))
                 _BACKEND_LOADED = True
                 _BACKEND_ERROR = None
                 _console(f"[AI引擎] ONNX 极速推理引擎初始化完成（耗时 {time.perf_counter() - t0:.2f} 秒），随时可以开战！")
@@ -301,6 +305,7 @@ def ensure_ai_backend() -> None:
                 SKILL_IS_22_GROUND as _SKILL_IS_22_GROUND,
                 STEP_FRAMES as _STEP_FRAMES,
                 V2_SKILLS as _V2_SKILLS,
+                X_DASH_BACK_ACTION as _X_DASH_BACK_ACTION,
                 Z_DASH_FWD_ACTION as _Z_DASH_FWD_ACTION,
                 action_pads as _action_pads,
                 apply_human_rules_mask as _apply_human_rules_mask,
@@ -337,6 +342,7 @@ def ensure_ai_backend() -> None:
                 OBJ_CAT_COUNT as _OBJ_CAT_COUNT,
                 OBS_SCALAR_DIM as _OBS_SCALAR_DIM,
                 STACK_FRAMES as _STACK_FRAMES,
+                CHARGE_BALL_ROUTINE as _CHARGE_BALL_ROUTINE,
                 TIME_FREEZE_ROUTINE as _TIME_FREEZE_ROUTINE,
                 encode_frame as _encode_frame,
             )
@@ -386,6 +392,7 @@ def ensure_ai_backend() -> None:
             encode_mode_vec = _encode_mode_vec
             InRoundAdaptTracker = _InRoundAdaptTracker
             Z_DASH_FWD_ACTION = _Z_DASH_FWD_ACTION
+            X_DASH_BACK_ACTION = _X_DASH_BACK_ACTION
             FA_THROW_ACTION = ACTION_NAMES.index("F+A")
             HORIZ_MOVE_ACTIONS = _HORIZ_MOVE_ACTIONS
             FWD_DIR_ACTIONS = _FWD_DIR_ACTIONS
@@ -399,6 +406,7 @@ def ensure_ai_backend() -> None:
             SKILL_IS_22_GROUND = _SKILL_IS_22_GROUND
             ROLE_TO_IDX = _ROLE_TO_IDX
             TIME_FREEZE_ROUTINE = _TIME_FREEZE_ROUTINE
+            CHARGE_BALL_ROUTINE = _CHARGE_BALL_ROUTINE
             _BACKEND_LOADED = True
             _BACKEND_ERROR = None
             _console(f"[AI引擎] 推理引擎初始化完成（耗时 {time.perf_counter() - t0:.2f} 秒），随时可以开战！")
@@ -2033,6 +2041,34 @@ I18N: dict[str, dict[str, str]] = {
         "preset_v22_veteran_desc": "12帧常规人类反应节奏，支持单局在线适应、错线秒归位、原生黄星摇醒与涌现4分身（vs V6.4纯净 63.6%）。",
         "preset_v22_casual_title": "V3.0 旗舰休闲 · 16f",
         "preset_v22_casual_desc": "16帧宽松反应窗口，留有充足破防空间，全档抗远程与单线抗凌空刃均达 100% 胜率（vs 最高电脑 88.6%）。",
+        "preset_v53_master_title": "V5.3S 全招式宗师 · 4f（体验版）",
+        "preset_v53_master_desc": "新一代 13.2M 全 78 招式武道 AI：低抓投依赖、丰富必杀变招与投后空连、专项反憋大灵丸/后撤回身拳/次元刀（55-Agent 天梯 1711 Elo，幻海 1861）。",
+        "preset_v53_pro_title": "V5.3A 全招式高手 · 8f（推荐试打）",
+        "preset_v53_pro_desc": "新一代全 78 招式 8f 拟人反应档位：丰富技能连段、防后撤回身拳与憋大灵丸全胜，手感更接近真人高手。",
+        "preset_v53_veteran_title": "V5.3B 全招式进阶 · 12f",
+        "preset_v53_veteran_desc": "新一代全 78 招式 12f 常规人类反应档位，招式华丽、节奏友好。",
+        "preset_v53_casual_title": "V5.3C 全招式休闲 · 16f",
+        "preset_v53_casual_desc": "新一代全 78 招式 16f 宽松休闲档位，适合轻松试手体验全招式交互。",
+        "preset_v35_release_title": "V3.5 巅峰冠军 · 4f（推荐）",
+        "preset_v35_release_desc": "新一代旗舰冠军 AI：基于 1,064 局线上真人录像与 6.64 亿步集群强化，385/385 全项目防套路满分，11 角色全面均衡，2P 实战显著超越历代 AI。",
+        "preset_v70_release_title": "V3.5 巅峰冠军 · 4f（推荐）",
+        "preset_v70_release_desc": "新一代旗舰冠军 AI：基于 1,064 局线上真人录像与 6.64 亿步集群强化，385/385 全项目防套路满分，11 角色全面均衡，2P 实战显著超越历代 AI。",
+        "preset_v69_apex_title": "V3.5 巅峰冠军 · 4f（推荐）",
+        "preset_v69_apex_desc": "新一代旗舰冠军 AI：基于 1,064 局线上真人录像与 6.64 亿步集群强化，385/385 全项目防套路满分，11 角色全面均衡，2P 实战显著超越历代 AI。",
+        "preset_v66a_apex_title": "V6.6A 管线修复候选版 · 4f (T=0.25)",
+        "preset_v66a_apex_desc": "13.2M 纯 4f（修复 P2 弱角归属 + 远端 Anchor-KL 0.012 对齐 + GRU 队列门控）：264 局实装 P2 客户端综合得分 56.25% (+17.4 HP，对 V3.0S 65.9% / 对 V6.2 54.5% / 对 V7.1 48.3%)；保留 V6.2 默认与 V6.5 对照供试打比较。",
+        "preset_v65_apex_title": "V6.5 长记忆候选版 · 4f（对照）",
+        "preset_v65_apex_desc": "13.2M 纯 4f 12.8 秒 BPTT（chunk_len=192）候选权重（对照 V6.2 基线）：17 项固定防套路脚本 185/187 (98.9%，V6.2 历史 187/187)，6 项适应测试 131/132 (99.2%，V6.2 历史 132/132)；双方 T=0.15 低温盲测对 V6.2 53/88 (60.2%)，启动器默认配置与 P2 实装表现正在严格成对核验中。",
+        "preset_v71_apex_title": "V7.1 多物种免疫巅峰 · 4f（最新旗舰）",
+        "preset_v71_apex_desc": "13.2M 纯 4f 多物种免疫终极融合体（V6.2 × 10个零权重异种/二代猎手 + V7.0 对抗进化）：110局对称单挑击败 V6.2 (51.8%, +18.3HP) / V4.1 (51.8%, +15.0HP) / V3.0F (59.1%, +29.9HP)，67-AI净战榜反超 V6.2，对未见零样本远程考官 U1 胜率 68.2% (+53.6HP) & U2 98.9%，全17项防套路 99.5% 胜率（防桑原次元刀格挡率 44.9%，614局真人次元刀均伤降至历史最低 10.1）。",
+        "preset_v70_omni_title": "V7.0 纯零权重全技能新流派 · 4f",
+        "preset_v70_omni_desc": "13.2M 100% 纯随机零权重冷启动（0人类数据、0旧权重继承，双Blackwell 5.5h 多物种协同进化）：彻底摆脱旧体系抓投依赖（投技仅 8~13%、技能输出高达 65~73%），防远程弹幕与真人桑原次元刀表现超越旧王者（未见远程考官 U1 70.5%、S3 75.0%、S6 75.0%、17项防次元刀格挡率 50.8% 历史最高、614局真人次元刀防下 45.7% 历史第一），手感极度清爽灵活。",
+        "preset_v62_pro_title": "V6.2 天梯清道夫 · 4f",
+        "preset_v62_pro_desc": "13.2M 纯 4f 历史总榜 #1 + 净战榜 #1（1868.8 总分 / 1864.9 净分，比 V6.1 暴涨 +48.8 Elo，酎 1967 / 户愚吕弟 1953 / 幻海 1917 / 仙水 1907 四角色突破 1900+）：24 对历史全胜、对无限制 Boss 池 65.2%（打穿 V3.3 61.4% / V6.4 72.7% / V4.1 54.5%）、全 17 项天梯防套路 100% 全胜、防次元刀 42.9% 格挡/0 晕、防绯红 F+A 格挡率 3 倍提升、0.00% 反身废招、1.19% 极低错向。",
+        "preset_v61_pro_title": "V6.1 觉醒职业机器 · 4f",
+        "preset_v61_pro_desc": "13.2M 纯 4f 觉醒真防御职业机器：0/12796 反身废招、1.65% 错向、全 11 角色零死神经元（桑原次元刀 48/47 实战唤醒 +55.8 Elo）、走位大灵丸硬吃 0 发/防下 4 发（98.6% 防波纪律）、防桑原次元刀格挡率 36.6%/0 晕、57-Agent 榜 1829.7 纯净 #2（54.5% 击败 V4.1 / 63.6% 击败 V3.0F）。",
+        "preset_v60_pro_title": "V6.0 巅峰职业机器 · 4f",
+        "preset_v60_pro_desc": "13.2M 纯 4f 职业格斗机器：零抓投枷锁、0.00% 反身废招、68000 全 78 招式、跳线/反跳/消波破僵局（57-Agent 榜 1818.1 纯净 #3）。",
         "preset_pragmatic_title": "旧版功利派 (V3.3)",
         "preset_pragmatic_desc": "旧版全开放规则（含冲B压制），以极限胜率为唯一目标，可用于与 V3.0 纯净版对照体验。",
         "preset_agile_title": "旧版灵活派 (V6.4)",
@@ -2391,6 +2427,34 @@ I18N: dict[str, dict[str, str]] = {
         "preset_v22_veteran_desc": "12f natural human neutral timing with in-round adaptation, instant lane rejoin, native dizzy mash & 4-niche variety (63.6% vs V6.4 Clean).",
         "preset_v22_casual_title": "V3.0 Champion Casual (16f)",
         "preset_v22_casual_desc": "Relaxed 16f reaction pace with generous openings while countering projectiles & Dimension Sword at 100% WR (88.6% vs SuperCPU).",
+        "preset_v53_master_title": "V5.3S All-Round Grandmaster (4f Preview)",
+        "preset_v53_master_desc": "Next-gen 13.2M 78-move martial AI: low throw-loop, rich special/combo variety, anti-charge-ball & anti-retreat-punch defense (1711 Elo, Genkai 1861).",
+        "preset_v53_pro_title": "V5.3A All-Round Pro (8f · Recommended)",
+        "preset_v53_pro_desc": "Next-gen 78-move AI at 8f human reaction pace with rich skill variety and anti-cheese defense.",
+        "preset_v53_veteran_title": "V5.3B All-Round Veteran (12f)",
+        "preset_v53_veteran_desc": "Next-gen 78-move AI at 12f natural reaction pace.",
+        "preset_v53_casual_title": "V5.3C All-Round Casual (16f)",
+        "preset_v53_casual_desc": "Next-gen 78-move AI at relaxed 16f casual pace.",
+        "preset_v35_release_title": "V3.5 Release Champion (4f · Recommended)",
+        "preset_v35_release_desc": "Next-gen flagship 4f AI trained on 1,064 real human ladder replays and 664M self-play steps: 385/385 perfect anti-cheese & adaptation sweep, balanced across all 11 fighters, strong P2-seat dominance.",
+        "preset_v70_release_title": "V3.5 Release Champion (4f · Recommended)",
+        "preset_v70_release_desc": "Next-gen flagship 4f AI trained on 1,064 real human ladder replays and 664M self-play steps: 385/385 perfect anti-cheese & adaptation sweep, balanced across all 11 fighters, strong P2-seat dominance.",
+        "preset_v69_apex_title": "V3.5 Release Champion (4f · Recommended)",
+        "preset_v69_apex_desc": "Next-gen flagship 4f AI trained on 1,064 real human ladder replays and 664M self-play steps: 385/385 perfect anti-cheese & adaptation sweep, balanced across all 11 fighters, strong P2-seat dominance.",
+        "preset_v66a_apex_title": "V6.6A PipeFix Candidate (4f · T=0.25)",
+        "preset_v66a_apex_desc": "13.2M pure-4f (P2 weak-role fix + aligned local/remote Anchor-KL 0.012 + GRU queue-gating): 56.25% (+17.4 HP) across 264 paired P2 client bouts (65.9% vs V3.0S, 54.5% vs V6.2, 48.3% vs V7.1); optional test tier alongside V6.2 default and V6.5.",
+        "preset_v65_apex_title": "V6.5 12.8s-BPTT Candidate (4f · Comparison)",
+        "preset_v65_apex_desc": "13.2M pure-4f chunk_len=192 (12.8s BPTT) candidate checkpoint for comparison against V6.2 baseline: 185/187 (98.9%) on 17 anti-cheese scripts (V6.2 historical 187/187), 131/132 (99.2%) on 6 adaptation scripts (V6.2 historical 132/132), 53/88 (60.2%) vs V6.2 at symmetric T=0.15; paired P2 client-runtime verification in progress.",
+        "preset_v71_apex_title": "V7.1 Multi-Species Apex (4f · Flagship)",
+        "preset_v71_apex_desc": "13.2M pure-4f Multi-Species Vaccinated Apex (V6.2 x 10 zero-weight alien species/G2 hunters + V7.0): wins 110-bout symmetric H2H vs V6.2 (51.8%, +18.3 HP), V4.1 (51.8%, +15.0 HP), and V3.0F (59.1%, +29.9 HP); beats V6.2 in 67-AI Clean Elo; 68.2% (+53.6 HP) vs held-out unseen zoner U1 & 98.9% vs U2; 99.5% WR across all 17 anti-cheese suites (44.9% Kuwabara Dim-Sword block; lowest 10.1 avgDmg on real human Dim-Sword replays).",
+        "preset_v70_omni_title": "V7.0 Pure Zero-Weight Skill-Flow (4f)",
+        "preset_v70_omni_desc": "13.2M 100% pure-random zero-weight fighter (0 human replays, 0 old-world weights, 5.5h Dual-Blackwell multi-species league): breaks free of throw loops (only 8-13% throw, 65-73% special damage), beats even V6.2 against unseen zoner U1 (70.5%), S3/S6 traps (75.0%), 17-suite Dim-Sword block (50.8% all-time high), and real human Dim-Sword fork (45.7% all-time #1).",
+        "preset_v62_pro_title": "V6.2 Ladder Apex (4f)",
+        "preset_v62_pro_desc": "13.2M pure-4f #1 All-Time Overall & Clean (1868.8 Overall / 1864.9 Clean, +48.8 over V6.1; 4 fighters >1900: Chu 1967, Toguro 1953, Genkai 1917, Sensui 1907): undefeated 24/24 H2H, 65.2% vs UNR Bosses (61.4% V3.3, 72.7% V6.4, 54.5% V4.1), 100% WR across all 17 ladder anti-cheese suites, 42.9% Kuwabara Dim-Sword block / 0 dizzies, 3x anti-F+A block, 0.00% back-turn waste, 1.19% wrong-face.",
+        "preset_v61_pro_title": "V6.1 Awakened Pro Machine (4f)",
+        "preset_v61_pro_desc": "13.2M pure-4f awakened true-defense pro machine: 0.00% turn-away waste, 1.65% wrong-face, 0 dead skills across all 11 fighters (Kuwabara Dimension Sword awakened +55.8 Elo), 0 giant Rei-Guns eaten / 4 blocked (98.6% guard discipline), 36.6% Kuwabara Dim-Sword block / 0 dizzies (1829.7 Clean #2, beats V4.1 54.5% & V3.0F 63.6%).",
+        "preset_v60_pro_title": "V6.0 Apex Pro Machine (4f)",
+        "preset_v60_pro_desc": "13.2M pure-4f pro fighting machine: zero throw handicaps, 0.00% turn-away waste, all 78 moves, agile lane/clash evasion (1818.1 Clean #3).",
         "preset_pragmatic_title": "Legacy Pragmatic (V3.3)",
         "preset_pragmatic_desc": "Legacy unrestricted bot (uses Dash-B pressure) for A/B comparison against V3.0.",
         "preset_agile_title": "Legacy Agile (V6.4)",
@@ -2981,10 +3045,61 @@ PRESETS: tuple[DifficultyPreset, ...] = (
         hud_tag="V2.3",
         supports_styles=False,
     ),
+    DifficultyPreset(
+        key="v35_release",
+        title="V3.5 巅峰冠军 · 4f",
+        desc="新一代旗舰冠军 AI：1,064 局线上真人录像 + 6.64 亿步集群强化，385/385 全防套路满分，全面压制历代 AI。",
+        ckpt_rel="logs/v50-1v3-20261128/v50_1v3_mac_best.pt",
+        duel_ckpt_rel="models/v70_release/v70_release_slim.pt",
+        duel_fallback_ckpt_rel="models/v70_release/v70_release_fp32.pt",
+        onnx_rel="models/v50_crowd.onnx",
+        duel_onnx_rel="models/v35_duel.onnx",
+        temperature=0.25,
+        human_pause=0.0,
+        hud_tag="V5.0",
+        duel_hud_tag="V3.5",
+        supports_styles=True,
+        decision_freq=4,
+        clean_rules=True,
+    ),
 )
 PRESET_MAP: dict[str, DifficultyPreset] = {p.key: p for p in PRESETS}
-# CLI backward-compatible aliases
+# CLI backward-compatible aliases (retired intermediate V5/V6/V7 presets route cleanly to V3.5 Release Champion)
 PRESET_ALIASES: dict[str, str] = {
+    "v35": "v35_release",
+    "v35_apex": "v35_release",
+    "v35_champ": "v35_release",
+    "v70_release": "v35_release",
+    "v70": "v35_release",
+    "v70_apex": "v35_release",
+    "v70_champ": "v35_release",
+    "v69_apex": "v35_release",
+    "v69": "v35_release",
+    "v69_pro": "v35_release",
+    "v69_master": "v35_release",
+    "v66a_apex": "v35_release",
+    "v66a": "v35_release",
+    "v66a_pro": "v35_release",
+    "v66_apex": "v35_release",
+    "v65_apex": "v35_release",
+    "v65_pro": "v35_release",
+    "v65_master": "v35_release",
+    "v71_apex": "v35_release",
+    "v71_master": "v35_release",
+    "v71_pro": "v35_release",
+    "v70_omni": "v35_release",
+    "v70_master": "v35_release",
+    "v70_pro": "v35_release",
+    "v62_pro": "v35_release",
+    "v62_master": "v35_release",
+    "v61_pro": "v35_release",
+    "v61_master": "v35_release",
+    "v60_pro": "v35_release",
+    "v60_master": "v35_release",
+    "v53_master": "v35_release",
+    "v53_pro": "v35_release",
+    "v53_veteran": "v35_release",
+    "v53_casual": "v35_release",
     "v30_master": "v22_master",
     "v30_pro": "v22_pro",
     "v30_veteran": "v22_veteran",
@@ -3041,9 +3156,12 @@ def load_ai_model(ckpt_path: Path) -> tuple[Any, str]:
 
     if resolved.suffix.lower() == ".onnx":
         if OnnxFighterModel is None:
-            core_dir = str(ROOT / "core")
-            if core_dir not in sys.path:
-                sys.path.insert(0, core_dir)
+            for cand_dir in (ROOT / "core", ROOT / "release_build" / "core"):
+                if (cand_dir / "yyh_infer.py").exists():
+                    s_dir = str(cand_dir)
+                    if s_dir not in sys.path:
+                        sys.path.insert(0, s_dir)
+                    break
             from yyh_infer import OnnxFighterModel as _OnnxCls
             net = _OnnxCls(resolved)
         else:
@@ -3235,8 +3353,10 @@ def stage_spec_to_rom_val(spec: str | int | None) -> int:
 
 
 def infer_ai_badge(ckpt_path: Path, mode: str) -> str:
-    """Derive short crisp 3-4 char arcade HUD version tag (e.g. V3.0, V3.3, V6.4)."""
+    """Derive short crisp 3-4 char arcade HUD version tag (e.g. V3.5, V3.0, V3.3, V6.4)."""
     name = ckpt_path.stem.lower()
+    if "v35" in name or "v70" in name:
+        return "V3.5"
     if "v30" in name:
         return "V3.0"
     if "v28" in name:
@@ -3257,6 +3377,10 @@ def infer_ai_badge(ckpt_path: Path, mode: str) -> str:
         return "V2.1"
     if "v20" in name:
         return "V2.0"
+    if "v66" in name:
+        return "V6.6A"
+    if "v65" in name:
+        return "V6.5"
     if "v64" in name:
         return "V6.4"
     if "v63" in name:
@@ -3908,9 +4032,55 @@ def save_netplay_local_replays(
         slot_badges = ["", "", "", ai_tier_tag if (is_local_ai and rom_cpu_diff < 0) else ""]
         ai_ports = [False, bool(is_local_ai and rom_cpu_diff < 0), False, False]
     else:
-        slot_brains = ["human", "human", "human", "human"]
+        port_nz = [0, 0, 0, 0]
+        if src_ports == 4:
+            for k in range(total_all):
+                m0, m1, m2, m3 = _struct.unpack_from("<HHHH", raw_in, k * 8)
+                if m0: port_nz[0] += 1
+                if m1: port_nz[1] += 1
+                if m2: port_nz[2] += 1
+                if m3: port_nz[3] += 1
+        pl_by_seat = {}
+        for pl in players_list:
+            try:
+                pl_by_seat[int(pl.get("seat", -1))] = pl
+            except Exception:
+                pass
+        slot_brains = ["none", "none", "none", "none"]
         slot_badges = ["", "", "", ""]
         ai_ports = [False, False, False, False]
+        for s_i in range(4):
+            if slots[s_i] <= 0:
+                continue
+            pl = pl_by_seat.get(s_i) or {}
+            nick = str(pl.get("nickname") or "")
+            cfg = pl.get("ai_config") or {}
+            is_ai_seat = bool(pl.get("is_ai")) or str(pl.get("player_id") or "").startswith("room_ai_")
+            if is_ai_seat:
+                is_rom_cpu = (
+                    str(cfg.get("kind") or "").lower() == "rom_cpu"
+                    or "原版PC" in nick
+                    or "原版" in nick
+                    or "CPU" in nick.upper()
+                    or (src_ports == 4 and port_nz[s_i] == 0)
+                )
+                if is_rom_cpu:
+                    slot_brains[s_i] = "rom_cpu"
+                    if "简单" in nick or "EASY" in nick.upper():
+                        rom_cpu_diff = 0
+                    elif "普通" in nick or "NORMAL" in nick.upper():
+                        rom_cpu_diff = 2
+                    elif "困难" in nick or "HARD" in nick.upper():
+                        rom_cpu_diff = 4
+                    elif rom_cpu_diff < 0:
+                        rom_cpu_diff = int(cfg.get("rom_diff", 6))
+                else:
+                    slot_brains[s_i] = "ai"
+                    ai_ports[s_i] = True
+                    m_tag = re.search(r"(V\d+\.\d+[A-Z]?)", nick, re.IGNORECASE)
+                    slot_badges[s_i] = str(cfg.get("tier_badge") or (m_tag.group(1).upper() if m_tag else "AI"))
+            else:
+                slot_brains[s_i] = "human"
 
     badge_base = {
         "pvp": "天梯PvP",
@@ -4034,7 +4204,7 @@ def save_netplay_local_replays(
             "ai_p2_init": bool(is_local_ai and rom_cpu_diff < 0),
             "flexible_roster": True,
             "rec_ports": 4,
-            "rom_diff": int(rom_cpu_diff) if (is_local_ai and rom_cpu_diff in (0, 2, 4, 6)) else 6,
+            "rom_diff": int(rom_cpu_diff) if (rom_cpu_diff in (0, 2, 4, 6)) else 6,
             "slot_brains": slot_brains,
             "slot_badges": slot_badges,
             "ai_ports": ai_ports,
@@ -4478,6 +4648,9 @@ class LiveAIAgent:
             self.num_styles = int(getattr(model, "num_styles", 0)) if not (self.is_crowd or self.is_v5_crowd) else 0
             self.v2_mode_dim = int(getattr(model, "v2_mode_dim", 0)) if not (self.is_crowd or self.is_v5_crowd) else 0
             self.adapt_dim = int(getattr(model, "adapt_dim", 0)) if not (self.is_crowd or self.is_v5_crowd) else 0
+        self.v4_facing_zx = bool(getattr(model, "v4_facing_zx", False)) and not (self.is_crowd or self.is_v5_crowd)
+        self.v5_full_moves = bool(getattr(model, "v5_full_moves", False)) and not (self.is_crowd or self.is_v5_crowd)
+        self.v60_pro_machine = bool(getattr(model, "v60_pro_machine", False)) and not (self.is_crowd or self.is_v5_crowd)
         self.adapt_tracker = InRoundAdaptTracker() if (self.adapt_dim > 0 and InRoundAdaptTracker is not None) else None
         self.clean_rules = bool(clean_rules) if clean_rules is not None else (self.v2_mode_dim > 0)
         self.single_lane = bool(single_lane)
@@ -4529,13 +4702,15 @@ class LiveAIAgent:
         self.hobj_cats = np.zeros(MAX_HOSTILE_OBJS, dtype=np.int16)
 
         if self.is_onnx:
-            self.onnx_hidden = np.zeros((1, V5_HIDDEN if self.is_v5_crowd else ACTOR_HIDDEN), dtype=np.float32)
+            onnx_hid = V5_HIDDEN if self.is_v5_crowd else int(getattr(model, "actor_hidden", ACTOR_HIDDEN))
+            self.onnx_hidden = np.zeros((1, onnx_hid), dtype=np.float32)
             self.base_hidden = None
             self.crowd_hidden = None
             self.v5_hidden = None
         else:
             self.onnx_hidden = None
-            self.base_hidden = torch.zeros(1, TOTAL_HIDDEN, dtype=torch.float32)
+            base_hid_dim = int(getattr(model, "total_hidden", TOTAL_HIDDEN))
+            self.base_hidden = torch.zeros(1, base_hid_dim, dtype=torch.float32)
             self.crowd_hidden = torch.zeros(1, CROWD_HIDDEN, dtype=torch.float32)
             self.v5_hidden = torch.zeros(1, V5_HIDDEN, dtype=torch.float32)
         self.pad_queue: deque[int] = deque()
@@ -4712,7 +4887,7 @@ class LiveAIAgent:
         foe_mot = foe[11]
         dx_primary = abs(int(foe[5]) - int(own[5]))
         any_live_proj = any(
-            (o is not None and o[0] != 0)
+            (o is not None and o[0] != 0 and o[0] != CHARGE_BALL_ROUTINE)
             for grp in (objects or ())
             for o in (grp or ())
         )
@@ -4761,6 +4936,9 @@ class LiveAIAgent:
             seat = 0
             round_limit = 5400
 
+        _enc_kw: dict[str, Any] = {}
+        if self.v5_full_moves:
+            _enc_kw["v5_full_moves"] = True
         mask_np = encode_frame(
             pair_f,
             pair_o,
@@ -4774,9 +4952,16 @@ class LiveAIAgent:
             out_scalars=self._tmp_frame,
             out_cats=self.cats,
             out_obj_cats=self.obj_cats,
+            **_enc_kw,
         )
         same_lane_now = (own[17] < 0) == (foe[17] < 0)
         if n_total_enemies == 1 and (self.clean_rules or self.single_lane) and apply_human_rules_mask is not None:
+            _extra_mask_kw: dict[str, Any] = {}
+            if self.v60_pro_machine and self.clean_rules:
+                dx_mask = abs(int(foe[5]) - int(own[5]))
+                facing_toward = ((int(foe[5]) - int(own[5])) * int(own[9])) > 0
+                if dx_mask >= 36 and facing_toward:
+                    _extra_mask_kw["ban_back_turn_waste"] = True
             apply_human_rules_mask(
                 mask_np,
                 own[1],
@@ -4790,6 +4975,7 @@ class LiveAIAgent:
                 foe_dizzy=(foe_mot == DIZZY_MOTION),
                 ban_lane_trap_throw=self.clean_rules,
                 foe_post_lane_frames=self.round_frame - self.last_foe_lane_trans_frame,
+                **_extra_mask_kw,
             )
 
         first_step = not self.initialized
@@ -4830,7 +5016,10 @@ class LiveAIAgent:
         ):
             self.hold_ticks_left -= 1
             s_act = self.hold_sustain_act
-            s_pads, _, _ = action_pads(own[1], own[9], s_act, motion=own[11])
+            if self.v4_facing_zx:
+                s_pads, _, _ = action_pads(own[1], own[9], s_act, motion=own[11], facing_rel_dash=True)
+            else:
+                s_pads, _, _ = action_pads(own[1], own[9], s_act, motion=own[11])
             self.pad_queue.extend(s_pads)
             if (not own_air) and (s_act in HORIZ_MOVE_ACTIONS):
                 self.last_move_or_db_frame = self.round_frame
@@ -4842,6 +5031,9 @@ class LiveAIAgent:
         ca_np = self.cats[None, :].astype(np.int64)
         oc_np = self.obj_cats[None, :].astype(np.int64)
         mk_np = mask_np[None, :]
+
+        need_act = len(self.pad_queue) < STEP_FRAMES
+        logits_np = None
 
         if self.is_v5_crowd:
             encode_crowd_features(
@@ -4866,65 +5058,67 @@ class LiveAIAgent:
             self.foe_stack.fill(0.0)
             for k, fi in enumerate(ordered[:MAX_FOES]):
                 self.foe_stack[k, :] = self._slot_foe_hist[fighters[fi][0]].reshape(-1)
-            if self.is_onnx:
-                logits_np, self.onnx_hidden = self.model.step_v5_crowd(
-                    sc_np, ca_np, oc_np, mk_np,
-                    self.cg_stack.reshape(1, -1),
-                    self.own_status[None, :],
-                    self.foe_stack[None, :, :],
-                    self.foe_cats[None, :, :].astype(np.int64),
-                    self.hobj_feats[None, :, :],
-                    self.hobj_cats[None, :].astype(np.int64),
-                    self.onnx_hidden,
-                )
-            else:
-                logits_t, _, self.v5_hidden = self.model.step(
-                    torch.from_numpy(sc_np), torch.from_numpy(ca_np), torch.from_numpy(oc_np), torch.from_numpy(mk_np),
-                    torch.from_numpy(self.cg_stack.reshape(1, -1)),
-                    torch.from_numpy(self.own_status[None, :]),
-                    torch.from_numpy(self.foe_stack[None, :, :]),
+            if need_act:
+                if self.is_onnx:
+                    logits_np, self.onnx_hidden = self.model.step_v5_crowd(
+                        sc_np, ca_np, oc_np, mk_np,
+                        self.cg_stack.reshape(1, -1),
+                        self.own_status[None, :],
+                        self.foe_stack[None, :, :],
+                        self.foe_cats[None, :, :].astype(np.int64),
+                        self.hobj_feats[None, :, :],
+                        self.hobj_cats[None, :].astype(np.int64),
+                        self.onnx_hidden,
+                    )
+                else:
+                    logits_t, _, self.v5_hidden = self.model.step(
+                        torch.from_numpy(sc_np), torch.from_numpy(ca_np), torch.from_numpy(oc_np), torch.from_numpy(mk_np),
+                        torch.from_numpy(self.cg_stack.reshape(1, -1)),
+                        torch.from_numpy(self.own_status[None, :]),
+                        torch.from_numpy(self.foe_stack[None, :, :]),
+                        torch.from_numpy(self.foe_cats[None, :, :].astype(np.int64)),
+                        torch.from_numpy(self.hobj_feats[None, :, :]),
+                        torch.from_numpy(self.hobj_cats[None, :].astype(np.int64)),
+                        self.v5_hidden,
+                        act_only=True,
+                    )
+                    logits_np = logits_t.numpy()
+        elif self.is_crowd:
+            if need_act:
+                if use_crowd:
+                    encode_crowd_features(
+                        fighters,
+                        objects,
+                        own_idx,
+                        ordered,
+                        out_global=self.crowd_global,
+                        out_foe_feats=self.foe_feats,
+                        out_foe_cats=self.foe_cats,
+                        out_hobj_feats=self.hobj_feats,
+                        out_hobj_cats=self.hobj_cats,
+                    )
+                    encode_own_status(own, primary_switched=primary_switched, out=self.own_status)
+                    g_t = torch.tensor([True], dtype=torch.bool)
+                else:
+                    g_t = torch.tensor([False], dtype=torch.bool)
+
+                logits_t, _, self.base_hidden, self.crowd_hidden, _, _ = self.model.step(
+                    torch.from_numpy(sc_np),
+                    torch.from_numpy(ca_np),
+                    torch.from_numpy(oc_np),
+                    torch.from_numpy(mk_np),
+                    self.base_hidden,
+                    self.crowd_hidden,
+                    torch.from_numpy(self.crowd_global[None, :]),
+                    torch.from_numpy(self.foe_feats[None, :, :]),
                     torch.from_numpy(self.foe_cats[None, :, :].astype(np.int64)),
                     torch.from_numpy(self.hobj_feats[None, :, :]),
                     torch.from_numpy(self.hobj_cats[None, :].astype(np.int64)),
-                    self.v5_hidden,
+                    g_t,
+                    own_status=torch.from_numpy(self.own_status[None, :]),
                     act_only=True,
                 )
                 logits_np = logits_t.numpy()
-        elif self.is_crowd:
-            if use_crowd:
-                encode_crowd_features(
-                    fighters,
-                    objects,
-                    own_idx,
-                    ordered,
-                    out_global=self.crowd_global,
-                    out_foe_feats=self.foe_feats,
-                    out_foe_cats=self.foe_cats,
-                    out_hobj_feats=self.hobj_feats,
-                    out_hobj_cats=self.hobj_cats,
-                )
-                encode_own_status(own, primary_switched=primary_switched, out=self.own_status)
-                g_t = torch.tensor([True], dtype=torch.bool)
-            else:
-                g_t = torch.tensor([False], dtype=torch.bool)
-
-            logits_t, _, self.base_hidden, self.crowd_hidden, _, _ = self.model.step(
-                torch.from_numpy(sc_np),
-                torch.from_numpy(ca_np),
-                torch.from_numpy(oc_np),
-                torch.from_numpy(mk_np),
-                self.base_hidden,
-                self.crowd_hidden,
-                torch.from_numpy(self.crowd_global[None, :]),
-                torch.from_numpy(self.foe_feats[None, :, :]),
-                torch.from_numpy(self.foe_cats[None, :, :].astype(np.int64)),
-                torch.from_numpy(self.hobj_feats[None, :, :]),
-                torch.from_numpy(self.hobj_cats[None, :].astype(np.int64)),
-                g_t,
-                own_status=torch.from_numpy(self.own_status[None, :]),
-                act_only=True,
-            )
-            logits_np = logits_t.numpy()
         else:
             av_np = None
             av_t = None
@@ -4933,35 +5127,37 @@ class LiveAIAgent:
                     own, foe, objects[primary_idx],
                     frame=self.round_frame,
                     own_action=self.prev_action,
-                    step_frames=0 if (not self.initialized) else STEP_FRAMES,
+                    step_frames=0 if first_step else STEP_FRAMES,
                 )
                 av_np = av_vec[None, :]
                 if not self.is_onnx:
                     av_t = torch.from_numpy(av_np)
             if self.num_styles > 0 and self.active_style < 0:
                 self.pick_style()
-            eff_mv_np = self._mode_vec_dual_np if (self.single_lane and not same_lane_now) else self._mode_vec_np
-            eff_mv_t = self._mode_vec_dual_tensor if (self.single_lane and not same_lane_now) else self._mode_vec_tensor
-            if self.is_onnx:
-                logits_np, self.onnx_hidden = self.model.step_duel(
-                    sc_np, ca_np, oc_np, mk_np, self.onnx_hidden,
-                    style_id=self.active_style,
-                    mode_vec=eff_mv_np,
-                    adapt_vec=av_np,
-                )
-            else:
-                if self.num_styles > 0 and self._style_tensor is None:
-                    self.pick_style()
-                logits_t, _, self.base_hidden = self.model.step(
-                    torch.from_numpy(sc_np), torch.from_numpy(ca_np), torch.from_numpy(oc_np), torch.from_numpy(mk_np),
-                    self.base_hidden, act_only=True, style_id=self._style_tensor, mode_vec=eff_mv_t, adapt_vec=av_t,
-                )
-                logits_np = logits_t.numpy()
+            if need_act:
+                eff_mv_np = self._mode_vec_dual_np if (self.single_lane and not same_lane_now) else self._mode_vec_np
+                eff_mv_t = self._mode_vec_dual_tensor if (self.single_lane and not same_lane_now) else self._mode_vec_tensor
+                if self.is_onnx:
+                    logits_np, self.onnx_hidden = self.model.step_duel(
+                        sc_np, ca_np, oc_np, mk_np, self.onnx_hidden,
+                        style_id=self.active_style,
+                        mode_vec=eff_mv_np,
+                        adapt_vec=av_np,
+                    )
+                else:
+                    if self.num_styles > 0 and self._style_tensor is None:
+                        self.pick_style()
+                    logits_t, _, self.base_hidden = self.model.step(
+                        torch.from_numpy(sc_np), torch.from_numpy(ca_np), torch.from_numpy(oc_np), torch.from_numpy(mk_np),
+                        self.base_hidden, act_only=True, style_id=self._style_tensor, mode_vec=eff_mv_t, adapt_vec=av_t,
+                    )
+                    logits_np = logits_t.numpy()
 
         self.round_frame += STEP_FRAMES
-        self.decisions += 1
+        if need_act:
+            self.decisions += 1
 
-        if len(self.pad_queue) < STEP_FRAMES:
+        if need_act:
             # Optional humanized pacing for non-grandmaster difficulty presets
             own_mot = own[11]
             foe_mot = fighters[primary_idx][11]
@@ -5050,10 +5246,14 @@ class LiveAIAgent:
                     ):
                         self.post_move_22_events += 1
 
-            pads, skill_name, is_super = action_pads(own[1], own[9], act, motion=own[11])
+            if self.v4_facing_zx:
+                pads, skill_name, is_super = action_pads(own[1], own[9], act, motion=own[11], facing_rel_dash=True)
+            else:
+                pads, skill_name, is_super = action_pads(own[1], own[9], act, motion=own[11])
             self.pad_queue.extend(pads)
             self.prev_action = act
-            if act == Z_DASH_FWD_ACTION:
+            is_dash_fwd_act = (act == Z_DASH_FWD_ACTION) if self.v4_facing_zx else (act == (Z_DASH_FWD_ACTION if own[9] > 0 else X_DASH_BACK_ACTION))
+            if is_dash_fwd_act:
                 self.last_dash_fwd_frame = self.round_frame - STEP_FRAMES
             fwd_now = (act in FWD_DIR_ACTIONS)
             if fwd_now and (not self.prev_fwd_held):

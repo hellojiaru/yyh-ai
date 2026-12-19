@@ -535,6 +535,281 @@ SKILL_FORGE_PRESETS: dict[str, dict[str, Any]] = {
             ],
         },
     },
+    "steerable_dragon_absorb": {
+        "id": "steerable_dragon_absorb",
+        "name": "🐉 四向遥控召唤·自吸收觉醒",
+        "recommended_motion": "626",
+        "recommended_button": "A",
+        "recommended_sp": 128,
+        "recommended_anim_id": 170,
+        "recommended_fx_sprite": "slash_wave",
+        "desc": "彻底告别站桩乱舞模板大招！召唤玩家十字键四向自由遥控的多段穿透召唤体（存在 150 帧、每 7 帧穿透连咬）；将其拉回撞入自身可触发「吃龙觉醒」（+36HP / +60SP / 4 秒霸体 + 2.0× 实时攻击力翻倍）！",
+        "script": {
+            "version": 1,
+            "preset": "steerable_dragon_absorb",
+            "desc": "四向十字键遥控穿透召唤体 + 拉回自吸收进入 4 秒 2.0× 攻击霸体觉醒形态",
+            "rules": [
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 0},
+                    "actions": [
+                        {"op": "set_velocity", "vx": 0.0, "vy": 0.0, "mode": "set", "apply_now": True},
+                        {"op": "time_stop_enemies", "frames": 16},
+                        {"op": "camera_shake", "frames": 6, "amplitude": 180},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 1},
+                    "actions": [
+                        {"op": "play_voice", "voice_slot": 6},
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0},
+                    "actions": [
+                        {
+                            "op": "spawn_projectile",
+                            "dx": 38, "dy": -36, "vx": 3.8, "vy": -0.4,
+                            "slot": 1, "fx_source": "custom", "cram_line": 2,
+                            "pierce": True, "die_on_anim_end": False,
+                            "steer_mode": "4way", "steer_accel": 0.42, "max_speed": 5.5,
+                            "multi_hit_interval": 7, "lifetime": 150,
+                            "trail_spark": True, "self_absorb": True,
+                        },
+                        {"op": "spawn_fx_burst", "kind": "custom_burst", "dx": 38, "dy": -36, "slot": 3},
+                        {"op": "camera_shake", "frames": 12, "amplitude": 360},
+                    ],
+                },
+            ],
+        },
+    },
+    "kickable_stake_setup": {
+        "id": "kickable_stake_setup",
+        "name": "⚡ 三距可踢设置物·阵地布桩",
+        "recommended_motion": "236",
+        "recommended_button": "B",
+        "recommended_sp": 12,
+        "recommended_anim_id": 164,
+        "recommended_fx_sprite": "proj_orb",
+        "desc": "仙水红球波级自交互体系！按住 ←(近 56px) / 松开(中 104px) / 按住 →(远 156px) 在场上布设浮空设置物（支持双物共存），用任意普攻/必杀击中可按 ↑/中/↓ 三角度 8.5 速爆射并返还 12 SP，还可配合「连锁引爆」全场爆破！",
+        "script": {
+            "version": 1,
+            "preset": "kickable_stake_setup",
+            "desc": "按 ←/中/→ 三距布设可斩踢/可连锁引爆的浮空设置物",
+            "rules": [
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 1},
+                    "actions": [{"op": "play_voice", "voice_slot": 2}],
+                },
+                {
+                    "when": {"type": "on_dir_held", "dir": "B"},
+                    "actions": [{"op": "set_flag", "flag": 1, "value": 1}],
+                },
+                {
+                    "when": {"type": "on_dir_held", "dir": "F"},
+                    "actions": [{"op": "set_flag", "flag": 2, "value": 1}],
+                },
+                {
+                    "when": {"type": "on_flag", "flag": 1, "value": 1, "once_flag": 0},
+                    "actions": [
+                        {
+                            "op": "spawn_projectile",
+                            "dx": 56, "dy": -30, "vx": 0.0, "vy": 0.0,
+                            "slot": 2, "fx_source": "custom", "cram_line": 2,
+                            "die_on_anim_end": False, "burst_on_hit": True,
+                            "lifetime": 220, "kickable": True, "kick_vx": 8.5,
+                        }
+                    ],
+                },
+                {
+                    "when": {"type": "on_flag", "flag": 2, "value": 1, "once_flag": 0},
+                    "actions": [
+                        {
+                            "op": "spawn_projectile",
+                            "dx": 156, "dy": -30, "vx": 0.0, "vy": 0.0,
+                            "slot": 3, "fx_source": "custom", "cram_line": 2,
+                            "die_on_anim_end": False, "burst_on_hit": True,
+                            "lifetime": 220, "kickable": True, "kick_vx": 8.5,
+                        }
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0, "once_flag": 0},
+                    "actions": [
+                        {
+                            "op": "spawn_projectile",
+                            "dx": 104, "dy": -30, "vx": 0.0, "vy": 0.0,
+                            "slot": 2, "fx_source": "custom", "cram_line": 2,
+                            "die_on_anim_end": False, "burst_on_hit": True,
+                            "lifetime": 220, "kickable": True, "kick_vx": 8.5,
+                        }
+                    ],
+                },
+            ],
+        },
+    },
+    "stake_chain_detonate": {
+        "id": "stake_chain_detonate",
+        "name": "🌩️ 场上设置物连锁引爆",
+        "recommended_motion": "22",
+        "recommended_button": "B",
+        "recommended_sp": 18,
+        "recommended_anim_id": 166,
+        "recommended_fx_sprite": "sky_pillar",
+        "desc": "与「可踢设置物」联动！场上存在已布设道具时，瞬间将其全部同步引爆为高压落柱并触发震屏爆响；空场时自动在前方 92px 降下 12 帧预警落柱！",
+        "script": {
+            "version": 1,
+            "preset": "stake_chain_detonate",
+            "desc": "全场设置物同步引爆为高压天雷柱（空场自动回退为前方预警落柱）",
+            "rules": [
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 1},
+                    "actions": [{"op": "play_voice", "voice_slot": 3}],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0},
+                    "actions": [
+                        {
+                            "op": "detonate_stakes",
+                            "fx_mode": "sky_pillar",
+                            "launch_vx": 7.5,
+                            "homing_y": 0.35,
+                            "sound": "explosion",
+                            "shake_frames": 10,
+                            "shake_amp": 280,
+                            "set_flag": 0,
+                        }
+                    ],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 1, "once_flag": 0},
+                    "actions": [
+                        {
+                            "op": "spawn_projectile",
+                            "dx": 92, "dy": -26, "vx": 0.0, "vy": 0.0,
+                            "slot": 2, "fx_source": "custom", "cram_line": 2,
+                            "die_on_anim_end": True, "arm_frames": 12,
+                        },
+                        {"op": "camera_shake", "frames": 6, "amplitude": 180},
+                    ],
+                },
+            ],
+        },
+    },
+    "true_parry_counter": {
+        "id": "true_parry_counter",
+        "name": "⚔️ 原生弹刀当身 + 1.5× 反波",
+        "recommended_motion": "632",
+        "recommended_button": "A",
+        "recommended_sp": 14,
+        "recommended_anim_id": 165,
+        "recommended_fx_sprite": "blink_column",
+        "desc": "真正的仙水级 $A300 金属弹刀架势！① 敌方近身攻击触发零伤清脆弹刀 + 冻敌 32 帧 + 瞬移绕背反杀 (+16 SP)；② 敌方飞行道具自动 1.5× 速反冲 (+20 SP)！（挂载时自动为首帧补齐原生弹刀防御框）",
+        "script": {
+            "version": 1,
+            "preset": "true_parry_counter",
+            "desc": "原生 $A300 弹刀当身（零伤冻敌绕背反击）+ 1.5× 飞行道具反冲双防反架势",
+            "rules": [
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 1},
+                    "actions": [
+                        {"op": "play_voice", "voice_slot": 5},
+                        {"op": "spawn_fx_burst", "kind": "custom_burst", "dx": 16, "dy": -26, "slot": 3},
+                    ],
+                },
+                {
+                    "when": {"type": "on_got_hit", "once_flag": 0},
+                    "actions": [
+                        {"op": "counter_strike", "refund_hp": 0, "freeze_enemy": 32, "clear_hit_flags": True},
+                        {"op": "modify_vitals", "self_hp": 0, "self_sp": 16, "enemy_sp": 0},
+                        {"op": "play_voice", "voice_slot": 5},
+                        {"op": "teleport", "mode": "behind_enemy", "dist": 34, "auto_face": True},
+                        {"op": "spawn_projectile", "dx": 18, "dy": -30, "vx": 6.0, "vy": 0.0, "slot": 1, "fx_source": "custom"},
+                        {"op": "camera_shake", "frames": 7, "amplitude": 240},
+                    ],
+                },
+                {
+                    "when": {"type": "kf_range", "min_kf": 0, "max_kf": 1},
+                    "actions": [
+                        {
+                            "op": "reflect_projectiles",
+                            "front_range": 66, "back_range": 24, "range_y": 70,
+                            "speed_boost": "1.5x", "negate_vy": True,
+                            "sp_gain": 20, "flash": True, "set_flag": 2,
+                        }
+                    ],
+                },
+            ],
+        },
+    },
+    "orbit_body_bombs": {
+        "id": "orbit_body_bombs",
+        "name": "💣 双弹绕身·近战爆破击飞",
+        "recommended_motion": "22",
+        "recommended_button": "A",
+        "recommended_sp": 16,
+        "recommended_anim_id": 167,
+        "recommended_fx_sprite": "heal_pillar",
+        "desc": "取代平庸回血槽！在角色周身召唤两枚带前后深度遮挡旋转的暗黑尖刺炸弹，下次近战命中自动消耗一枚触发追加高伤 + 原生爆破音效 + 击飞浮空！",
+        "script": {
+            "version": 1,
+            "preset": "orbit_body_bombs",
+            "desc": "装备两枚带前后深度遮挡旋转的随身炸弹，近战命中引爆追加伤害并击飞",
+            "rules": [
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 1},
+                    "actions": [{"op": "play_voice", "voice_slot": 7}],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0, "once_flag": 0},
+                    "actions": [
+                        {
+                            "op": "equip_body_bombs",
+                            "bonus_damage": 10,
+                            "charges": 2,
+                            "orbit_style": "spiked_depth",
+                            "launch_on_hit": True,
+                            "impact_style": "dark_blast",
+                        },
+                        {"op": "camera_shake", "frames": 4, "amplitude": 140},
+                    ],
+                },
+            ],
+        },
+    },
+    "decoy_lane_switch": {
+        "id": "decoy_lane_switch",
+        "name": "👥 残影延迟射弹 + 原生换线",
+        "recommended_motion": "22",
+        "recommended_button": "C",
+        "recommended_sp": 20,
+        "recommended_anim_id": 167,
+        "recommended_fx_sprite": "blink_column",
+        "desc": "户愚吕兄假身 × 幽白双线系统结合！在原战线留下 1:1 实体残影（24 帧后向原线发射高速弹），本体同步执行原生换线切入另一条战线实现跨线夹击！",
+        "script": {
+            "version": 1,
+            "preset": "decoy_lane_switch",
+            "desc": "原战线留延迟开火 1:1 实体残影 + 本体原生换线切线",
+            "rules": [
+                {
+                    "when": {"type": "at_kf", "kf": 0, "tick": 1},
+                    "actions": [{"op": "play_voice", "voice_slot": 7}],
+                },
+                {
+                    "when": {"type": "at_kf", "kf": 1, "tick": 0},
+                    "actions": [
+                        {
+                            "op": "spawn_clone_decoy",
+                            "dx": 0, "dy": 0, "vx": 0.0, "vy": 0.0,
+                            "delay": 24, "slot": 1,
+                            "action": "fire", "fire_vx": 7.2, "fire_vy": 0.0,
+                        },
+                        {"op": "spawn_fx_burst", "kind": "dash_dust", "dx": 16, "dy": -24, "slot": 3},
+                        {"op": "switch_lane"},
+                    ],
+                },
+            ],
+        },
+    },
 }
 
 
@@ -2660,6 +2935,12 @@ def emit_nine_dragons_helpers(a: Any) -> None:
     a.emit(0x7000 | BODY_BOMB_BLAST_SFX)
     a.jsr_abs(FN_QUEUE_BATTLE_SFX)
     a.movem_rest(0x7FFF)
+    # Respect Younger Toguro 100% Ultimate ($5D==0x49) & Super Armor ($64 bit 4):
+    # Full damage + blast SFX + spark + camera shake (and slow-mo KO if HP<=0), without unfairly breaking 100% form!
+    a.emit_hex("0C 2A 00 49 00 5D")     # cmpi.b #$49, $5D(a2) (Younger Toguro 100% Ultimate!)
+    a.beq("ndd_armor_tank")
+    a.emit(0x082A, 0x0004, 0x0064)      # btst #4, $64(a2) (Super Armor!)
+    a.bne("ndd_armor_tank")
     # Crisp juggle blowback!
     a.movem_save(0xFFFE)
     a.emit_hex("28 4A")                 # a4 = victim
@@ -2667,6 +2948,10 @@ def emit_nine_dragons_helpers(a: Any) -> None:
     a.movem_rest(0x7FFF)
     a.emit(0x257C, 0xFFFC, 0x8000, 0x0014)  # vy = -3.5 px/f juggle pop
     a.emit(0x157C, 0x0004, 0x0069)      # 4f hitstop
+    a.bra("ndd_despawn")
+
+    a.label("ndd_armor_tank")
+    a.emit(0x157C, 0x0003, 0x0069)      # 3f visceral impact crunch while staying in 100% / Super Armor form!
     a.bra("ndd_despawn")
 
     # Authentic slow-mo KO with colossal Black Dragon blast!

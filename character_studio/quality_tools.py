@@ -1068,6 +1068,75 @@ def audit_project_quality(
             f"MD 硬件扫描线预警：最宽帧 {widest_frame_name}({max_frame_width_px}px) 在双人+3发特效同行时预计占用 {est_scanline_px}px (>320px/line 硬上限)，可能触发水平扫描线精灵裁切！"
         )
 
+    # 6. Honest Craft Checks (v2.1 — closes "false 100/100" blind spots from real Codex/Jinrai audits!)
+    # 6a. Treasure 10+2 Body Palette Law: non-aura body frames should NOT paint HUD warm slots [3, 4, 5]
+    _aura_hints = ("charge", "aura", "fx", "super", "burst", "flame", "fire", "spark", "glow", "energy")
+    hud_leak_frames: list[dict[str, Any]] = []
+    for fn in used_names:
+        low_fn = fn.lower()
+        if any(h in low_fn for h in _aura_hints):
+            continue
+        arr = frames_dict[fn]
+        leak_px = int(np.count_nonzero((arr >= 3) & (arr <= 5)))
+        if leak_px > 12:
+            hud_leak_frames.append({"frame": fn, "hud_idx345_px": leak_px})
+
+    # 6b. Walk Animation Cadence Benchmark (1994 vanilla: agile 24..34f, poised like Sensui 36..54f; <22f looks frantic!)
+    walk_fl = anims.get("5") or []
+    walk_cycle_ticks = int(sum(int(fr.get("dur", 0)) for fr in walk_fl)) if isinstance(walk_fl, list) else 0
+    walk_unique_poses = len({
+        hbs[int(fr.get("hb_slot", 0))].get("meta_slot", int(fr.get("hb_slot", 0)))
+        for fr in walk_fl
+        if isinstance(fr, dict) and 0 <= int(fr.get("hb_slot", 0)) < len(hbs)
+    }) if isinstance(walk_fl, list) else 0
+
+    # 6c. Anti-Template & Untouched Demo Skill Check
+    skills_cfg = data.get("skills") or {}
+    enabled_skills = [k for k, v in skills_cfg.items() if isinstance(v, dict) and v.get("enabled", True)]
+    custom_script_skills = [
+        k for k in enabled_skills
+        if str((skills_cfg.get(k) or {}).get("behavior", "")) == "custom_script"
+    ]
+    _demo_skill_names = {"苍锋连斩", "灵光波", "空裂连弹", "天降雷柱", "瞬影双箭", "苍灵融合", "苍岚乱舞"}
+    untouched_demo_skills = [
+        f"{k}({(skills_cfg.get(k) or {}).get('name', '')})"
+        for k in enabled_skills
+        if str((skills_cfg.get(k) or {}).get("name", "")).strip() in _demo_skill_names
+    ]
+
+    honest_craft_hints: list[str] = []
+    is_builtin_demo = (pid == "azure_fang")
+    if hud_leak_frames:
+        sample = ", ".join(f"{x['frame']}({x['hud_idx345_px']}px)" for x in hud_leak_frames[:5])
+        msg = (
+            f"10+2 色板合规提醒：{len(hud_leak_frames)} 个常规体表帧使用了 HUD 暖色槽 idx 3..5（{sample}），"
+            "双自定义角色同屏或 2P-4P 换色时易串色；导入新图推荐开启 preset='treasure_1994' 自动锁体表色！"
+        )
+        honest_craft_hints.append(msg)
+        if not is_builtin_demo and len(hud_leak_frames) >= max(4, int(n_used * 0.25)):
+            advisory_warnings.append(msg)
+
+    if walk_cycle_ticks > 0 and walk_cycle_ticks < 22:
+        msg = (
+            f"步态节奏提醒：走路动画(#5) 单周期仅 {walk_cycle_ticks} 帧 (<22f)，实机易显得急促脚滑！"
+            "参考 1994 原版：灵巧型 24~34f，从容优雅型（仙水）36~52f。"
+        )
+        honest_craft_hints.append(msg)
+        if not is_builtin_demo:
+            advisory_warnings.append(msg)
+
+    if not is_builtin_demo and untouched_demo_skills:
+        msg = (
+            f"模板残留提醒：仍有 {len(untouched_demo_skills)} 个启用技能保留着默认示例「苍锋」名称（{', '.join(untouched_demo_skills[:4])}）。"
+            "原版角色无需强凑 7 招，可禁用不需要的槽位或改用 Skill-Forge 王炸预设建立角色辨识度！"
+        )
+        honest_craft_hints.append(msg)
+
+    if not is_builtin_demo and enabled_skills and len(custom_script_skills) == 0:
+        honest_craft_hints.append(
+            "机制特色建议：当前全部招式均使用基础模块化原型，建议至少为 1 个招牌小招和终极技挂载 Skill-Forge 68000 机制（如四向遥控自吸收、可踢设置物连锁引爆、原生弹刀当身或双弹绕身）以跳出模板感！"
+        )
+
     return {
         "ok": len(hard_errors) == 0,
         "project_id": pid,
@@ -1099,9 +1168,16 @@ def audit_project_quality(
             "bad_hurtbox_count": len(bad_hurtboxes),
             "bad_pushbox_count": len(bad_pushboxes),
             "bad_attackbox_count": len(bad_attackboxes),
+            "hud_body_leak_count": len(hud_leak_frames),
+            "walk_cycle_ticks": walk_cycle_ticks,
+            "walk_unique_poses": walk_unique_poses,
+            "enabled_skill_count": len(enabled_skills),
+            "custom_script_skill_count": len(custom_script_skills),
+            "untouched_demo_skill_count": len(untouched_demo_skills),
         },
         "hard_errors": hard_errors,
         "advisory_warnings": advisory_warnings,
+        "honest_craft_hints": honest_craft_hints,
         "defects": {
             "off_center_frames": off_center_frames[:20],
             "ungrounded_frames": ungrounded_frames[:20],
@@ -1110,5 +1186,7 @@ def audit_project_quality(
             "bad_hurtboxes": sorted(bad_hurtboxes, key=lambda x: x["coverage_pct"])[:20],
             "bad_pushboxes": sorted(bad_pushboxes, key=lambda x: -x["push_dx"])[:20],
             "bad_attackboxes": bad_attackboxes[:20],
+            "hud_body_leak_frames": hud_leak_frames[:20],
+            "untouched_demo_skills": untouched_demo_skills,
         },
     }

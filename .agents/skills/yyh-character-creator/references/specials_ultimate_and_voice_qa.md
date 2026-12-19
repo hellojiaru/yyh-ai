@@ -1,12 +1,12 @@
-# 7 Specials, Ultimate Hit Arc & 8-Track Z80 Voice QA Checklist
+# Specials, Ultimate Hit Arc & 8-Track Z80 Voice QA Checklist
 
-Load this reference during **Phase 4 (7 Specials, Ultimate & FX)** and **Phase 5 (8-Track Z80 DPCM Voice Bank)**.
+Load this reference during **Phase 4 (Specials, Ultimate & FX)** and **Phase 5 (8-Track Z80 DPCM Voice Bank)**.
 
 ---
 
-## 1. Seven Skill Slots — Tactical Matrix & Acceptance Checkpoints
+## 1. Available Skill Slots — Tactical Matrix & Acceptance Checkpoints (Enable Only What Fits!)
 
-Slot names below are Character Studio API identifiers. Start with modular archetypes (`api.update_skills`) to get all 7 playable, then upgrade signature moves to Skill-Forge 68000 scripts (`yyh-skill-forge`) when bespoke counter windows, hit-confirm chases, or multi-stage finishers are needed.
+Slot names below are Character Studio API identifiers. You do **NOT** need all 7 slots enabled — enable only the moves that serve the fighter's core identity (often 3–5 focused moves; disable filler slots). Start with modular archetypes (`api.update_skills`) or upgrade signature moves to Skill-Forge 68000 scripts (`yyh-skill-forge`) when bespoke counter windows, hit-confirm chases, or multi-stage finishers are needed.
 
 | Studio Skill Slot | Tactical Role | Key Acceptance Checkpoints |
 | :--- | :--- | :--- |
@@ -27,8 +27,8 @@ Slot names below are Character Studio API identifiers. Start with modular archet
 
 ## 2. Ultimate Super (`super_storm`) Full Hit-Arc Design & Audit
 
-1. **Five-Beat Narrative Arc**:
-   `Readable startup → catch / engage → hit progression → climactic finisher → clean recovery`
+1. **Clear Readable Hit Arc (Optional Structure — Not a Rigid 5-Hit Quota)**:
+   Whether your Ultimate is a single decisive strike, a counter burst, a steerable summon, or a multi-hit sequence, give it readable startup, clear hit/miss distinction, impactful payoff, and fair recovery.
    - Study vanilla supers for pacing, hitstop, knockback vector, finisher weight, and recovery — while authoring 100% original sprites, FX, voices, and script mechanics.
    - Whether multi-hit rush, counter burst, or charged single strike, emphasize impact at player-readable beats (brief shake/pause, audio cue, FX dissipation, opponent reaction).
    - Design clear **whiff**, **blocked**, and **interrupted** recovery states so opponents have a fair punish/reaction window.

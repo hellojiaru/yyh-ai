@@ -29,8 +29,24 @@ def build_agent_guide(base_url: str) -> dict[str, Any]:
     visually inspect, compile, and hardware-test a custom fighter via HTTP."""
     return {
         "service": "YYH Character Studio Agent API",
-        "version": "2.0.0",
+        "version": "2.2.0",
         "python_sdk": "from character_studio.studio_client import StudioClient  # use `with StudioClient.local() as api:`",
+        "collaboration_and_honesty_rules": {
+            "task_schema": "yyh-studio-task/1 (POST /api/v1/task/build — unified prompt & task engine across Character, HD, Stage, and Electron)",
+            "revisioned_saves": "Every project has deterministic revision `r{seq}-{hash8}`. Pass `base_revision` (and `base_data` for full saves) or use granular PATCH/PUT endpoints so human UI edits and Agent edits merge cleanly (HTTP 409 on same-field conflict without losing draft).",
+            "snapshots": "Create a snapshot (`POST /api/v1/projects/{pid}/snapshots`) before major edits so the player can compare or restore as a brand-new revision anytime.",
+            "honest_acceptance": "`ok=True` requires ALL of: technical pass, content integrity pass (no single-frame placeholder or untouched template copy), and real runtime scenario execution via pure-RAM windowless `native_libretro` (BizHawk is permanently retired). Skipping emulator or missing backend ALWAYS yields `ok=False, emulator_ok=False, runtime.status='not_run'`.",
+            "delivery_separation": "Keep export, install-for-playtest (`activate=False`), and launcher activation (`activate=True`) separate until the player confirms after playtesting.",
+        },
+        "three_route_triage": {
+            "route_a_hd_skin": "Just want to change a vanilla fighter's appearance/gender/outfit while keeping 100% vanilla moves? Use HD Pack Studio (port 19960, yyh-hd-pack-creator) + align_vanilla_geometry()!",
+            "route_b_vanilla_skill_mod": "Want to rebalance or add badass 68000 skills to any of the 11 official fighters with ZERO drawing? Use POST /api/v1/projects/from-vanilla (skill_mode='hybrid')!",
+            "route_c_original_fighter": "Want a brand-new 100% original fighter (.yyhchar)? Use clone_from='minimal_4slot' (or 'jinrai') + preset='treasure_1994' + Skill-Forge v2.1 anti-template design!",
+        },
+        "environment_fallback_rules": {
+            "no_image_gen": "Do NOT draw ugly placeholders! Output exact 4x4 sprite-sheet prompts (flat #FF00FF magenta or #00FF00 green bg, 1994 anime cel shading, facing RIGHT) for JiMeng/Doubao/NanoBanana, then import the player's PNG with preset='treasure_1994' & lock_scale=True.",
+            "no_tts": "Call POST /voices/synth-defaults for immediate working Z80 voices, and provide an 8-line short-shout card so the player can record via Studio's microphone button anytime.",
+        },
         "agent_skills": [
             ".agents/skills/yyh-character-creator/SKILL.md",
             ".agents/skills/yyh-vanilla-fighter-mod/SKILL.md",
@@ -71,22 +87,16 @@ def build_agent_guide(base_url: str) -> dict[str, Any]:
             },
         },
         "recommended_agent_workflow": [
-            "0. GET /api/v1/rom-status -> verify a player-supplied Official ROM (71CEAC6F / FE3FB8EE / 3AFFA6CC) is present.",
-            "1. GET /api/v1/projects -> inspect existing projects (built-in original demo is 'azure_fang').",
-            "2. POST /api/v1/projects -> create a new character (set clone_from='azure_fang' to start with full 77-frame template, 181 hitboxes & 8 original voices, or clone_from='' for minimal starter).",
-            "3. PATCH /api/v1/projects/{pid}/profile -> set name, kanji (auto-generates 32x16 MD nameplate), title, author, dizzy_threshold.",
-            "4. PUT /api/v1/projects/{pid}/palettes -> set 16-color p1 palette + auto_generate_alt=true for HUD-safe 2P/3P/4P swaps.",
-            "5. POST /api/v1/projects/{pid}/frames/batch-import OR /frames/import-sheet -> import generated PNG art (accepts local file_path OR base64 png_b64, with automatic green-screen stripping, foot-line alignment, quantization & <=56t safety fit!).",
-            "5b. POST /api/v1/projects/{pid}/frames/normalize-batch (and POST /frames/{name}/transform for per-frame crisp scale/shift/flip/center-ground) -> MANDATORY before tuning hitboxes! Locks consistent body scale across idle/walk/jump/attack frames and centers torso on X=56 & feet on Y=78 so no single frame looks shrunken or shifted off-axis.",
-            "6. PUT /api/v1/projects/{pid}/slots -> bind ROM sprite slots (1..155) to imported frame names.",
-            "7. POST /api/v1/projects/{pid}/hitboxes/auto-fit (and POST /hitboxes/{hb_id}/auto-fit for single slots) -> MANDATORY! Automatically fits all 181 Pushboxes, 3-band Hurtboxes, Striking-Limb Attack Boxes, and Guard Boxes directly to each sprite's actual foreground pixels (respecting animation kf.dx/kf.dy draw offsets). Then fine-tune frame data & damage via PUT /animations/{aid} and PUT /hitboxes/{hb_id}.",
-            "8. PATCH /api/v1/projects/{pid}/skills OR POST /projects/{pid}/skills/{skill_key}/script -> design all 7 modular zero-assembly 68000 special moves: pick `behavior` from 10 archetypes (9 built-in + `custom_script` Skill-Forge programmable 68000 primitives), custom `cmd_motion`+`cmd_button` (24 motions, buttons B/A/A/B/A/B/C/C), `sp_cost`, `require_low_hp`, `damage`, `hit_effect`, `box_scale`, bound fighter `anim_id`, bound `fx_sprite`, and `voice_slot`.",
-            "8b. GET/PATCH /api/v1/projects/{pid}/fx and POST /api/v1/projects/{pid}/fx/{fx_key}/import -> customize the 8 skill FX sprite slots (proj_orb, slash_wave, diag_bolt, ground_sigil, sky_pillar, heal_pillar, blink_column, impact_burst) via 6 global/per-slot styles (lightning/flame/frost/sword/shadow/holy) or upload custom PNG/green-screen FX art.",
-            "9. POST /api/v1/projects/{pid}/voices/batch-import (or /voices/{slot} or /voices/synth-defaults) -> import TTS/recorded WAV voices for the 8 Z80 slots (0=kiai..7=heal), tune pitch/gain/trim via PATCH /voices/{slot}.",
-            "10. GET /api/v1/projects/{pid}/quality-audit AND GET /api/v1/projects/{pid}/validate -> MANDATORY DELIVERY GATE! Must achieve quality_score >= 85/100 (Grade A/S), avg_hurtbox_coverage >= 75%, avg_pushbox_dx <= 6px, 0 shrunken/off-center frame errors, and 0 validation errors before shipping.",
-            "11. GET /api/v1/projects/{pid}/render-sheet and GET /api/v1/projects/{pid}/animations/{aid}/preview.png (check #0 Idle, #6 Jump, #19 Charge, #128 5B, #130 5A, and your special anims!) -> visually inspect proportion consistency and hitbox alignment (multimodal Vision Agents).",
-            "12. POST /api/v1/projects/{pid}/verify-mod -> verify runtime soft-patch delta (ZERO .md ROM written!); then POST /api/v1/projects/{pid}/bizhawk-test (multi-scenario headless BizHawk verification + automatic PNG screenshots!) and visually inspect the real Mega Drive screenshots!",
-            "13. POST /api/v1/projects/{pid}/install-mod -> install .yyhchar directly into Launcher's char_mods/ folder, OR GET /api/v1/projects/{pid}/export -> download copyright-free .yyhchar community Mod package.",
+            "0. TRIAGE & DISCOVERY: Confirm route (HD Skin -> port 19960 | Vanilla Skill Mod -> /projects/from-vanilla | Original Fighter -> below), check GET /api/v1/rom-status & GET /api/v1/meta (check starter_templates & 14 skill_forge_presets).",
+            "1. ANTI-TEMPLATE DESIGN: Pick ONE rule-breaking core gimmick (steerable self-absorb summon, kickable setup stakes + chain detonation, $A300 metallic parry + reflect, depth-sorted orbiting body bombs, decoy lane-switch, or charge beam clash). Disable filler slots (never leave a useless heal slot!).",
+            "2. POST /api/v1/projects -> create with clone_from='minimal_4slot' (RECOMMENDED: 30f natural walk cadence, 4 focused slots, 192-anim/181-hitbox skeleton) or 'jinrai' / 'azure_fang'.",
+            "3. PATCH /profile + PUT /palettes (10+2 body palette law: keep idx 3..5 for HUD/aura ONLY, auto_generate_alt=true) + POST /portrait (add_treasure_border=true) + POST /kanji.",
+            "4. LOCK 5 VISUAL SAMPLES FIRST, then import full pose library via POST /frames/import-sheet (preset='treasure_1994', lock_scale=true, edge_inset=4) or /frames/import (preset='treasure_1994': green/magenta 2px despill, strict 10+2 body lock, sel-out outlines, 1px despeckle, <=56t cap!).",
+            "5. PUT /slots (bind 100% of used ROM slots, delete leftover template frames) -> POST /frames/normalize-batch -> POST /hitboxes/auto-fit -> verify walk (#5) >= 24 ticks!",
+            "6. POST /skills/{slot}/script -> install Skill-Forge v2.1 68000 scripts/presets (18 primitives / 14 presets; auto_guard_box=true auto-wires $A300 parry hitboxes!) + customize 8-slot FX workshop (/fx).",
+            "7. POST /voices/batch-import (or /voices/synth-defaults) -> 8-track Z80 DPCM voice bank (place play_voice at at_kf(0, tick=1) to avoid $A030 clobber).",
+            "8. POST /api/v1/projects/{pid}/auto-acceptance -> HONEST multi-dimension gate (technical + content integrity + real runtime scenarios on pure-RAM windowless native_libretro + labeled sheet). If runtime cannot execute, ok=False honestly!",
+            "9. POST /api/v1/projects/{pid}/export-and-install (default activate=False) -> exports ONE candidate snapshot and installs for playtest with matching SHA-256; set activate=True only after player approves!",
         ],
         "recommended_vanilla_mod_workflow": [
             "0. GET /api/v1/vanilla-roster -> inspect all 11 official 1994 fighters (slot 0=Genkai .. slot 10=Younger Toguro).",
@@ -97,7 +107,7 @@ def build_agent_guide(base_url: str) -> dict[str, Any]:
             "5. PUT /api/v1/projects/{pid}/animations/{aid} & PUT /hitboxes/{hb_id} -> refine frame startup/active/recovery/cancel flags & hurt/hit boxes (0 vanilla sprites written to disk!).",
             "6. POST /api/v1/projects/{pid}/skills/{skill_key}/script -> use Skill-Forge v1.8/v1.9 to OVERRIDE a native move (bind exact `override_motion` + `override_button` e.g. `236 + A/B/C`) AND/OR ADD brand-new moves (non-overlapping motion e.g. `632 + A/B` Spirit Mirror Reflect) while preserving all other native moves!",
             "7. PUT /palettes + optional PATCH /fx or POST /voices -> customize 1P..4P CRAM color swaps, custom FX sprites, or custom Z80 voices.",
-            "8. POST /verify-mod + POST /bizhawk-test -> verify 0 modified ROMs, 0 vanilla assets in `.yyhchar`, BOTH new/overridden moves AND preserved native moves on real BizHawk, and visually inspect screenshots!",
+            "8. POST /verify-mod + POST /native-test (or /auto-acceptance) -> verify 0 modified ROMs, 0 vanilla assets in `.yyhchar`, BOTH new/overridden moves AND preserved native moves on pure-RAM windowless native_libretro, and visually inspect screenshots!",
             "9. POST /install-mod or GET /export -> install into Launcher or export copyright-free `.yyhchar`.",
         ],
         "delivery_quality_gate": {
@@ -132,7 +142,7 @@ def build_openapi_spec(base_url: str) -> dict[str, Any]:
         "openapi": "3.1.0",
         "info": {
             "title": "YYH Character Studio API",
-            "version": "2.0.0",
+            "version": "2.2.0",
             "description": (
                 "100% Compliant Mod-Only REST API for AI Agents to create Original Fighters OR Vanilla Fighter Skill/Balance Mods "
                 "(all 11 official fighters, Hybrid/Vanilla/Replace modes, zero vanilla ROM assets stored on disk), edit frames/hitboxes/physics/skills/Z80 voices, "
@@ -338,7 +348,7 @@ def build_openapi_spec(base_url: str) -> dict[str, Any]:
                 }
             },
             "/api/v1/skill-forge/catalog": {
-                "get": {"summary": "List all Skill-Forge 68000 condition gates (10), composable combat primitives (12), ROM native FX IDs (21), and ready-to-use presets (6, including spirit_mirror_reflect & triple_red_sphere)", "responses": {"200": {"description": "Skill-Forge catalog"}}},
+                "get": {"summary": "List all Skill-Forge v2.1 68000 condition gates (11), composable combat primitives (18), ROM native FX IDs (21), and ready-to-use presets (14, including steerable_dragon_absorb, kickable_stake_setup, stake_chain_detonate, true_parry_counter, orbit_body_bombs & decoy_lane_switch)", "responses": {"200": {"description": "Skill-Forge catalog"}}},
             },
             "/api/v1/skill-forge/validate": {
                 "post": {
@@ -422,14 +432,22 @@ def build_openapi_spec(base_url: str) -> dict[str, Any]:
             "/api/v1/projects/{pid}/install-mod": {
                 "post": {"summary": "Export & install copyright-free .yyhchar Mod directly into Launcher's char_mods/ directory (and optionally activate it)", "responses": {"200": {"description": "Installed mod info"}}}
             },
+            "/api/v1/projects/{pid}/export-and-install": {
+                "post": {"summary": "Atomically export build/{pid}.yyhchar AND install into Launcher char_mods/ so the mod appears immediately in-game", "responses": {"200": {"description": "Export + install receipt"}}}
+            },
+            "/api/v1/projects/{pid}/auto-acceptance": {
+                "post": {"summary": "One-call full acceptance gate: static linter + honest quality audit + validate + verify_mod + pure-RAM windowless native_libretro scenario verification + composite PNG sheet", "responses": {"200": {"description": "Full acceptance telemetry & acceptance_sheet_url"}}}
+            },
+            "/api/v1/projects/{pid}/auto-acceptance-sheet.png": {
+                "get": {"summary": "Download latest composite PNG sheet from /auto-acceptance for instant visual review", "responses": {"200": {"description": "image/png"}}}
+            },
             "/api/v1/projects/{pid}/smoke-test": {
-                "post": {"summary": "Run single-move headless BizHawk 68000+Z80 smoke verification strictly via in-RAM soft-patching on top of verified Official ROM", "responses": {"200": {"description": "Smoke test JSON"}}}
+                "post": {"summary": "Run single-move headless native yyh_hd smoke verification strictly via in-RAM soft-patching on top of verified Official ROM", "responses": {"200": {"description": "Smoke test JSON"}}}
             },
             "/api/v1/projects/{pid}/bizhawk-test": {
                 "post": {
-                    "summary": "Run 1..12 snapshot-isolated combat scenarios on real headless BizHawk (in-RAM .yyhpatch, single or Dual-Mod via opponent_mod_id, ZERO ROM modified!) with 68000 RAM telemetry, state histograms, scanline saturation, sub-object separation, reflection detection & PNG screenshots",
-                    "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"scenarios": {"type": "array", "items": {"type": "object"}}, "opponent_slot": {"type": "integer", "minimum": 0, "maximum": 10}, "opponent_mod_id": {"type": "string"}, "screenshot_dir": {"type": "string"}, "base_rom": {"type": "string"}, "timeout_sec": {"type": "integer", "default": 120}}}}}},
-                    "responses": {"200": {"description": "Multi-scenario BizHawk telemetry + screenshot paths"}},
+                    "summary": "[RETIRED — HTTP 410] BizHawk is permanently disabled; use /api/v1/projects/{pid}/native-test or /auto-acceptance instead",
+                    "responses": {"410": {"description": "BizHawk retired; migrate to /native-test"}},
                 }
             },
             "/api/v1/projects/{pid}/record-showcase": {
@@ -447,6 +465,38 @@ def build_openapi_spec(base_url: str) -> dict[str, Any]:
             },
             "/api/v1/projects/{pid}/export": {
                 "get": {"summary": "Download copyright-free .yyhchar community package ZIP", "responses": {"200": {"description": "application/octet-stream"}}}
+            },
+            "/api/v1/task/build": {
+                "post": {"summary": "Build unified yyh-studio-task/1 structured co-creation task & prompt (supports local / local_no_image / web_chat, ZH/EN, previous_round feedback)", "responses": {"200": {"description": "Structured task + rendered prompt"}}}
+            },
+            "/api/v1/projects/{pid}/snapshots": {
+                "get": {"summary": "List content-addressed project snapshots", "responses": {"200": {"description": "Snapshot list"}}},
+                "post": {"summary": "Create a deduplicated project snapshot before major edits", "responses": {"200": {"description": "Created snapshot record"}}}
+            },
+            "/api/v1/projects/{pid}/snapshots/{sid}/restore": {
+                "post": {"summary": "Restore snapshot {sid} atomically with safety backup and fresh revision", "responses": {"200": {"description": "Restore summary + new_revision"}}}
+            },
+            "/api/v1/projects/{pid}/review": {
+                "get": {"summary": "Get player review status & multi-round feedback history", "responses": {"200": {"description": "Review record"}}},
+                "patch": {"summary": "Update review status or approved items", "responses": {"200": {"description": "Updated review record"}}}
+            },
+            "/api/v1/projects/{pid}/review/feedback": {
+                "post": {"summary": "Submit round playtest feedback (verdict, rejected_moment, allowed_scope, verification_hint)", "responses": {"200": {"description": "Persisted feedback entry"}}}
+            },
+            "/api/v1/projects/{pid}/animations/{aid}/compare": {
+                "get": {"summary": "Compare animation {aid} before/after frame data (startup/active/recovery/earliest_guard_frame) against vanilla ROM or snapshot_id", "responses": {"200": {"description": "Comparison JSON"}}}
+            },
+            "/api/v1/projects/{pid}/native-test": {
+                "post": {"summary": "Run snapshot-isolated combat scenarios purely in RAM via native_libretro (zero BizHawk & zero ffmpeg required)", "responses": {"200": {"description": "Native libretro telemetry + screenshots"}}}
+            },
+            "/api/v1/projects/{pid}/auto-acceptance": {
+                "post": {"summary": "Run honest 5-dimension acceptance gate (technical, content integrity, runtime scenario reconciliation, review, delivery)", "responses": {"200": {"description": "5-dimension honest acceptance report"}}}
+            },
+            "/api/v1/projects/{pid}/export-and-install": {
+                "post": {"summary": "Atomically export & install identical SHA-256 .yyhchar bytes (defaults to activate=False)", "responses": {"200": {"description": "Export/install summary + SHA-256"}}}
+            },
+            "/api/v1/projects/{pid}/agent-result": {
+                "post": {"summary": "Submit optional structured Agent round handback verified against current disk revision", "responses": {"200": {"description": "Verified handback record"}}}
             },
         },
     }

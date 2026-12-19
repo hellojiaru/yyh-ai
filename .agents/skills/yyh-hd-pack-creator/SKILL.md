@@ -13,10 +13,10 @@ description: >-
 # YYH HD Pack Creator (`hd_studio` v1.1+) — End-to-End Playbook
 
 Use this skill whenever asked to:
-- Author a brand-new L4 HD Pack for a **Custom `.yyhchar` Fighter** (e.g., `kof_terry`, `azure_fang`),
+- Author a brand-new L4 HD Pack for a **Custom `.yyhchar` Fighter** (e.g., `azure_fang` or any community original fighter),
 - Remaster or build a custom skin for any of the **11 Vanilla Fighters** (1P–4P),
-- **Import & remix** an existing HD Pack (e.g., `yyh_hd_complete_v2`) and export a **Lightweight Incremental Patch `.yyhpack`**,
-- Create or polish **2048×1024 dual-plane HD stages** (`Plane B` + `Plane A`) or **256×256 HD battle portraits**.
+- **Import & remix** an existing HD Pack and export a **Lightweight Incremental Patch `.yyhpack`**,
+- Create or polish **2048×1024 dual-plane HD stages** (`Plane B` + `Plane A`) or **256×256 HD battle portraits** (portrait-only packs do NOT require full fighter frame coverage).
 
 > **Zero-Copyright & Clean-Repo Law (NEVER Violate)**
 > - **NEVER** modify any `.md` ROM file on disk.
@@ -98,8 +98,17 @@ for i in range(grids["sheet_count"]):
 api.import_portrait("kof_terry_hd", "custom:kof_terry", "scratch/terry_portrait_hd.png")
 ```
 
-### Step 4: Optional Global Scale Polish & 1-Click 2P/3P/4P Alt Color Skins
+### Step 4: Mandatory Vanilla Geometry Alignment Gate (Separate From Total Score!) & 1-Click 2P–4P Alt Skins
+**NEVER rely solely on pack `score >= 85` as proof of geometry alignment!** `GET /api/v1/projects/{pid}/audit` now separates `score` from the independent `geometry_audit` block (and fails `geometry_audit` whenever `checked_poses == 0` on fighter-frame targets, while treating `portrait_only` packs as `not_applicable`). Independent per-pose redraws or detached floating FX sparks can make the character jump larger & smaller frame-to-frame in real combat. Always run the native MD bbox alignment gate:
 ```python
+# 1. One-click lock every pose's draw_w/draw_h/off_x/off_y to native 1994 MD bbox
+#    (uses main-body connected component when detached FX sparks exist so sparks NEVER shrink the torso!)
+api.align_vanilla_geometry("kof_terry_hd", "custom:kof_terry", preserve_detached_fx_body=True)
+
+# 2. Verify every pose's height/center/foot deviation is within <= 4.0 native MD pixels
+geom = api.geometry_audit("kof_terry_hd", "custom:kof_terry", max_px_err=4.0)
+assert geom["ok"], f"Geometry drift poses: {geom['outliers'][:5]}"
+
 # Optional: globally scale entire fighter by e.g. 0.96x or adjust ground baseline dy in <10ms
 api.batch_transform("kof_terry_hd", "custom:kof_terry", scale_mul=1.0, dx=0.0, dy=0.0)
 

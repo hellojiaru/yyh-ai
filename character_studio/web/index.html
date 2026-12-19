@@ -13,8 +13,8 @@
     <div class="brand">
       <div class="brand-logo" data-no-i18n="1">霊</div>
       <div>
-        <div class="brand-title">YYH Character Studio <span class="badge-ver">v2.0</span></div>
-        <div class="brand-sub">魔强统一战 · 原创角色 &amp; 原版技能 Mod 统一工坊</div>
+        <div class="brand-title">YYH Character Studio <span class="badge-ver">v2.2</span></div>
+        <div class="brand-sub">魔强统一战 · 人与 AI 多轮共创工坊</div>
       </div>
     </div>
 
@@ -35,34 +35,40 @@
       <div class="meter-track"><div id="bankMeterFill" class="meter-fill" style="width:0%"></div></div>
     </div>
 
-    <button id="qualityPill" class="quality-pill" title="点击查看五维质量体检报告（瓦片预算 / 居中对齐 / 帧间比例 / 判定框贴合 / 技能配音）">🏅 体检 --</button>
+    <button id="qualityPill" class="quality-pill" title="点击查看技术检查、内容完整性、运行验证与玩家评价">🏅 检查 --</button>
+    <button id="btnToggleCoCreateView" class="btn btn-xs btn-secondary" title="在共创向导首页与专业编辑器之间随时切换">🏠 共创首页</button>
+    <button id="btnBeginnerMode" class="btn btn-xs btn-ghost mode-pill-btn" title="切换新手向导模式（隐藏十六进制底层字段）与专家模式（显示全部 68000/Treasure 底层字节）">🌱 新手视图</button>
 
     <div class="top-actions">
       <div class="agent-prompt-wrap" id="agentPromptWrap">
-        <button id="btnTopCopyPrompt" class="btn btn-agent-prompt" title="一键复制角色工坊 AI Agent 快速启动提示词（可粘贴给 Codex / Claude Code / Antigravity / Cursor）">🤖 复制提示词</button>
-        <button id="btnTopPromptMenu" class="btn btn-agent-prompt btn-agent-caret" title="选择提示词模板或按当前板块复制" aria-haspopup="true" aria-expanded="false">▾</button>
+        <button id="btnTopCopyPrompt" class="btn btn-agent-prompt" title="一键复制角色工坊 v2.1 AI Agent 启动提示词（支持全能本地 Agent / 无生图人机接力 / 网页 AI）">🤖 复制提示词</button>
+        <button id="btnTopPromptMenu" class="btn btn-agent-prompt btn-agent-caret" title="打开可视化提示词配置器或选择场景模板" aria-haspopup="true" aria-expanded="false">▾</button>
         <div id="agentPromptMenu" class="agent-prompt-menu hidden" role="menu">
-          <div class="apm-head">选择要复制的 AI Agent 快速启动提示词</div>
+          <div class="apm-head">选择 AI 共创方案或打开 30 秒可视化配置器</div>
+          <button type="button" class="apm-item apm-preview-item" data-prompt-preset="preview">
+            <span class="apm-title">🧭 打开可视化提示词配置器（推荐 · 零门槛）</span>
+            <span class="apm-sub">先选路线（换皮/改招/原创）+ 勾特色机制 + 选你的 AI 装备 → 定制专属提示词</span>
+          </button>
+          <div class="apm-sep"></div>
           <button type="button" class="apm-item" data-prompt-preset="original">
-            <span class="apm-title">✨ 原创角色全流程（社区共创版）</span>
-            <span class="apm-sub">先定打法→小样确认→117槽/49动作/181判定→7招+8轨配音→实机验收</span>
+            <span class="apm-title">🔥 原创角色全流程（v2.1 反模板版）</span>
+            <span class="apm-sub">精简骨架 + 10+2 Treasure 锁色 + 18 原语王炸机制 + 一键验收并装入启动器</span>
           </button>
           <button type="button" class="apm-item" data-prompt-preset="vanilla">
-            <span class="apm-title">⚔️ 原版 11 角色技能魔改</span>
+            <span class="apm-title">⚔️ 原版 11 角色技能魔改（0 画图 15 分钟）</span>
             <span class="apm-sub">零原版素材，改物理/帧数/判定/原版必杀参数与 Hybrid 技能覆写</span>
           </button>
+          <button type="button" class="apm-item" data-prompt-preset="hd_skin">
+            <span class="apm-title">✨ 原版高清换皮 / 性转（最简单 10 分钟）</span>
+            <span class="apm-sub">100% 保留原版手感招式，跳转高清工坊逐帧重绘并锁原版几何防忽大忽小</span>
+          </button>
           <button type="button" class="apm-item" data-prompt-preset="skill_forge">
-            <span class="apm-title">🧩 Skill-Forge 68000 硬核机制</span>
-            <span class="apm-sub">编写反射、蓄力对波、当身反击、时停、多段弹幕等原生 68000 脚本</span>
+            <span class="apm-title">🧩 Skill-Forge v2.1 硬核 68000 机制</span>
+            <span class="apm-sub">四向遥控吃龙、可踢雷桩连锁引爆、原生弹刀当身、双弹绕身、残影换线、对波</span>
           </button>
           <button type="button" class="apm-item" data-prompt-preset="section">
             <span class="apm-title" id="apmSectionTitle">🎯 仅针对当前板块：动画与判定</span>
             <span class="apm-sub">携带当前工程 ID 与所在板块焦点，让 Agent 精准局部调优</span>
-          </button>
-          <div class="apm-sep"></div>
-          <button type="button" class="apm-item apm-preview-item" data-prompt-preset="preview">
-            <span class="apm-title">👁️ 预览 / 自定义提示词…</span>
-            <span class="apm-sub">查看完整文案，可直接补充你的角色设定后再复制</span>
           </button>
         </div>
       </div>
@@ -77,8 +83,255 @@
     </div>
   </header>
 
+  <!-- NON-DESTRUCTIVE EXTERNAL UPDATE BANNER (shown when file revision changed while page has unsaved draft) -->
+  <div id="externalUpdateBanner" class="ext-update-banner hidden">
+    <span id="extUpdateText">🔄 检测到磁盘工程已更新</span>
+    <div class="ext-update-actions">
+      <button type="button" id="btnExtViewDiff" class="btn btn-xxs btn-secondary">查看本轮变化</button>
+      <button type="button" id="btnExtReload" class="btn btn-xxs btn-primary">载入最新版</button>
+      <button type="button" id="btnExtDismiss" class="btn btn-xxs btn-ghost">继续编辑当前草稿</button>
+    </div>
+  </div>
+
+  <!-- GUIDED 5-STAGE HONEST CO-CREATION STEPPER -->
+  <div id="creationStepper" class="creation-stepper">
+    <div class="cs-steps">
+      <button type="button" class="cs-step" data-stage="1" data-goto-view="cocreate"><span class="cs-dot" id="csDot1">1</span> 想法</button>
+      <span class="cs-arrow">›</span>
+      <button type="button" class="cs-step" data-stage="2" data-goto-tab="anim"><span class="cs-dot" id="csDot2">2</span> 首个样例</button>
+      <span class="cs-arrow">›</span>
+      <button type="button" class="cs-step" data-stage="3" data-goto-tab="build"><span class="cs-dot" id="csDot3">3</span> 上手试</button>
+      <span class="cs-arrow">›</span>
+      <button type="button" class="cs-step" data-stage="4" data-goto-view="cocreate"><span class="cs-dot" id="csDot4">4</span> 指出问题</button>
+      <span class="cs-arrow">›</span>
+      <button type="button" class="cs-step" data-stage="5" data-goto-tab="build"><span class="cs-dot" id="csDot5">5</span> <span id="csLabel5">复查并交付</span></button>
+    </div>
+    <div class="cs-right">
+      <span id="csExampleBadge" class="example-pill hidden">示例 · 可试玩或另存</span>
+      <span id="csRevBadge" class="mono muted-xs" title="当前工程内容版本指纹"></span>
+      <button type="button" id="btnSaveSnapshotTop" class="btn btn-xxs btn-ghost" title="保存当前版本快照，随时一键回退">📸 存快照</button>
+      <button type="button" id="btnOpenCoCreateWizard" class="btn btn-xxs btn-agent-prompt">🧭 共创任务</button>
+    </div>
+  </div>
+
+  <!-- CO-CREATION STARTER HOME (Novice-Friendly Entry; Expert Editor always 1 click away) -->
+  <section id="coCreateHome" class="cocreate-home hidden">
+    <div class="cc-container">
+      <div class="cc-hero-head">
+        <div class="cc-hero-left">
+          <h2 class="cc-title">和 AI 一起打磨你的 Mod</h2>
+          <p class="cc-sub">不用懂编程或画图——先说清这一轮想改什么、保留什么，做个小样上手试，再一轮轮打磨。</p>
+        </div>
+        <div class="cc-hero-actions">
+          <button type="button" id="btnOpenExpertEditor" class="btn btn-secondary">🔧 打开专业编辑器</button>
+        </div>
+      </div>
+
+      <div class="cc-grid">
+        <!-- Left: Primary Co-Creation Card -->
+        <div class="cc-card cc-main-card">
+          <div class="cc-section-lbl">我想做什么</div>
+          <div class="cc-route-pills" id="ccRoutePills">
+            <button type="button" class="cc-route-btn active" data-cc-route="vanilla_tuning">⚖️ 改一招</button>
+            <button type="button" class="cc-route-btn" data-cc-route="original">🔥 做新角色</button>
+            <button type="button" class="cc-route-btn" data-cc-route="hd_skin">✨ 换外观</button>
+            <button type="button" class="cc-route-btn" data-cc-route="stage">🏯 做地图</button>
+            <button type="button" class="cc-route-btn" data-cc-route="continue">🎯 继续修改</button>
+          </div>
+
+          <div class="cc-form-group">
+            <label class="cc-field">
+              <span>这一轮想改什么</span>
+              <input id="ccGoalInput" class="input-ctrl" placeholder="例如：把重拳收招快两帧，其他招不动" />
+            </label>
+            <label class="cc-field">
+              <span>哪些地方不要动（可选）</span>
+              <input id="ccPreserveInput" class="input-ctrl" placeholder="例如：其他原版招式、物理参数和声音" />
+            </label>
+          </div>
+
+          <div class="cc-meta-row">
+            <div class="cc-target-box" id="ccTargetCard">
+              <div class="cc-target-head">
+                <span class="muted-xs" id="ccTargetLabel">当前目标</span>
+                <span id="ccTargetDetailBadge" class="mono muted-xs"></span>
+              </div>
+              <strong id="ccTargetSummary">加载中...</strong>
+
+              <!-- Interactive Fighter + Move Selector (for vanilla_tuning / continue) -->
+              <div id="ccMovePickerRow" class="cc-picker-row">
+                <select id="ccTargetFighter" class="select-xs" title="选择角色">
+                  <option value="">-- 选角色 --</option>
+                </select>
+                <select id="ccTargetMove" class="select-xs" title="选择要改的动作">
+                  <option value="">-- 选动作 --</option>
+                  <option value="130">站立重拳 (5A)</option>
+                  <option value="128">站立轻拳 (5B)</option>
+                  <option value="134">蹲下重拳/重扫腿 (2A)</option>
+                  <option value="132">蹲下轻拳 (2B)</option>
+                  <option value="131">前重踢 (6A)</option>
+                  <option value="129">近身二段重击 (6B)</option>
+                  <option value="144">空中轻攻击 (jB)</option>
+                  <option value="149">空中重攻击 (jA)</option>
+                  <option value="184">近身投技 (Throw)</option>
+                </select>
+                <select id="ccTargetAspect" class="select-xs" title="调哪一项属性">
+                  <option value="">自动识别</option>
+                  <option value="recovery">收招 / 后摇</option>
+                  <option value="startup">起手 / 前摇</option>
+                  <option value="active">有效帧 / 持续判定</option>
+                  <option value="damage">伤害数值</option>
+                  <option value="hitbox">判定范围 / 攻击框</option>
+                </select>
+                <button type="button" id="btnCcQuickDraft" class="btn btn-xxs btn-primary hidden" title="按当前选定角色和招式快速创建独立草稿">✨ 用这个动作建草稿</button>
+              </div>
+
+              <!-- Cross-work target rows (original / hd_skin / stage) -->
+              <div id="ccCrossTargetRow" class="cc-picker-row hidden"></div>
+
+              <!-- Optional damage verification mode selector (B02: shown only when damage is targeted) -->
+              <div id="ccDamageModeRow" class="cc-picker-row hidden" style="margin-top:6px;">
+                <span class="muted-xs">伤害口径：</span>
+                <select id="ccDamageModeSelect" class="select-xs" title="选择本轮改伤害的验收口径">
+                  <option value="config_damage">编辑器伤害参数 (attack_hdr.damage · 推荐)</option>
+                  <option value="runtime_hp_drop">指定条件下实机扣血 (需对齐命中时机)</option>
+                </select>
+              </div>
+
+              <!-- Ambiguous goal disambiguation strip (E04) -->
+              <div id="ccTargetAmbigBar" class="cc-inline-alert warn hidden"></div>
+
+              <!-- Conflict confirmation strip (E03) -->
+              <div id="ccTargetConflictBar" class="cc-inline-alert danger hidden"></div>
+
+              <!-- Approved-item override confirmation strip (B05) -->
+              <div id="ccApprovedConflictBar" class="cc-inline-alert warn hidden"></div>
+            </div>
+            <label class="cc-mode-box">
+              <span class="muted-xs">协作方式</span>
+              <select id="ccAgentMode" class="select-xs">
+                <option value="local">🤖 本地 Agent（直连工坊）</option>
+                <option value="local_no_image">🎨 本地 Agent（无生图 · 人机接力）</option>
+                <option value="web_chat">💬 网页聊天 AI（纯界面分步清单）</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="cc-expect-box" id="ccExpectBox">
+            <div class="cc-expect-title">这一轮完成后你会看到：</div>
+            <ul id="ccExpectList" class="cc-expect-list">
+              <li>目标招式修改前后的帧数变化对比</li>
+              <li>打空后的可操作时机与命中伤害核对</li>
+              <li>修改前快照（随时可一键恢复为新版本）</li>
+            </ul>
+          </div>
+
+          <div class="cc-cta-row">
+            <button type="button" id="btnCcCopyTask" class="btn btn-primary">📋 复制任务给 Agent</button>
+            <button type="button" id="btnCcPreviewTask" class="btn btn-secondary">👁️ 查看完整任务</button>
+            <button type="button" id="btnCcDiy" class="btn btn-ghost">🛠️ 自己动手</button>
+          </div>
+
+          <div id="ccErrorBanner" class="cc-error-banner hidden">
+            <span id="ccErrorText"></span>
+            <div class="cc-err-actions">
+              <button type="button" id="btnCcRetryAction" class="btn btn-xxs btn-secondary">🔄 重试</button>
+              <button type="button" id="btnCcManualOpen" class="btn btn-xxs btn-ghost hidden">打开目标工坊</button>
+            </div>
+          </div>
+
+          <div id="ccReceiptBanner" class="cc-receipt hidden">
+            <span id="ccReceiptText">📋 已复制任务，等待外部 Agent 返回或写回改动。</span>
+            <button type="button" id="btnCcCheckUpdate" class="btn btn-xxs btn-ghost">🔄 检查本轮变化</button>
+          </div>
+          <div id="ccRestoreArchiveBanner" class="cc-inline-alert warn hidden"></div>
+        </div>
+
+        <!-- Right: Works, Snapshots & Round Review Feedback -->
+        <div class="cc-side-col">
+          <div class="cc-card" id="ccReviewCard">
+            <div class="cc-card-head">
+              <strong>🧪 上手试 &amp; 本轮评价</strong>
+              <span id="ccReviewStatusPill" class="review-pill pending">待试玩确认</span>
+            </div>
+            <div id="ccCompareBrief" class="cc-compare-brief muted-xs">尚无本轮前后对比记录。修改招式或载入更新后可在此对比帧数变化。</div>
+            <!-- Compact Visual A/B Playback Compare Panel (L04) -->
+            <div id="ccVisualCompareBox" class="cc-visual-compare hidden">
+              <div class="cc-vc-head">
+                <div class="cc-vc-tabs">
+                  <button type="button" class="btn btn-xxs btn-secondary active" data-vc-mode="vanilla">原版 vs 当前</button>
+                  <button type="button" class="btn btn-xxs btn-ghost" data-vc-mode="prev_snapshot">上版 vs 当前</button>
+                </div>
+                <span id="ccVcSourceTag" class="muted-xs"></span>
+              </div>
+              <div class="cc-vc-stage">
+                <div class="cc-vc-pane">
+                  <div class="cc-vc-cap" id="ccVcLeftCap">基准</div>
+                  <img id="ccVcLeftImg" class="cc-vc-img pixel-img" alt="baseline" />
+                  <div class="cc-vc-meta muted-xs" id="ccVcLeftMeta"></div>
+                </div>
+                <div class="cc-vc-pane">
+                  <div class="cc-vc-cap" id="ccVcRightCap">当前版</div>
+                  <img id="ccVcRightImg" class="cc-vc-img pixel-img" alt="current" />
+                  <div class="cc-vc-meta muted-xs" id="ccVcRightMeta"></div>
+                </div>
+              </div>
+              <div class="cc-vc-controls">
+                <button type="button" id="btnVcPlay" class="btn btn-xxs btn-secondary">▶ 播放</button>
+                <button type="button" id="btnVcPrev" class="btn btn-xxs btn-ghost">◀ 上一帧</button>
+                <button type="button" id="btnVcNext" class="btn btn-xxs btn-ghost">下一帧 ▶</button>
+                <button type="button" id="btnVcJumpRec" class="btn btn-xxs btn-ghost">⏭ 跳到收招结束</button>
+                <span id="ccVcTickInfo" class="mono muted-xs">0f</span>
+              </div>
+            </div>
+            <div class="cc-quick-tags" id="ccFeedbackTags">
+              <button type="button" class="cc-tag-btn" data-fb-tag="还是慢">还是慢</button>
+              <button type="button" class="cc-tag-btn" data-fb-tag="对手来不及反打，只快一帧试试">对手来不及反打，只快一帧试试</button>
+              <button type="button" class="cc-tag-btn" data-fb-tag="动作太沉">动作太沉</button>
+              <button type="button" class="cc-tag-btn" data-fb-tag="打到了却没感觉">打到了却没感觉</button>
+              <button type="button" class="cc-tag-btn" data-fb-tag="太强没法反打">太强没法反打</button>
+            </div>
+            <div id="ccFeedbackDisambig" class="cc-inline-alert warn hidden"></div>
+            <div id="ccReviewApprovedConflictBar" class="cc-inline-alert warn hidden"></div>
+            <input id="ccFeedbackInput" class="input-ctrl" style="margin-top:6px;width:100%;box-sizing:border-box;" placeholder="写下试玩哪一刻不满意（或点上方快捷标签）..." />
+            <div class="cc-cta-row" style="margin-top:8px">
+              <button type="button" id="btnCcPlaytest" class="btn btn-xs btn-accent">▶ 进实机试玩</button>
+              <button type="button" id="btnCcApprove" class="btn btn-xs btn-primary">👍 正好，认可此版</button>
+              <button type="button" id="btnCcNeedsRefine" class="btn btn-xs btn-secondary">✍️ 记下反馈，生成下一轮任务</button>
+            </div>
+            <div id="ccNextRoundBox" class="cc-next-round hidden">
+              <div id="ccNextRoundSummary" class="muted-xs"></div>
+              <div class="cc-cta-row" style="margin-top:6px">
+                <button type="button" id="btnCcCopyNextRound" class="btn btn-xs btn-primary">📋 复制第二轮任务</button>
+                <button type="button" id="btnCcPreviewNextRound" class="btn btn-xs btn-ghost">👁️ 核对第二轮完整任务</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cc-card">
+            <div class="cc-card-head">
+              <strong>⏪ 版本快照与一键回退</strong>
+              <button type="button" id="btnCcSaveSnap" class="btn btn-xxs btn-ghost">＋ 保存当前快照</button>
+            </div>
+            <div id="ccSnapshotList" class="cc-snap-list">
+              <div class="muted-xs">暂无快照。每次发任务给 Agent 或保存快照前都会自动留档，随时可恢复为新版本。</div>
+            </div>
+          </div>
+
+          <div class="cc-card">
+            <div class="cc-card-head">
+              <strong>📂 我的作品与示例</strong>
+              <button type="button" id="btnCcNewWork" class="btn btn-xxs btn-primary">＋ 新建</button>
+            </div>
+            <div id="ccWorksList" class="cc-works-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- MAIN SHELL -->
-  <div class="workspace-shell">
+  <div id="workspaceShell" class="workspace-shell">
     <!-- LEFT DOCK NAVIGATION -->
     <nav class="left-dock">
       <button class="dock-btn active" data-tab="anim">
@@ -122,8 +375,8 @@
           <!-- Left: Animation List -->
           <aside class="pane pane-list">
             <div class="pane-head">
-              <span>动作列表 (Treasure Script)</span>
-              <label class="chk-inline"><input type="checkbox" id="chkShowAllAnims" /> 全部 192</label>
+              <span>动作列表 (核心动作)</span>
+              <label class="chk-inline expert-only"><input type="checkbox" id="chkShowAllAnims" /> 全部 192</label>
             </div>
             <input id="animSearch" class="input-ctrl search-box" placeholder="搜索招式 / 编号 (如 5A, 236, 170)..." />
             <div id="animList" class="scroll-list"></div>
@@ -131,7 +384,7 @@
 
           <!-- Center: Frame Data Bar + 60fps Interactive Hitbox Canvas + Keyframe Strip -->
           <div class="pane pane-canvas-col">
-            <!-- Street Fighter 6 style Frame-Data Strip -->
+            <!-- Street Fighter 6 style Frame-Data Strip + Before/After Compare -->
             <div class="frame-meter-card">
               <div class="fm-header">
                 <div>
@@ -141,6 +394,7 @@
                 <div id="frameDataStats" class="fm-stats">总 0f · 前摇 - · 持续 - · 收招 -</div>
               </div>
               <div id="frameMeterBar" class="fm-bar"></div>
+              <div id="animCompareBar" class="anim-compare-bar hidden"></div>
             </div>
 
             <!-- Canvas Toolbar -->
@@ -215,11 +469,11 @@
             </div>
 
             <div id="insp-hb" class="insp-body">
-              <div class="field-row compact">
+              <div class="field-row compact expert-only">
                 <label>Hitbox 槽位 ID</label>
                 <span id="lblHbId" class="mono-badge">#0</span>
               </div>
-              <div class="field-row compact">
+              <div class="field-row compact expert-only">
                 <label>关联 Meta 精灵槽</label>
                 <input id="inpHbMetaSlot" type="number" min="0" max="155" class="input-xs" />
               </div>
@@ -247,12 +501,14 @@
                 </div>
               </div>
 
-              <div class="section-divider">攻击判定属性 (Flag 0x40)</div>
+              <div id="hbSharedScopeBox" class="cc-inline-alert warn hidden" style="margin:6px 0;"></div>
+
+              <div class="section-divider">攻击判定属性</div>
               <div class="grid-2">
                 <label class="mini-field"><span>伤害 Damage</span><input id="inpAtkDmg" type="number" min="0" max="223" class="input-xs" /></label>
                 <label class="mini-field"><span>削血/眩晕</span><input id="inpAtkChip" type="number" min="0" max="127" class="input-xs" /></label>
-                <label class="mini-field"><span>命中属性 (hex)</span><input id="inpAtkProp" type="text" class="input-xs mono" /></label>
-                <label class="mini-field"><span>硬直标志 (hex)</span><input id="inpAtkFlag" type="text" class="input-xs mono" /></label>
+                <label class="mini-field expert-only"><span>命中属性 (hex)</span><input id="inpAtkProp" type="text" class="input-xs mono" /></label>
+                <label class="mini-field expert-only"><span>硬直标志 (hex)</span><input id="inpAtkFlag" type="text" class="input-xs mono" /></label>
               </div>
 
               <div class="section-divider">
@@ -283,7 +539,7 @@
             <div id="insp-kf" class="insp-body hidden">
               <div class="grid-2">
                 <label class="mini-field"><span>持续帧数 (dur)</span><input id="inpKfDur" type="number" min="1" max="255" class="input-xs" /></label>
-                <label class="mini-field"><span>Hitbox 槽 (hb_slot)</span><input id="inpKfHbSlot" type="number" min="0" max="180" class="input-xs" /></label>
+                <label class="mini-field"><span>Hitbox 槽 (hb_slot)</span><input id="inpKfHbSlot" type="number" min="0" max="254" class="input-xs" /></label>
                 <label class="mini-field"><span>绘制偏移 X (dx)</span><input id="inpKfDx" type="number" min="-64" max="64" class="input-xs" /></label>
                 <label class="mini-field"><span>绘制偏移 Y (dy)</span><input id="inpKfDy" type="number" min="-80" max="40" class="input-xs" /></label>
               </div>
@@ -291,8 +547,8 @@
                 <span>该槽位映射的精灵帧 (slot → frame)</span>
                 <select id="selKfFrame" class="input-xs"></select>
               </label>
-              <div class="section-divider">原生字节标志 (Treasure 8B)</div>
-              <div class="grid-3">
+              <div class="section-divider expert-only">原生字节标志 (Treasure 8B)</div>
+              <div class="grid-3 expert-only">
                 <label class="mini-field"><span>b2 Flags</span><input id="inpKfB2" type="text" class="input-xs mono" /></label>
                 <label class="mini-field"><span>b3 Cancel</span><input id="inpKfB3" type="text" class="input-xs mono" /></label>
                 <label class="mini-field"><span>b4 SFX</span><input id="inpKfB4" type="text" class="input-xs mono" /></label>
@@ -590,6 +846,13 @@
 
           <div id="skillsConflictBanner" class="skills-conflict-banner hidden"></div>
           <div id="skillLintBanner" class="skills-conflict-banner hidden" style="margin-top:6px"></div>
+          <div id="signaturePresetBar" class="sig-preset-bar">
+            <div class="spb-head">
+              <strong>🌟 Skill-Forge v2.1 王炸特色机制（一键套用到当前选中技能槽 · 彻底告别全家桶模板！）</strong>
+              <span id="spbTargetSlot" class="mono-badge">目标槽：ground_projectile</span>
+            </div>
+            <div id="signaturePresetChips" class="spb-chips"></div>
+          </div>
           <div id="skillsGrid" class="skills-grid"></div>
         </div>
       </section>
@@ -690,20 +953,36 @@
             <div class="btn-row-lg">
               <button id="btnVerifyMod" class="btn btn-primary">🔍 运行 Mod 合规校验</button>
               <button id="btnQualityAudit" class="btn btn-accent">🏅 五维质量体检</button>
-              <button id="btnSmokeTest" class="btn btn-secondary">🧪 运行纯内存实机冒烟校验 (95帧)</button>
+              <button id="btnAutoAcceptance" class="btn btn-agent-prompt" title="按当前工程诚实运行静态检查、内容完整性检查与实机场景验证（未运行实机绝不判绿）">⚡ 诚实分维验收</button>
+              <button id="btnSmokeTest" class="btn btn-secondary">🧪 95 帧快速冒烟</button>
             </div>
-            <div id="buildReportPanel" class="report-panel">点击上方「🔍 运行 Mod 合规校验」检查硬件预算与内存补丁完整性（绝不改写任何 ROM 文件）。</div>
+            <div id="acceptanceDimsGrid" class="acc-dims-grid hidden"></div>
+            <div id="acceptanceActionsBar" class="acc-actions-bar hidden"></div>
+            <div id="buildReportPanel" class="report-panel">点击上方「⚡ 诚实分维验收」或「🔍 运行 Mod 合规校验」检查硬件预算与实机招式完整性（绝不改写任何 ROM 文件）。</div>
+            <div id="autoAcceptanceSheetWrap" class="acc-sheet-wrap hidden">
+              <div class="acc-sheet-head">
+                <strong>📸 全招式实机验收总览图（原生 Genesis Plus GX 纯内存实机抓拍）</strong>
+                <a id="lnkAutoAccSheet" target="_blank" class="btn btn-xxs btn-ghost" style="text-decoration:none">↗ 放大查看</a>
+              </div>
+              <img id="imgAutoAccSheet" class="acc-sheet-img" alt="auto acceptance sheet" />
+            </div>
           </div>
 
           <div class="card">
             <h3>📦 导出 Mod 包 &amp; 加载到主启动器</h3>
             <p class="muted-text"><code>.yyhchar</code> 仅包含你的原创精灵 PNG、调色板、帧数据、判定框、招式参数与 8 轨配音 WAV（<strong>0 字节原版版权 ROM</strong>），可合法分享社区或一键安装进主启动器 <code>char_mods/</code> 目录。</p>
+            <label class="chk-inline" style="margin-bottom:10px;display:flex;align-items:center;gap:6px;font-size:12px;color:#cbd5e1">
+              <input type="checkbox" id="chkExportAlsoInstall" />
+              <span>导出草稿时同时写入 <code>char_mods/</code>（默认关闭：导出草稿、安装试玩、设为启用彼此独立）</span>
+            </label>
             <div class="btn-row-lg">
-              <button id="btnExportPkg" class="btn btn-primary">📤 导出 .yyhchar Mod 包</button>
-              <button id="btnInstallMod" class="btn btn-accent">🚀 一键安装到主启动器</button>
+              <button id="btnExportPkg" class="btn btn-secondary">📤 导出草稿 (.yyhchar)</button>
+              <button id="btnInstallPlaytest" class="btn btn-primary" title="将同一候选包复制到 char_mods/ 并做 SHA-256 回读校验，但不切换当前已启用的 Mod">🧪 安装试玩 (不切换启用)</button>
+              <button id="btnInstallMod" class="btn btn-accent" title="安装并设为启动器当前启用的角色 Mod">🚀 设为当前启用 Mod</button>
               <button id="btnImportPkg2" class="btn btn-ghost">📥 导入他人 .yyhchar</button>
               <a id="lnkRenderSheet" class="btn btn-ghost" target="_blank" style="text-decoration:none">🖼️ 全帧图鉴 PNG</a>
             </div>
+            <div id="deliveryStatusLine" class="muted-xs" style="margin-top:6px"></div>
 
             <div class="section-divider" style="margin-top:16px">🎮 纯内存热加载试玩（基于玩家自备官方认证 ROM）</div>
             <div class="play-cards">
@@ -738,18 +1017,32 @@
     </main>
   </div>
 
-  <!-- MODAL: NEW PROJECT (Original Character OR Vanilla Fighter Skill Mod) -->
+  <!-- MODAL: NEW PROJECT (3-Route Guided Creation Wizard: Original / Vanilla Skill Mod / HD Reskin) -->
   <div id="modalNewProj" class="modal-backdrop hidden">
     <div class="modal-card modal-wide">
-      <h3 id="newProjModalTitle">＋ 新建 Mod 工程</h3>
-      <div class="mode-switch-bar">
-        <button id="btnModeOriginal" type="button" class="mode-tab active">🎨 原创角色模式 (Original)</button>
-        <button id="btnModeVanilla" type="button" class="mode-tab">⚔️ 原版角色技能魔改 (Vanilla Skill Mod)</button>
+      <h3 id="newProjModalTitle">＋ 新建 Mod 工程（先选最省力的路线！）</h3>
+      <div class="mode-switch-bar mode-switch-3">
+        <button id="btnModeOriginal" type="button" class="mode-tab active">🔥 原创全新角色<span class="mt-sub">反模板精简骨架</span></button>
+        <button id="btnModeVanilla" type="button" class="mode-tab">⚔️ 原版 11 人改招<span class="mt-sub">0 画图 · 15 分钟</span></button>
+        <button id="btnModeHdSkin" type="button" class="mode-tab">✨ 原版高清换皮/性转<span class="mt-sub">最简单 · 10 分钟</span></button>
+      </div>
+
+      <div id="newProjHdSkinFields" class="form-stack hidden">
+        <div class="hd-route-card">
+          <strong>✨ 想做“女版户愚吕弟 / 百褶裙酎 / 换装皮肤”，且保留原版全部招式与手感？</strong>
+          <p class="muted-text" style="margin:6px 0 8px">
+            不要在角色工坊从零画 117 个槽位！请直接用 <strong>YYH 高清工坊（19960）</strong> 导出 4×4 原版动作参考图重绘，再用内置 <code>align_vanilla_geometry</code> 一键锁死原版比例与偏移，<strong>10 分钟就能出高水准成片且 0 忽大忽小</strong>！
+          </p>
+          <div class="btn-row-lg">
+            <button type="button" id="btnJumpHdStudioFromModal" class="btn btn-primary">🎨 立即前往高清工坊 (19960)</button>
+            <button type="button" id="btnCopyHdSkinPromptFromModal" class="btn btn-agent-prompt">📋 复制高清换皮 AI 提示词</button>
+          </div>
+        </div>
       </div>
 
       <div id="newProjVanillaFields" class="form-stack hidden">
         <div class="vanilla-modal-note">
-          🔒 <strong>零版权资产架构</strong>：工坊直接从你本机已认证官方 ROM 实时还原所选原版角色的动作、帧图、判定框与物理参数；<strong>本地目录与导出的 <code>.yyhchar</code> 绝不包含任何原版图像、语音或 ROM 字节</strong>，仅存纯 JSON 技能/平衡配方与你的原创特效！
+          🔒 <strong>零版权资产架构 · 0 画图上手</strong>：工坊直接从本机认证官方 ROM 实时还原所选原版角色的动作、判定与物理；<strong>本地目录与导出的 <code>.yyhchar</code> 绝不包含任何原版图像或语音</strong>，仅存纯 JSON 配方与你的原创特效！
         </div>
         <label class="field-label">
           <span>选择要改造的原版角色（全 11 人支持）</span>
@@ -760,21 +1053,22 @@
           <select id="newVanillaMode" class="input-ctrl">
             <option value="hybrid">⚔️ 原版技能 + 叠加新必杀 (Hybrid · 推荐：保留原版全部必杀，额外叠加新技能)</option>
             <option value="vanilla">⚖️ 仅改数值 / 帧数 / 判定 / 物理 (Vanilla：100% 保留原版招式机制)</option>
-            <option value="replace">🔥 全量替换为 7 槽自定义必杀 (Replace：用 9 大技能原型彻底重铸 7 招)</option>
+            <option value="replace">🔥 全量替换为自定义必杀 (Replace：用 Skill-Forge 与模块化原型彻底重铸)</option>
           </select>
         </label>
       </div>
 
-      <div class="form-stack" style="margin-top:10px">
+      <div id="newProjCommonFields" class="form-stack" style="margin-top:10px">
         <label class="field-label"><span>工程 ID (英文/数字，如 flame_blade / hiei_awakened)</span><input id="newProjId" class="input-ctrl" placeholder="flame_blade" /></label>
         <label class="field-label"><span>显示名称</span><input id="newProjName" class="input-ctrl" placeholder="炎刃 (Flame Blade)" /></label>
         <div id="newProjOriginalFields" class="form-stack">
           <label class="field-label"><span>HUD 汉字名 (1~4 字)</span><input id="newProjKanji" class="input-ctrl" maxlength="4" placeholder="炎刃" /></label>
           <label class="field-label"><span>称号</span><input id="newProjTitle" class="input-ctrl" placeholder="烈焰武斗家" /></label>
-          <label class="field-label"><span>初始化模板</span>
+          <label class="field-label"><span>初始化骨架模板（推荐精简 4 招防模板感）</span>
             <select id="newProjTemplate" class="input-ctrl">
-              <option value="azure_fang">基于原创 Demo「苍锋」克隆（推荐：含完整 77 帧与 181 碰撞框框架）</option>
-              <option value="">全新极简空白角色模板（从 1 张占位精灵起步）</option>
+              <option value="minimal_4slot">🎯 精简 4 招特色骨架（推荐：30f 自然步态 · 关闭凑数槽 · 防全家桶）</option>
+              <option value="azure_fang">⚡ 原创 Demo「苍锋」全 7 槽骨架（77 帧示例）</option>
+              <option value="">📄 极简空白工程（1 张占位帧起步）</option>
             </select>
           </label>
         </div>
@@ -789,7 +1083,7 @@
   <!-- MODAL: IMPORT PNG FRAME -->
   <div id="modalImportPng" class="modal-backdrop hidden">
     <div class="modal-card">
-      <h3>📂 导入 PNG / 绿幕图到 112×112 MD 精灵库</h3>
+      <h3>📂 导入 PNG / AI 概念图到 112×112 MD 精灵库</h3>
       <div class="form-stack">
         <label class="field-label"><span>目标帧名称（可填现有帧覆盖，或填新名新增）</span><input id="impFrameName" class="input-ctrl" placeholder="idle_1" /></label>
         <label class="field-label"><span>选择图像文件 (PNG/WebP/JPG)</span><input id="impFrameFile" type="file" accept="image/*" class="input-ctrl" /></label>
@@ -800,10 +1094,17 @@
               <option value="air">空中动作 (画布居中对齐)</option>
             </select>
           </label>
-          <label class="field-label"><span>目标角色高度 (px)</span><input id="impTargetH" type="number" value="68" min="24" max="90" class="input-ctrl" /></label>
+          <label class="field-label"><span>目标角色高度 (px)</span><input id="impTargetH" type="number" value="71" min="24" max="90" class="input-ctrl" /></label>
         </div>
-        <label class="chk-inline"><input type="checkbox" id="impAiPreset" /> ✨ AI 原画一键转 MD 精灵（自动抠底 + 去绿边 + 15色 CRAM + ≤56t）</label>
-        <label class="chk-inline"><input type="checkbox" id="impStripGreen" /> 自动扣除纯绿幕背景 (#00FF00)</label>
+        <label class="field-label">
+          <span>像素化导入管线（v2.1 推荐 Treasure 1994）</span>
+          <select id="impPresetSelect" class="input-ctrl">
+            <option value="treasure_1994">✨ Treasure 1994 原版质感（推荐：绿/洋红/纯底 2px 去溢色 + 10+2 锁色 + 彩边 + 去噪点）</option>
+            <option value="ai_concept">🎨 AI 概念图快速抠底（自动去绿/纯色底 + ≤56t）</option>
+            <option value="standard">📐 标准像素导入（已画好的 MD 像素画原样导入）</option>
+          </select>
+        </label>
+        <label class="chk-inline"><input type="checkbox" id="impAiPreset" checked hidden /> <input type="checkbox" id="impStripGreen" /> 额外扣除纯绿幕背景 (#00FF00)</label>
         <label class="chk-inline"><input type="checkbox" id="impAutoFit" checked /> 自动缩放至 MD 比例并保证 ≤56 Tiles 安全上限</label>
       </div>
       <div class="modal-actions">
@@ -813,21 +1114,102 @@
     </div>
   </div>
 
-  <!-- MODAL: AI AGENT QUICK-START PROMPT PREVIEW -->
+  <!-- MODAL: UNIFIED AI CO-CREATION TASK & PROMPT CONFIGURATOR (yyh-studio-task/1) -->
   <div id="modalAgentPrompt" class="modal-backdrop hidden">
-    <div class="modal-card modal-wide">
-      <h3 id="agentPromptModalTitle">🤖 角色工坊 · AI Agent 快速启动提示词</h3>
-      <p class="muted-text" style="margin-top:0">复制下方提示词发给你的 AI Agent（Codex / Claude Code / Antigravity / Cursor 等），末尾可直接补充你的角色设定、画风、声线或技能想法。</p>
-      <div class="apm-tabs" id="agentPromptModalTabs">
-        <button type="button" class="btn btn-xs btn-secondary active" data-modal-preset="original">✨ 原创角色全流程</button>
-        <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="vanilla">⚔️ 原版技能魔改</button>
-        <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="skill_forge">🧩 Skill-Forge 68000</button>
-        <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="section" id="btnModalPresetSection">🎯 当前板块</button>
+    <div class="modal-card modal-prompt-config">
+      <div class="pc-header">
+        <h3 id="agentPromptModalTitle">🧭 共创任务与提示词配置器</h3>
+        <span class="muted-xs">按你的具体目标、保留项与当前焦点生成任务，绝不强塞未勾选的模板或机制。</span>
       </div>
-      <textarea id="txtAgentPromptModal" class="input-ctrl mono agent-prompt-textarea" rows="15"></textarea>
+
+      <div class="pc-grid">
+        <div class="pc-row">
+          <div class="pc-label">① 本轮路线</div>
+          <div class="apm-tabs" id="agentPromptModalTabs">
+            <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="vanilla_tuning">⚖️ 原版改一招 (0画图)</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="vanilla">⚔️ 原版加新招</button>
+            <button type="button" class="btn btn-xs btn-secondary active" data-modal-preset="original">🔥 从零原创角色</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="hd_skin">✨ 高清换皮 / 换装</button>
+            <button type="button" class="btn btn-xs btn-ghost" data-modal-preset="continue" id="btnModalPresetSection">🎯 继续当前修改</button>
+          </div>
+        </div>
+
+        <div class="pc-row" id="pcRowGenes">
+          <div class="pc-label">② 可选特色机制灵感（可 0 个全不选，完全按你写的目标走）</div>
+          <div class="pc-chips" id="pcGeneChips">
+            <button type="button" class="pc-chip" data-gene="steerable_dragon_absorb">🐉 遥控召唤+自吸收</button>
+            <button type="button" class="pc-chip" data-gene="kickable_stake_detonate">⚡ 可踢设置物+连锁引爆</button>
+            <button type="button" class="pc-chip" data-gene="true_parry_counter">⚔️ 弹刀当身+反波</button>
+            <button type="button" class="pc-chip" data-gene="orbit_body_bombs">💣 双弹绕身+近战爆破</button>
+            <button type="button" class="pc-chip" data-gene="decoy_lane_switch">👥 残影射弹+换线</button>
+            <button type="button" class="pc-chip" data-gene="overcharge_beam">🔵 蓄力破防对波</button>
+            <button type="button" class="pc-chip" data-gene="time_stop_setup">⏱️ 时停自由布局</button>
+          </div>
+        </div>
+
+        <div class="pc-row pc-row-3col">
+          <label class="mini-field">
+            <span>③ 协作方式（自动按能力适配）</span>
+            <select id="pcAiEnv" class="input-xs">
+              <option value="local">🤖 本地 Agent（直连工坊接口）</option>
+              <option value="local_no_image">🎨 本地 Agent 无生图（仅需画图时输出接力单）</option>
+              <option value="web_chat">💬 纯网页聊天 AI（输出纯界面步骤与核对清单）</option>
+            </select>
+          </label>
+          <label class="mini-field" id="pcPhysiqueWrap">
+            <span>体型参考（仅原创可选）</span>
+            <select id="pcPhysique" class="input-xs">
+              <option value="">不限 / 按方案定</option>
+              <option value="kuwabara">均衡武斗 (~71px)</option>
+              <option value="yusuke">灵巧敏捷 (~63px)</option>
+              <option value="sensui">修长优雅 (~80px)</option>
+              <option value="toguro">魁梧力量 (~84px)</option>
+            </select>
+          </label>
+          <label class="mini-field" id="pcVoiceWrap">
+            <span>配音安排（可选）</span>
+            <select id="pcVoicePlan" class="input-xs">
+              <option value="none">暂不处理 / 保留原样</option>
+              <option value="tts_or_synth">🎙️ AI 语音合成或内置合成</option>
+              <option value="mic_self">🎤 我自己用麦克风录制</option>
+              <option value="synth_only">🎹 先用内置合成跑通</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="pc-row">
+          <label class="mini-field">
+            <span>④ 这一轮具体想改什么（最高优先级）</span>
+            <input id="pcIdeaInput" class="input-ctrl" placeholder="例如：只缩短重拳收招两帧，保留其他原版招式" />
+          </label>
+        </div>
+        <div class="pc-row">
+          <label class="mini-field">
+            <span>哪些地方明确不要动（可选）</span>
+            <input id="pcPreserveInput" class="input-ctrl" placeholder="例如：其他招式、物理参数、音效保持原样" />
+          </label>
+        </div>
+      </div>
+
+      <textarea id="txtAgentPromptModal" class="input-ctrl mono agent-prompt-textarea" rows="11"></textarea>
       <div class="modal-actions">
         <button id="btnCloseAgentPrompt" class="btn btn-ghost">关闭</button>
-        <button id="btnCopyAgentPromptModal" class="btn btn-primary">📋 一键复制提示词</button>
+        <button id="btnCopyAgentPromptModal" class="btn btn-primary">📋 复制任务给 Agent</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SAVE CONFLICT RESOLUTION (HTTP 409) -->
+  <div id="modalSaveConflict" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <h3>⚠️ 保存冲突：同一字段已被磁盘/Agent 改动</h3>
+      <p class="muted-text" id="conflictSummaryText">你当前界面与磁盘最新版本修改了同一处字段，系统已拦截写入，既未覆盖磁盘也未丢失你的草稿。</p>
+      <div id="conflictList" class="conflict-list"></div>
+      <div class="modal-actions">
+        <button type="button" id="btnConflictCancel" class="btn btn-ghost">取消（保留我的界面草稿）</button>
+        <button type="button" id="btnConflictUseServer" class="btn btn-secondary">采用磁盘版本</button>
+        <button type="button" id="btnConflictSaveCopy" class="btn btn-secondary">另存为副本</button>
+        <button type="button" id="btnConflictUseMine" class="btn btn-primary">用我的版本覆盖磁盘</button>
       </div>
     </div>
   </div>

@@ -147,6 +147,9 @@ def _compliance_scan_dist(dist_dir: Path) -> list[str]:
             or low.startswith("hd_studio/projects/")
             or low.startswith("stage_studio/projects/")
             or low.startswith("online_server/data/")
+            or "/.studio_meta/" in f"/{low}"
+            or low.endswith("/.studio_write.lock")
+            or low == ".studio_write.lock"
         ):
             violations.append(f"Local project or private runtime data should not ship in dist: {rel}")
         if "kof_terry" in low:
@@ -191,7 +194,7 @@ def _collect_managed_files(dist_dir: Path, large_threshold_bytes: int) -> tuple[
         parts = rel.split("/")
         if parts[0].lower() in SKIP_DIST_TOP_DIRS:
             continue
-        if any(seg.lower() == "__pycache__" for seg in parts) or rel.lower().endswith(".pyc"):
+        if any(seg.lower() in ("__pycache__", ".studio_meta") for seg in parts) or rel.lower().endswith((".pyc", ".studio_write.lock")):
             continue
         if rel.lower() in updater.PROTECTED_USER_FILES:
             continue

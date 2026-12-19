@@ -26,19 +26,23 @@ Use this skill whenever the user wants to create, remix, visually inspect, OpenG
 3. **Art & Seamless Processing (Optional Custom Art)**:
    - Upload custom `plane_b` / `plane_a` via `api.upload_layer(pid, "plane_b", path, make_seamless=True)` and `api.upload_layer(pid, "plane_a", path, strip_sky="auto", make_seamless=True)`.
    - Use `api.process_layer(pid, "plane_b", "seamless")` or `api.process_layer(pid, "plane_a", "strip_sky")` to eliminate wrap seams or sky halo.
-4. **Configure Shaders, Weather, Arena Physics & Terrain Gimmicks**:
-   Call `api.update_config(pid, { "visual": {...}, "rules": {...}, "gimmicks": [...] })`:
+4. **Optional Shaders, Weather, Arena Physics & Terrain Gimmicks** (ALL optional — do NOT force gimmicks or custom BGM on visual-only stages!):
+   Call `api.update_config(pid, { "visual": {...}, "rules": {...}, "gimmicks": [...] })` only for what the player requested:
    - **9 Weather Shaders**: `none`, `embers`, `rain`, `snow`, `petals`, `spirit_orbs`, `lightning`, `sandstorm`, `matrix_rain`.
    - **Arena Rules**: `lane_mode` (`dual` / `single_front` / `single_back`), `gravity_scale` (`0.45..1.85`), `wind_force` (`-3.5..3.5`), `spirit_regen`, `hp_regen`, `start_sp_pct` (`0..100`), `red_hp_mode`, `arena_left_pct` / `arena_right_pct`.
-   - **8 Interactive Terrain Gimmicks** (up to 8 per stage): `spirit_well`, `heal_zone`, `hazard_burn`, `jump_pad`, `lightning_strike`, `speed_wind`, `ice_slide`, `power_altar`.
+   - **8 Interactive Terrain Gimmicks** (0..8 per stage): `spirit_well`, `heal_zone`, `hazard_burn`, `jump_pad`, `lightning_strike`, `speed_wind`, `ice_slide`, `power_altar`.
 5. **Optional Looping WAV BGM**:
-   - `api.generate_bgm(pid)` (procedural 16-bit 44.1kHz stereo loop) or `api.upload_bgm(pid, wav_path, bgm_mode="mix")`.
-6. **Pass 5-Dimension Audit (`>= 85/100`)**:
-   - `aud = api.audit(pid)` → verify `aud["ok"]` and `aud["score"] >= 85`.
-7. **Real Headless OpenGL 3.3 Combat Verification**:
+   - `api.generate_bgm(pid)` or `api.upload_bgm(pid, wav_path, bgm_mode="mix")`. Note: custom BGM remains `"pending_human_listen"` until actually auditioned.
+6. **Pass Visual & Technical Audit**:
+   - `aud = api.audit(pid)` → check `visual_checks` (`seam`, `footing`, `occlusion`, `readability`) and `aud["score"] >= 85`.
+7. **Real Headless OpenGL 3.3 Combat Verification (Honest Per-Gimmick Gate)**:
    - `res = api.playtest(pid, p1_slug="yusuke", p2_slug="toguro", headless=True, headless_frames=365, inspector=True)`.
-   - Verify `res["ok"]`, `res["verify"]["custom_stage"]["tex_b"] is True`, `tex_a is True`, and if gimmicks are enabled, `triggers > 0`!
-   - Visually inspect `res["screenshot"]` with `read_file` to confirm fighters stand naturally on the floor, HUD is readable, weather & terrain zones render crisply, and zero clipping/seams exist.
-8. **Export & Install to Launcher MOD Hub**:
-   - `api.install_to_launcher(pid, enable=True, select_in_launcher=True)` installs to `stage_mods/<pid>.yyhstage` so it immediately appears in **Mods Hub → 🏯 地图 Mod** and the main **对战场地** selector!
+   - Verify `res["verify"]["custom_stage"]["tex_b"] is True` and `tex_a is True`, and visually inspect `res["screenshot"]` with `read_file` for footing on both lanes, HUD/projectile readability, and seamless edges.
+   - Check `res["gimmick_verification"]`:
+     - `0` enabled gimmicks → `status == "not_applicable"` (visual-only stage passes when visual/texture checks pass).
+     - `1` enabled gimmick → `triggers > 0` proves pass.
+     - `>1` enabled gimmicks → aggregate `total_triggers` alone yields `status == "inconclusive"` ("有触发，单项未确认"); verify each enabled gimmick individually before marking all gimmicks verified!
+8. **Export & Optional Install to Launcher MOD Hub**:
+   - Save a snapshot before major edits (`POST /api/v1/projects/{pid}/snapshots`).
+   - `api.install_to_launcher(pid, enable=True, select_in_launcher=False)` installs to `stage_mods/<pid>.yyhstage` without hijacking the player's currently selected stage until confirmed!
    - Players can press **`Ctrl+F7`** in-game to hot-reload stage changes and **`Ctrl+F8`** to view live gimmick trigger counts.

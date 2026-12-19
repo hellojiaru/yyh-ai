@@ -9,9 +9,9 @@ Load this reference during **Phase 6 (Acceptance, Installation & Delivery)** or 
 | Stage | Required Actions | Required Evidence Artifacts |
 | :--- | :--- | :--- |
 | **1. Static Studio Gate** | Check all 117 slot bindings, zero leftover template frames, 4P palettes, VDP tile budgets (`<=56t` rec / `<=4096t` bank). Run `quality-audit` (recommended `>=85`, `0` hard errors), `validate` (`0` errors), `lint_skills` (`0` errors), and `verify-mod` (`zero_rom_modified_on_disk: true`). | Studio audit/validate/linter reports, full `contact_sheet.png`, and hitbox-overlaid animation strips (`#0, #6, #19, #128, #130, #160, #164, #170`). |
-| **2. Clean-Savestate Scenario Matrix** | Reload a clean savestate before every test (`run_bizhawk_test`). Test movement, guard, throw (`#184`), lane switch (`#15`), hit reactions, all 7 specials, and all 8 Z80 voice tracks across L/R facing, front/back lanes, corners, spacing, hit & failure branches; spot-check against different opponent heights/stances. | 49-action coverage table, per-move HP/SP & damage frames, key displacements, Z80 DPCM trigger logs, and real MD screenshots. Explicitly tag any isolated-playback entries. |
-| **3. Continuous Intro-to-Results Duel** | Record a full uninterrupted match in the target environment using real inputs from round intro to match settlement (with Dual-Mod same-screen testing when applicable). Verify HUD/SP bar colors, 7 specials, dual ultimates, voice/FX coexistence, and post-match stability. Rare states may be appended after settlement. | Video with **raw game audio track** + optional timestamps for specials/supers. Log exact ROM version/CRC32, test scenario, character version, and `.yyhchar` SHA-256 hash. |
-| **4. Target Reload & Delivery** | Export `.yyhchar` via Studio API. If installation is requested, install via Studio API, reload from the **actual target launcher entry**, and verify the installed package matches the verified build. Confirm license rights for every original/third-party asset before public sharing. | Final `.yyhchar` package, updated 7-move command sheet, match video, concise acceptance summary, and explicit list of **untested routes & known limitations**. |
+| **2. Clean-Savestate Scenario Matrix** | Reload a clean savestate before every test (`run_bizhawk_test` or pure-RAM `native_libretro`). Test movement, guard, walk-and-throw (`#5` → `#184`), lane switch (`#15`), hit reactions, all **enabled** specials (plus prerequisite/control branches), and voice tracks across L/R facing, front/back lanes, corners, spacing, hit & failure branches. If runtime cannot execute, NEVER claim `ok=True`. | 49-action coverage table, per-move HP/SP & damage frames, earliest guardable/actionable frame, key displacements, Z80 DPCM logs (when BizHawk runs), and real MD screenshots. Explicitly tag any isolated-playback or inconclusive entries. |
+| **3. Continuous Intro-to-Results Duel & Player Playtest** | Record a match or let the player playtest in the target environment. Verify HUD/SP bar colors, enabled specials, voice/FX coexistence, and post-match stability; collect player feedback for Round-2 refinement (keep snapshots for 1-click rollback). | Video or playtest notes + before/after frame comparison. Log exact ROM version/CRC32, test scenario, character revision, and `.yyhchar` SHA-256 hash. |
+| **4. Separated Export / Playtest Install / Activation** | Export `.yyhchar` via Studio API; install for playtest (`activate=False`) with exact matching SHA-256; activate (`activate=True`) ONLY when the player confirms. Confirm license rights for every original/third-party asset before public sharing. | Final `.yyhchar` package, updated enabled-move command sheet, honest 5-dimension acceptance summary, and explicit list of **untested routes & known limitations**. |
 
 ---
 
@@ -19,7 +19,7 @@ Load this reference during **Phase 6 (Acceptance, Installation & Delivery)** or 
 
 Evaluate finished characters in three layers:
 1. **Asset & Action Completeness** — zero template residue, intact 117-slot coverage, consistent proportions, readable HUD, valid tile/voice budgets.
-2. **Mechanical Correctness** — every normal, lane switch, throw, 7 specials, ultimate hit-arc, and 8 voice tracks behave as designed across hit/whiff/block/corner/cross-lane branches.
+2. **Mechanical Correctness** — every normal, lane switch, walk-and-throw (`#5`→`#184`), enabled specials, ultimate hit-arc, and voice tracks behave as designed across hit/whiff/block/corner/cross-lane branches.
 3. **Play Feel & Polish** — rhythm, responsiveness, audio mix clarity, and visual impact. Note that high audit scores, dual-super showcase hits, and 8-track playback validate build readiness; long-term matchup balance across the full roster and subjective voice taste still benefit from human playtesting.
 
 ---
@@ -38,7 +38,7 @@ Whenever the environment lacks a plugin, image/voice generator, audio-listening 
   - [ ] / [x] Clean-Savestate Scenario Matrix: `<N>/49` live-triggered, `<M>/49` isolated-playback, `<K>` intentionally unused
   - [ ] / [x] Continuous Intro-to-Results Duel + Raw Audio Track: `<video path or reason skipped>`
   - [ ] / [x] Target Launcher Reload Verification: `<verified / not requested / blocked>`
-- **7-Special Command Sheet**: (sync with final `cmd_motion` + `cmd_button` + SP/HP gates)
+- **Enabled-Move Command Sheet**: (sync with final `cmd_motion` + `cmd_button` + SP/HP gates; list disabled slots honestly)
 - **Explicit Gaps / Untested Paths / Known Limits**:
   - e.g., Audio audition pending human review of attached DPCM comparison clips
   - e.g., Matchup testing limited to `<opponents>`; full 11-fighter roster balance untested

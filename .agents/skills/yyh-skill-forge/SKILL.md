@@ -11,9 +11,9 @@ description: >-
   for either Vanilla Fighter Skill Mods (Hybrid/Replace) or Original Custom Characters.
 ---
 
-# YYH Skill-Forge (v2.0) — Programmable 68000 Combat Mechanics Guide
+# YYH Skill-Forge (v2.1) — Programmable 68000 Combat Mechanics Guide
 
-This skill teaches AI Agents how to author **hardcore, 100% zero-ROM-asset 68000 combat mechanics** in *Yu Yu Hakusho: Makyou Toitsusen* using Character Studio's **Skill-Forge Primitive Compiler** (`character_studio/skill_forge.py`), REST API, Python SDK (`StudioClient.local()`), and Headless BizHawk Harness (`run_bizhawk_test`).
+This skill teaches AI Agents how to author **hardcore, 100% zero-ROM-asset 68000 combat mechanics** in *Yu Yu Hakusho: Makyou Toitsusen* using Character Studio v2.1's **Skill-Forge Primitive Compiler** (`character_studio/skill_forge.py` — **11 Condition Gates, 18 Action Primitives, 14 Built-in Presets, 6 Hardware Linter Traps**), REST API, Python SDK (`StudioClient.local()`), and Headless BizHawk Harness (`run_bizhawk_test` / `auto_acceptance`).
 
 - Creating a **brand-new Original Fighter** end-to-end? Also read `.agents/skills/yyh-character-creator/SKILL.md`.
 - Overhauling an **Official 1994 Vanilla Fighter** end-to-end? Also read `.agents/skills/yyh-vanilla-fighter-mod/SKILL.md`.
@@ -59,60 +59,73 @@ A `custom_script` contains up to **16 ordered `rules`**, each with a `when` cond
 | `at_kf` | `kf` (0..63), `tick` (0..63, default 0) | Fires on an exact animation keyframe & sub-tick |
 | `kf_range` | `min_kf`, `max_kf`, `every_n?` (1..32) | Fires throughout keyframes `[min_kf..max_kf]` (optionally every N frames) |
 | `on_hit_confirm` | — | Melee/rush attack connected (`$89` bit 0) |
+| `on_clean_hit` | `kf`, `include_launch?` | Attack at keyframe `kf` landed cleanly (victim in hurt reaction, excludes guard!) |
 | `on_guard_or_hit` | — | Attack connected or blocked (`$89` bit 0 or 3) |
-| `on_got_hit` | — | Caster struck during stance (`$89` bit 2 — Counter Stance core!) |
+| `on_got_hit` | — | Caster struck during `$A300` parry/counter stance (`$89` bit 2 — Counter Stance core!) |
 | `on_button_press` | `buttons`: `"A"\|"B"\|"C"\|"A_OR_B"\|"ANY"` | Newly pressed button edge (`$72`) |
 | `on_dir_held` | `dir`: `"U"\|"D"\|"L"\|"R"\|"F"\|"B"` | Held D-pad (`$71`); `F`/`B` auto-flip with facing `$61` |
 | `on_flag` | `flag` (0..7), `value` (`1\|0`) | Tests bit `flag` in `$4D(a5)` |
 
 Any `when` object may also set `"once_flag": 0..7` so the rule executes at most once per cast.
 
-### 2.2 All 12 Composable 68000 Action Primitives (`actions[].op`)
+### 2.2 All 18 Composable 68000 Action Primitives (`actions[].op`)
 
 1. **`reflect_projectiles`** — Spirit Mirror Reflector (`灵光镜反冲`):
    - Params: `front_range` (8..160, default 62), `back_range` (0..120, default 24), `range_y` (16..160, default 68), `speed_boost` (`"1.0x"\|"1.25x"\|"1.5x"\|"2.0x"`), `negate_vy` (bool), `sp_gain` (0..223), `flash` (bool, triggers native `$01FDBE` spark), `set_flag` (0..7 or null).
-   - Scans all 12 fighter sub-object slots; reverses any moving enemy projectile on the same lane, transfers `$6E`/`$70` ownership, flips `$61`, resets `$94=0xFFFFFFFF`, clears `$89` on projectile & hit-bit on caster.
-2. **`spawn_projectile`** — Custom or Authentic 1994 ROM Projectile:
-   - Params: `dx`, `dy`, `vx`, `vy`, `slot` (`1\|2\|3\|"auto"`), `fx_source` (`"custom"\|"rom_native"`), `rom_fx_anim` (0..35: `0..7`=Rei-Gun Lv1..8, `8`=Spirit Wave pellet, `10`=Kurama Rose, `11`=Rose Petal, `12`=Dimension Sword, `13`=Shuriken, `16`=Black Dragon Head, `20/21/22`=Sensui Red Sphere Light/Mid/Heavy, `25`=Sacred Sphere, `33..35`=Chu Demon Orb Lv1..3), `cram_line` (`1\|2\|3`), `gravity` (-2.0..2.0), `homing_y` (0.0..1.5), `pierce` (bool), `die_on_anim_end` (bool).
-   - **Disjoint VRAM Guarantee**: Slots `1 / 2 / 3` automatically use disjoint VRAM tile bases `0x0040 / 0x0058 / 0x0070` (24 tiles each), so up to 3 simultaneous projectiles render with ZERO tile corruption!
-3. **`spawn_fx_burst`** — One-shot FX or Native Particle:
-   - Params: `kind` (`"custom_burst"\|"hit_spark"\|"dash_dust"\|"ground_dust"\|"black_flame"`), `dx`, `dy`, `slot` (1..3).
-4. **`time_stop_enemies`** — Full-Screen Enemy Time-Stop (Itsuki `State 0x3D`):
-   - Params: `frames` (1..255). Writes `$69(a1) = frames` to all active enemies.
-5. **`counter_strike`** — Counter Stance Reaction (Sensui `State 0x2E`):
-   - Params: `refund_hp` (0..120), `freeze_enemy` (0..255), `clear_hit_flags` (bool).
-6. **`set_velocity`** — Instant Velocity / Dash / Rise:
-   - Params: `vx`, `vy`, `mode` (`"set"\|"add"`), `apply_now` (bool). Facing-aware with safe X/ground clamping.
-7. **`steer_velocity`** — Live D-pad Steered Movement (Elder Toguro `0x3E` / Jin `0x38`):
+2. **`spawn_projectile`** — Custom / ROM Projectile, **D-pad Steerable Summon + Self-Absorb**, OR **Kickable Setup Prop**:
+   - Core params: `dx`, `dy`, `vx`, `vy`, `slot` (`1\|2\|3\|"auto"`), `fx_source` (`"custom"\|"rom_native"`), `rom_fx_anim` (0..35), `cram_line` (`1\|2\|3`), `gravity` (-2.0..2.0), `homing_y` (0.0..1.5), `pierce` (bool), `die_on_anim_end` (bool), `arm_frames` (telegraph frames before eruption), `burst_on_hit`, `burst_on_ground`, `finisher`.
+   - **v2.1 Treasure-Grade Steerable & Self-Absorb params**: `steer_mode` (`"none"\|"vertical"\|"4way"`), `steer_accel`, `max_speed`, `multi_hit_interval` (e.g. `7` frames for piercing multi-bite), `lifetime` (e.g. `150` frames), `trail_spark` (bool), `self_absorb` (bool — steering your summon back into yourself grants `+36 HP`, `+60 SP`, and 240f super-armor + `2.0×` live attack multiplier!).
+   - **v2.1 Self-Interactable Kickable Prop params**: `kickable` (bool — lets caster strike/slash their own floating stake/orb with ANY attack to launch at `↑/N/↓` 3 angles + `+12 SP`!), `kick_vx` (default `8.5`).
+   - **Disjoint VRAM Guarantee**: Slots `1 / 2 / 3` use disjoint VRAM tile bases `0x0040 / 0x0058 / 0x0070` (24 tiles each).
+3. **`detonate_stakes`** *(v2.1)* — Chain-Detonate All Active `kickable` Props:
+   - Params: `fx_mode` (`"sky_pillar"\|"impact_burst"\|"homing_bolt"`), `launch_vx`, `homing_y`, `sound` (`"explosion"`), `shake_frames`, `shake_amp`, `set_flag` (0..7 — lets empty-field fallback trigger if no stakes were active!).
+4. **`spawn_fx_burst`** — One-shot FX or Native Particle:
+   - Params: `kind` (`"custom_burst"\|"skill_sprite"\|"bomb_wave"\|"super_impact"\|"hit_spark"\|"dash_dust"\|"ground_dust"\|"black_flame"`), `dx`, `dy`, `slot` (1..3), `sound` (`"explosion"`), `sound_delay`.
+5. **`camera_shake`** *(v2.1)* — Impact Screen Shake:
+   - Params: `frames`, `amplitude` (retains longer active shake automatically).
+6. **`time_stop_enemies`** — Full-Screen Enemy Time-Stop (Itsuki `State 0x3D`):
+   - Params: `frames` (1..255). Writes `$69(a1) = frames` to all active enemies. Pair with `end_move` to hand full free movement back to the caster during stopped time!
+7. **`counter_strike`** — Authentic `$A300` Counter Stance Reaction (Sensui `State 0x2E`):
+   - Params: `refund_hp` (0..120), `freeze_enemy` (0..255), `clear_hit_flags` (bool). **MUST** have a non-empty `guard_boxes` layer on the stance's active hitbox (auto-added when installing via `/skills/{slot}/script` with `auto_guard_box=True`!).
+8. **`set_velocity`** — Instant Velocity / Dash / Rise:
+   - Params: `vx`, `vy`, `mode` (`"set"\|"add"`), `apply_now` (bool).
+9. **`steer_velocity`** — Live D-pad Steered Caster Movement (Elder Toguro `0x3E` / Jin `0x38`):
    - Params: `speed_x`, `speed_y`, `allow_x`, `allow_y`.
-8. **`teleport`** — Instant Warp (Itsuki `0x3A` / Elder Toguro `0x3F`):
-   - Params: `mode` (`"behind_enemy"\|"front_of_enemy"\|"forward"\|"back"`), `dist` (8..220), `auto_face` (bool).
-9. **`spawn_clone_decoy`** — 1:1 Phantom Clone Decoy / Delayed Archer:
-   - Params: `dx`, `dy`, `vx`, `vy`, `delay` (4..60), `slot` (`1\|2`), `action` (`"vanish"\|"fire"`), `fire_vx`, `fire_vy`.
-10. **`modify_vitals`** — HP / SP / Spirit-Drain Adjustment:
-    - Params: `self_hp` (-223..223), `self_sp` (-223..223), `enemy_sp` (-223..223).
-11. **`buff_aura`** — Absorption-Style Armor & Attack Boost:
-    - Params: `set_armor` (bool -> `$64` bit 4), `atk_mult` (`1\|2` -> `$65 << 1`), `black_flame` (bool).
-12. **`hold_charge_beam`** (alias `overcharge_spirit_gun`) — Hold-to-Charge Multi-Tier Guard-Grinding & Beam-Clash Beam:
-    - Holds while button stays pressed, draining SP across visual charge tiers (including 4-quadrant mirrored giant spheres), fires a staggered rapid volley on short tap OR a massive sustained guard-grinding beam on full charge that enters a live bidirectional beam-clash against an enemy super!
-13. **Flow Control Ops**:
-    - `play_voice` (`voice_slot` 0..7) — **NOTE**: place on `at_kf(0, tick=1)` rather than `on_enter` if the same frame triggers `spawn_fx_burst` (avoids `$A030` Z80 SFX clobber)!
-    - `jump_kf` (`kf` 0..63) — mash-extension, hit-confirm loops, reflect counter poses
-    - `set_anim` (`anim_id` 0..190) — mid-move animation chaining
-    - `set_flag` (`flag` 0..7, `value` `0\|1`)
-    - `lane_shift` (`delta` -32..32 -> Z-depth `$26`)
-    - `end_move` — cleanly returns fighter to neutral (`$18440`)
+10. **`teleport`** — Instant Warp (`"behind_enemy"\|"front_of_enemy"\|"forward"\|"back"`, `dist`, `auto_face`).
+11. **`spawn_clone_decoy`** — 1:1 Phantom Clone Decoy / Delayed Archer (`dx`, `dy`, `vx`, `vy`, `delay`, `slot`, `action`: `"vanish"\|"fire"`, `fire_vx`, `fire_vy`).
+12. **`modify_vitals`** — HP / SP / Spirit-Drain (`self_hp`, `self_sp`, `enemy_sp`).
+13. **`buff_aura`** — Absorption-Style Armor & Attack Boost (`set_armor`, `atk_mult`: `1\|2`, `black_flame`).
+14. **`equip_body_bombs`** *(v2.1)* — Depth-Sorted Orbiting Body Bombs (Karasu Signature):
+    - Params: `bonus_damage`, `charges` (`1..2`), `orbit_style` (`"spiked"\|"spiked_depth"`), `launch_on_hit` (bool), `impact_style` (`"dark_blast"`).
+15. **`switch_lane`** *(v2.1)* — Authentic Dual-Lane Hop (`#15`):
+    - Cleanly exits ground script into native lane switch while leaving already-spawned decoys/stakes on the original lane!
+16. **`overcharge_spirit_gun`** (alias `hold_charge_beam`) — Hold-to-Charge Multi-Tier Guard-Grinding & Beam-Clash Beam.
+17. **`nine_dragons_barrage`** *(v2.1)* — Phase-2 Multi-Dragon Homing Barrage (`dragon_count`, `stagger_frames`, `damage_per_dragon`, `chip_per_dragon`, `consume_phase2`, `cram_line`).
+18. **Flow Control Ops**:
+    - `play_voice` (`voice_slot` 0..7) — place on `at_kf(0, tick=1)` to avoid `$A030` Z80 SFX clobber.
+    - `jump_kf` (`kf`), `set_anim` (`anim_id`), `set_flag` (`flag`, `value`), `lane_shift` (`delta`), `end_move`.
 
 ---
 
-## 3. Built-in Zero-Asset Presets (`SKILL_FORGE_PRESETS`)
+## 3. All 14 Built-in Zero-Asset Presets (`SKILL_FORGE_PRESETS`)
 
-- `spirit_mirror_reflect` — Genkai Spirit Mirror Reflect (`632 + A/B`, 1.5x reflection + spark + +20 SP)
+**Signature Rule-Breaking Archetypes (v2.1 — Recommended for Original Fighters!):**
+- `steerable_dragon_absorb` — **4-Way D-pad Steerable Summon + Self-Absorb `2×` ATK Armor Awakening** (`626 + A`, Red-HP Super)
+- `kickable_stake_setup` — **3-Distance Floating Kickable Setup Stakes** (`236 + B`, hold `←/N/→`, strike with any move to launch at 3 angles!)
+- `stake_chain_detonate` — **Chain-Detonate All Active Stakes into Sky Pillars** (`22 + B`, empty-field telegraph fallback!)
+- `true_parry_counter` — **Authentic `$A300` Melee Parry (0 dmg + 32f freeze + warp behind) + `1.5×` Projectile Reflect** (`632 + A`)
+- `orbit_body_bombs` — **Depth-Sorted Orbiting Body Bombs + Melee Blast Launch** (`22 + A`, replaces generic heal!)
+- `decoy_lane_switch` — **Delayed-Fire 1:1 Phantom Decoy + Native Lane Switch** (`22 + C`)
+
+**Classic Vanilla-Inspired Presets:**
+- `spirit_mirror_reflect` — Genkai Spirit Mirror Reflect (`632 + A/B`, `1.5×` reflection + `+20 SP`)
 - `dual_reigun` — Staggered 2-shot authentic CRAM Line 2 Rei-Gun (`626 + B`)
 - `mega_spirit_wave_9` — 3-wave × 3-way = 9-pellet wide-fan Spirit Wave (`226 + B`)
 - `counter_flash_stance` — Counter stance: HP refund + 28f freeze + warp behind + blast (`632 + C`)
 - `time_stop_barrage` — 90f full-screen time-stop + twin homing bolts (`2626 + A`)
-- `triple_red_sphere` — Sensui 3-Red-Ball Kick (`236 + A/B/C`, anim `#160`, 3 separated CRAM Line 1 Red Spheres `FX_ANIM #20/#21/#22`, 3-hit combo!)
+- `triple_red_sphere` — Sensui 3-Red-Ball Kick (`236 + A/B/C`, 3 separated CRAM Line 1 Red Spheres)
+- `overcharge_reigun_triple` — Tap 3-shot Rei-Gun / Hold Overcharge Giant Beam + Guard-Grind & Beam Clash (`236 + A/B/C`)
+- `nine_dragons_barrage` — Hiei Phase-2 9-Dragon Serpentine Homing Barrage (`2626 + A/B`)
 
 ---
 
@@ -169,15 +182,16 @@ Any `when` object may also set `"once_flag": 0..7` so the rule executes at most 
 
 ---
 
-## 5. Static Hardware Linter (`api.lint_skills`) & Battle-Tested 68000 Rules (v2.0)
+## 5. Static Hardware Linter (`api.lint_skills`) & Battle-Tested 68000 Rules (v2.1)
 
-Always run `lint = api.lint_skills(pid)` (and check `validate_skill_script(...)["lint_issues"]`)! Studio v2.0 automatically catches the **5 deadliest 1994 Mega Drive hardware traps** before you even boot BizHawk:
+Always run `lint = api.lint_skills(pid)` (and check `validate_skill_script(...)["lint_issues"]`)! Studio v2.1 automatically catches the **6 deadliest 1994 Mega Drive hardware traps** before you even boot BizHawk:
 
 1. **`ground_214_blocked` (ERROR)**: Under YYH's 4P free-turning engine, **`214` on a ground special is silently blocked** (pressing Back turns the fighter around before the quarter-circle finishes!). Use `632`, `22`, `236`, `226`, or `626` for ground specials (`214` works ONLY in the air!).
 2. **`on_enter_voice_sfx_clobber` (WARNING)**: Putting `play_voice` AND `spawn_fx_burst` both on `on_enter` lets the native SFX overwrite Z80 `$A030` and mute your voice clip! Move `play_voice` to `at_kf(kf=0, tick=1)`.
 3. **`vram_slot_overlap` (WARNING)**: Slots `1 / 2 / 3` map to `0x0040 / 0x0058 / 0x0070` (24 tiles each). Oversized FX (`> 24t`, e.g. 48-tile sky pillars) placed in `slot=1` or `slot=2` can overwrite the next slot's VRAM tiles — put oversized FX in **`slot=3`** OR enable `slot_symmetry="h_mirror"` / `"hv_quad"`!
 4. **`hit_confirm_dx_too_far` (WARNING)**: Inside `on_hit_confirm`, spawning a projectile with `dx > 36` can spawn it BEHIND a point-blank opponent (`0 dmg`)! Keep `dx <= 28` for close-range hit-confirm follow-ups.
 5. **`at_kf_unreachable` / `at_kf_tick_unreachable` (ERROR)**: If keyframe `kf` exceeds the animation length or `tick >= kf["dur"]`, that rule will NEVER fire! Always inspect `api.get_animation(pid, anim_id)["keyframes"]` first.
+6. **`counter_missing_guard_box` (WARNING)** *(v2.1)*: An `on_got_hit` melee counter stance (`State 0x21`) requires a native `$A300` `guard_boxes` layer on its active hitbox (otherwise the opponent's attack forces the caster into hurtstun `#32` before `on_got_hit` fires!). Installing via `/skills/{slot}/script` with `auto_guard_box=True` (default) adds this automatically.
 
 **Additional 68000 Rules**:
 - **Stagger multi-projectile shots by 2–4 ticks & vary `(dx, dy, vx, vy)`**: Prevents overlapping sprites AND produces genuine multi-hit combos instead of collapsing into 1 hit-invuln window!

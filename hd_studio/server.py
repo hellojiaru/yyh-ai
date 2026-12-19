@@ -21,11 +21,15 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from . import STUDIO_DIR
 from .openapi_spec import build_agent_guide, build_openapi_spec
+from character_studio.task_engine import build_studio_task
 from .project_io import (
     add_fighter_to_project,
+    align_fighter_to_vanilla_geometry,
+    audit_fighter_vanilla_geometry,
     audit_project,
     batch_calibrate_fighter,
     batch_import_pose_images,
+    create_hd_snapshot,
     create_project,
     delete_fighter_portrait_hd,
     delete_pose_hd,
@@ -35,6 +39,7 @@ from .project_io import (
     export_yyhpack_bytes,
     generate_alt_color_skin_fighter,
     get_fighter_detail,
+    get_hd_review,
     get_portrait_hd_png,
     get_portrait_reference_png,
     get_pose_hd_png,
@@ -51,12 +56,15 @@ from .project_io import (
     import_stage_plane,
     install_project_to_launcher,
     launch_hd_playtest,
+    list_hd_snapshots,
     list_projects,
     process_pose_image,
     process_stage_plane,
     remove_fighter_from_project,
     render_fighter_contact_sheet,
     render_stage_guide_png,
+    restore_hd_snapshot,
+    update_hd_review,
     update_pose_calibration,
     update_project_meta,
 )
@@ -208,6 +216,26 @@ class HDStudioHandler(BaseHTTPRequestHandler):
             if rest == ["catalog"] and method == "GET":
                 self._send_json({"ok": True, **get_studio_catalog()})
                 return
+            if rest == ["task", "build"] and method == "POST":
+                body = self._read_json_body()
+                req = dict(body)
+                req.setdefault("studio", "hd")
+                req.setdefault("route", "hd_skin")
+                req.setdefault("studio_url", self._base_url())
+                proj_in = dict(req.get("project") or {})
+                pid_in = str(proj_in.get("id") or req.get("project_id") or "").strip()
+                if pid_in and not proj_in.get("revision"):
+                    try:
+                        det = get_project_detail(pid_in)
+                        meta = det.get("meta") or {}
+                        proj_in["id"] = pid_in
+                        proj_in.setdefault("name", meta.get("name_zh") or meta.get("name_en") or pid_in)
+                        proj_in["revision"] = det.get("revision", "")
+                    except Exception:
+                        pass
+                req["project"] = proj_in
+                self._send_json(build_studio_task(req))
+                return
             if len(rest) == 2 and rest[0] == "ref-silhouette" and method == "GET":
                 slug = rest[1][:-4] if rest[1].endswith(".png") else rest[1]
                 png, metrics = get_reference_silhouette_png(slug)
@@ -281,8 +309,32 @@ class HDStudioHandler(BaseHTTPRequestHandler):
                     return
 
                 if sub == ["audit"] and method == "GET":
-                    self._send_json(audit_project(pid))
+                    max_err = float((qs.get("max_px_err") or ["4.0"])[0])
+                    tmode = str((qs.get("target_mode") or ["auto"])[0])
+                    self._send_json(audit_project(pid, geometry_max_px_err=max_err, target_mode=tmode))
                     return
+
+                if sub == ["snapshots"]:
+                    if method == "GET":
+                        self._send_json({"ok": True, "snapshots": list_hd_snapshots(pid)})
+                        return
+                    if method == "POST":
+                        body = self._read_json_body()
+                        snap = create_hd_snapshot(pid, label=str(body.get("label") or ""), source=str(body.get("source") or "manual"))
+                        self._send_json({"ok": True, "snapshot": snap, "snapshots": list_hd_snapshots(pid)})
+                        return
+
+                if len(sub) == 3 and sub[0] == "snapshots" and sub[2] == "restore" and method == "POST":
+                    self._send_json(restore_hd_snapshot(pid, sub[1]))
+                    return
+
+                if sub == ["review"]:
+                    if method == "GET":
+                        self._send_json({"ok": True, "review": get_hd_review(pid)})
+                        return
+                    if method in ("POST", "PATCH"):
+                        self._send_json({"ok": True, "review": update_hd_review(pid, self._read_json_body())})
+                        return
 
                 if sub == ["diff"] and method == "GET":
                     self._send_json({"ok": True, **get_project_diff(pid)})
@@ -468,6 +520,25 @@ class HDStudioHandler(BaseHTTPRequestHandler):
                             val_scale=float(body["val_scale"]) if body.get("val_scale") is not None else None,
                             protect_skin=bool(body["protect_skin"]) if body.get("protect_skin") is not None else None,
                             protect_hair_gold=bool(body["protect_hair_gold"]) if body.get("protect_hair_gold") is not None else None,
+                        )
+                        self._send_json(rep)
+                        return
+
+                    if fsub == ["geometry-audit"] and method == "GET":
+                        max_err = float((qs.get("max_px_err") or ["4.0"])[0])
+                        tmode = str((qs.get("target_mode") or ["fighter_frames"])[0])
+                        self._send_json(audit_fighter_vanilla_geometry(pid, fkey, max_px_err=max_err, target_mode=tmode))
+                        return
+
+                    if fsub == ["align-vanilla-geometry"] and method == "POST":
+                        body = self._read_json_body()
+                        rep = align_fighter_to_vanilla_geometry(
+                            pid,
+                            fkey,
+                            pose_ids=body.get("pose_ids"),
+                            height_scale=float(body.get("height_scale", 1.0)),
+                            foot_y_bias=float(body.get("foot_y_bias", 0.0)),
+                            preserve_detached_fx_body=bool(body.get("preserve_detached_fx_body", True)),
                         )
                         self._send_json(rep)
                         return

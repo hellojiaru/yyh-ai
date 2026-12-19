@@ -45,6 +45,10 @@
     stageImgB: null,
     stageImgA: null,
     stageGuideImg: null,
+    // A4: Isolated per-project drafts + explicit unbound handoff tracking
+    pendingHandoff: null,
+    savedHandoffDraft: null,
+    projectDrafts: {},
   };
 
   const $ = (id) => document.getElementById(id);
@@ -260,11 +264,35 @@
           init_custom_fighters: custs,
           overwrite: false,
         });
+        const newPid = res.meta.id;
+        // A4: Bind pending handoff ONLY to the first matching project; isolate all subsequent / different-fighter projects!
+        const ph = state.pendingHandoff;
+        if (ph && !ph.boundPid) {
+          const refSlug = String(ph.source_reference?.slug || "").toLowerCase();
+          const hasAll = vans.includes("all");
+          const matchesFighter = !refSlug || hasAll || vans.includes(refSlug);
+          if (matchesFighter) {
+            state.projectDrafts[newPid] = {
+              goal: (ph.goal || "").trim(),
+              preserve: (ph.preserve || "").trim(),
+              agent_mode: ph.agent_mode || "local",
+              source_reference: ph.source_reference ? { ...ph.source_reference } : null,
+            };
+            ph.boundPid = newPid;
+          } else {
+            state.savedHandoffDraft = { ...ph };
+            state.pendingHandoff = null;
+            state.projectDrafts[newPid] = { goal: "", preserve: "", agent_mode: "local", source_reference: null };
+          }
+        } else {
+          // Subsequent project gets a clean isolated draft (NEVER inherits an earlier fighter's goal or source_reference!)
+          state.projectDrafts[newPid] = { goal: "", preserve: "", agent_mode: "local", source_reference: null };
+        }
         closeModal();
         state.catalog = await api("GET", "/api/v1/catalog");
         renderProjectSelector();
-        await selectProject(res.meta.id);
-        toast(`✅ 已创建高清包工程: ${res.meta.id}`);
+        await selectProject(newPid);
+        toast(`✅ 已创建高清包工程: ${newPid}`);
       } catch (err) {
         toast(err.message, "err");
         $("mCreate").disabled = false;
@@ -712,7 +740,7 @@
     await saveCurrentCalibration(false);
   });
 
-  // Mouse Wheel on Canvas -> scale draw_w/draw_h proportionally!
+  // Mouse Wheel on Canvas -> scale draw_w/draw_h proportionally (captures target pid/fkey/poseId safely!)
   poseCvs.addEventListener("wheel", (e) => {
     if (state.centerMode !== "align" || !currentPose() || !state.hdImg) return;
     e.preventDefault();
@@ -727,25 +755,45 @@
     $("inDrawW").value = p.draw_w;
     $("inDrawH").value = p.draw_h;
     drawPoseCanvas();
+    const cap = { pid: state.pid, fkey: state.fkey, poseId: p.pose_id, off_x: p.off_x, off_y: p.off_y, draw_w: p.draw_w, draw_h: p.draw_h };
     clearTimeout(poseCvs._wheelT);
-    poseCvs._wheelT = setTimeout(() => saveCurrentCalibration(false), 350);
+    poseCvs._wheelT = setTimeout(() => saveCalibrationCaptured(cap, false), 350);
   }, { passive: false });
+
+  async function saveCalibrationCaptured(cap, showToast = true) {
+    if (!cap || !cap.pid || !cap.fkey || !cap.poseId) return;
+    try {
+      const res = await api("PATCH", `/api/v1/projects/${encodeURIComponent(cap.pid)}/fighters/${encodeURIComponent(cap.fkey)}/poses/${encodeURIComponent(cap.poseId)}`, {
+        off_x: Number(cap.off_x),
+        off_y: Number(cap.off_y),
+        draw_w: Number(cap.draw_w),
+        draw_h: Number(cap.draw_h),
+      });
+      if (state.pid === cap.pid && state.fkey === cap.fkey) {
+        const cur = (state.fighter?.poses || []).find((x) => x.pose_id === cap.poseId);
+        if (cur) Object.assign(cur, res.pose);
+        renderPoseList();
+        if (showToast) toast("✅ 对齐参数已保存");
+        refreshAuditAndDiff();
+      }
+    } catch (err) {
+      if (state.pid === cap.pid) toast(err.message, "err");
+    }
+  }
 
   async function saveCurrentCalibration(showToast = true) {
     const p = currentPose();
     if (!p) return;
-    try {
-      const res = await api("PATCH", `/api/v1/projects/${encodeURIComponent(state.pid)}/fighters/${encodeURIComponent(state.fkey)}/poses/${encodeURIComponent(p.pose_id)}`, {
-        off_x: Number($("inOffX").value),
-        off_y: Number($("inOffY").value),
-        draw_w: Number($("inDrawW").value),
-        draw_h: Number($("inDrawH").value),
-      });
-      Object.assign(p, res.pose);
-      renderPoseList();
-      if (showToast) toast("✅ 对齐参数已保存");
-      refreshAuditAndDiff();
-    } catch (err) { toast(err.message, "err"); }
+    clearTimeout(poseCvs._wheelT);
+    return saveCalibrationCaptured({
+      pid: state.pid,
+      fkey: state.fkey,
+      poseId: p.pose_id,
+      off_x: Number($("inOffX").value),
+      off_y: Number($("inOffY").value),
+      draw_w: Number($("inDrawW").value),
+      draw_h: Number($("inDrawH").value),
+    }, showToast);
   }
 
   // ---------------- 60FPS ANIMATION SEQUENCE PLAYER ----------------
@@ -1054,6 +1102,27 @@
   }
 
   // ---------------- AUDIT, DIFF & PUBLISH ----------------
+  async function jumpToFirstIdlePoseAndUpload(fighterKey = "", poseId = "") {
+    const fBtn = document.querySelector('.dock-btn[data-tab="fighters"]');
+    if (fBtn) fBtn.click();
+    const fk = fighterKey || state.fkey || state.project?.fighters?.[0]?.fighter_key || "";
+    if (fk && fk !== state.fkey) {
+      await selectFighter(fk);
+    }
+    const poses = state.fighter?.poses || [];
+    const idlePose = (poseId && poses.find((p) => p.pose_id === poseId))
+      || poses.find((p) => /idle|待机/i.test(p.anim_label || "") || Number(p.rom_idx) === 1 || Number(p.rom_idx) === 0)
+      || poses[0];
+    if (idlePose) {
+      await selectPose(idlePose.pose_id);
+      toast(`🎯 已定位待机帧 ${idlePose.pose_id}，请选择或拖入你的第一张高清样图！`);
+    }
+    if ($("poseDropzone")) {
+      $("poseDropzone").scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    if ($("filePoseUpload")) $("filePoseUpload").click();
+  }
+
   async function refreshAuditAndDiff() {
     if (!state.pid) return;
     try {
@@ -1062,31 +1131,137 @@
         api("GET", `/api/v1/projects/${encodeURIComponent(state.pid)}/diff`),
       ]);
       const pill = $("auditPill");
-      pill.textContent = `🏅 质检 ${aud.score}/100 (${aud.grade})`;
-      pill.className = "audit-pill" + (aud.score >= 85 && aud.ok ? "" : (aud.score >= 70 && aud.ok ? " warn" : " bad"));
+      const st = aud.stats || {};
+      const ga = aud.geometry_audit || {};
+      const isNotStarted = aud.status === "not_started" || aud.score_applicable === false || (st.total_assets ?? 0) === 0;
+      const isPartial = aud.status === "partial_sample" || (aud.target_mode === "fighter_frames" && (st.hd_poses ?? 0) > 0 && (st.total_poses ?? 0) > 0 && st.hd_poses < st.total_poses);
 
-      const dims = [
-        ["资源覆盖率", aud.dimensions.coverage],
-        ["比例与脚底基线", aud.dimensions.alignment],
-        ["透明边/零白边", aud.dimensions.alpha_cleanliness],
-        ["GPU 图集与分辨率", aud.dimensions.gpu_budget],
-        ["合规与清单完整", aud.dimensions.compliance],
-      ];
-      $("auditSummaryBox").innerHTML = `
-        <div style="font-size:22px;font-weight:800;margin-bottom:10px">
-          总分 ${aud.score} / 100 <span class="badge-ver">${aud.grade} 级</span>
-        </div>
-        ${dims.map(([lbl, v]) => `
-          <div class="dim-row">
-            <span>${lbl}</span>
-            <div class="dim-track"><div class="dim-fill" style="width:${(v / 20) * 100}%"></div></div>
-            <span class="mono">${v}/20</span>
+      // Update Topbar Pill honestly (S03/S04: NEVER show 80/100 B when 0/97!)
+      if (isNotStarted) {
+        pill.textContent = `⏳ 未开始 (${st.hd_poses ?? 0}/${st.total_poses ?? 0} · 待首张样图)`;
+        pill.className = "audit-pill warn";
+      } else if (isPartial) {
+        pill.textContent = `${aud.ok ? "🧩" : "❌"} 局部样图 ${st.hd_poses}/${st.total_poses} (${aud.ok ? "已检通过" : "几何待修"})`;
+        pill.className = "audit-pill " + (aud.ok ? "warn" : "bad");
+      } else {
+        pill.textContent = `🏅 质检 ${aud.score}/100 (${aud.grade})`;
+        pill.className = "audit-pill" + (aud.score >= 85 && aud.ok ? "" : (aud.score >= 70 && aud.ok ? " warn" : " bad"));
+      }
+
+      // Update Starter Guide Banner on Fighters tab (S03)
+      const guideEl = $("hdStarterGuide");
+      if (guideEl) {
+        if (isNotStarted) {
+          guideEl.classList.remove("hidden");
+          guideEl.style.display = "flex";
+          if ($("hdStarterGuideText")) {
+            $("hdStarterGuideText").textContent =
+              `⏳ 未开始 (${st.hd_poses ?? 0}/${st.total_poses ?? 0}) · 等待第一张样图（空包不可导出，先选待机帧导入 1 张样图即可预览与校验）`;
+          }
+          if ($("btnHdGuidePickIdle")) {
+            $("btnHdGuidePickIdle").onclick = () => jumpToFirstIdlePoseAndUpload(aud.next_step?.fighter_key || "", aud.next_step?.pose_id || "");
+          }
+        } else {
+          guideEl.classList.add("hidden");
+          guideEl.style.display = "none";
+        }
+      }
+
+      // Render Audit Summary Box cleanly for not_started / partial_sample / portrait_only / full (S03/S04)
+      if (isNotStarted) {
+        $("auditSummaryBox").innerHTML = `
+          <div style="font-size:18px;font-weight:800;margin-bottom:8px;color:#fde68a;">
+            ⏳ 尚未开始评分 <span class="badge-ver">${st.hd_poses ?? 0}/${st.total_poses ?? 0} · 未开始</span>
           </div>
-        `).join("")}
-        <div class="muted-xs mt-8">总高清资源: ${aud.stats.total_assets} · 已修改帧: ${aud.stats.modified_poses} · 抽样平均白边率: ${aud.stats.avg_white_fringe_pct}%</div>
-        ${aud.hard_errors.length ? `<ul class="alert-list alert-err">${aud.hard_errors.map((x) => `<li>❌ ${x}</li>`).join("")}</ul>` : ""}
-        ${aud.warnings.length ? `<ul class="alert-list alert-warn">${aud.warnings.map((x) => `<li>⚠️ ${x}</li>`).join("")}</ul>` : `<div class="muted-xs mt-8" style="color:#6ee7b7">✅ 全部检查项通过，零警告！</div>`}
-      `;
+          <div class="muted-xs" style="margin-bottom:8px;padding:8px 10px;border-radius:6px;background:rgba(14,116,144,0.16);border:1px solid rgba(56,189,248,0.4);">
+            <div><strong>等待第一张样图：</strong>目前尚未导入任何高清帧、头像或舞台图层，暂不给出误导性总分。</div>
+            <div style="margin-top:6px;">
+              <button type="button" id="btnAuditJumpIdle" class="btn btn-xs btn-primary">🎨 定位待机帧并导入第一张样图</button>
+            </div>
+          </div>
+          <div class="muted-xs" style="margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.55);border:1px solid rgba(148,163,184,0.3);">
+            <strong>📐 原版几何专项检查：</strong> ℹ️ 暂无可检查的角色帧（已制作 0 / ${st.total_poses ?? 0} 帧，角色目标尚未通过）
+          </div>
+          ${(aud.hard_errors || []).length ? `<ul class="alert-list alert-err">${aud.hard_errors.map((x) => `<li>⛔ ${x}</li>`).join("")}</ul>` : ""}
+        `;
+        if ($("btnAuditJumpIdle")) {
+          $("btnAuditJumpIdle").onclick = () => jumpToFirstIdlePoseAndUpload(aud.next_step?.fighter_key || "", aud.next_step?.pose_id || "");
+        }
+      } else {
+        const dims = [
+          ["资源覆盖率", aud.dimensions.coverage ?? 0],
+          ["比例与脚底基线", aud.dimensions.alignment ?? 0],
+          ["透明边/零白边", aud.dimensions.alpha_cleanliness ?? 0],
+          ["GPU 图集与分辨率", aud.dimensions.gpu_budget ?? 0],
+          ["合规与清单完整", aud.dimensions.compliance ?? 0],
+        ];
+        const gaBadge = ga.status === "pass"
+          ? `✅ 通过（已检 ${ga.checked_poses ?? 0} 帧 · 0 异常）`
+          : (ga.status === "not_applicable"
+            ? `ℹ️ 不适用（${ga.target_mode || "portrait_only"}，保留独立头像校验）`
+            : (ga.status === "no_frames"
+              ? `ℹ️ 暂无可检查的角色帧（0 帧）`
+              : `❌ 发现 ${ga.outlier_count ?? 0} 帧几何偏差（已检 ${ga.checked_poses ?? 0} 帧 · 阈值 ±${ga.pass_threshold_px ?? 4}px）`));
+        const gaOutlierRows = (ga.outliers || []).slice(0, 8).map((o) =>
+          `<li><code>${o.fighter_key || ""}/${o.pose_id}</code>: dh=${o.dh_err_px}px, cx=${o.cx_err_px}px, foot=${o.foot_err_px}px</li>`
+        ).join("");
+        const scopeBanner = isPartial
+          ? `<div class="muted-xs" style="margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(245,158,11,0.14);border:1px solid rgba(251,191,36,0.4);">
+               🧩 <strong>局部样图状态：</strong>已制作 <strong>${st.hd_poses}/${st.total_poses}</strong> 帧（已检查 ${ga.checked_poses ?? 0} 帧）。可导出局部测试包预览，但<strong>尚未完成整套动作</strong>，可继续补齐其余帧。
+             </div>`
+          : "";
+        const portRows = (aud.portrait_checks || []).length
+          ? `<div class="muted-xs" style="margin-bottom:6px;">🖼️ 头像独立校验：${aud.portrait_checks.map((p) => `${p.fighter_key} ${p.width}×${p.height} ${p.ok ? "✅" : "❌ " + p.issues.join("；")}`).join(" · ")}</div>`
+          : "";
+        const allClean = Boolean(
+          aud.ok
+          && aud.full_set_complete
+          && !(aud.hard_errors || []).length
+          && !(aud.warnings || []).length
+          && (ga.status === "pass" || ga.status === "not_applicable")
+        );
+        const tailBanner = allClean
+          ? `<div class="muted-xs mt-8" style="color:#6ee7b7">✅ 整套检查项全部通过，零警告！</div>`
+          : (aud.ok && isPartial && !(aud.warnings || []).length
+            ? `<div class="muted-xs mt-8" style="color:#fde68a">🧩 已导入样图检查通过（${st.hd_poses}/${st.total_poses}），整套尚未完成，请继续补帧。</div>`
+            : (!aud.ok
+              ? `<div class="muted-xs mt-8" style="color:#fca5a5">⛔ 存在未通过项（几何或硬性阻断未通过，不能视为已通过）。</div>`
+              : ""));
+
+        $("auditSummaryBox").innerHTML = `
+          <div style="font-size:20px;font-weight:800;margin-bottom:8px">
+            ${isPartial ? `局部样图参考分 ${aud.score} / 100` : `总分 ${aud.score} / 100`} <span class="badge-ver">${aud.grade} 级</span>
+          </div>
+          ${scopeBanner}
+          ${portRows}
+          <div class="muted-xs" style="margin-bottom:8px;padding:6px 8px;border-radius:6px;background:rgba(14,116,144,0.14);border:1px solid rgba(56,189,248,0.35)">
+            <strong>📐 独立原版几何专项检查：</strong> ${gaBadge}
+            ${state.fkey && ga.status !== "not_applicable" ? ` <button type="button" id="btnAuditAlignGeom" class="btn btn-xs btn-primary" style="margin-left:8px">✨ 一键对齐原版几何</button>` : ""}
+            ${gaOutlierRows ? `<ul class="alert-list alert-warn" style="margin-top:6px">${gaOutlierRows}</ul>` : ""}
+          </div>
+          ${dims.map(([lbl, v]) => `
+            <div class="dim-row">
+              <span>${lbl}</span>
+              <div class="dim-track"><div class="dim-fill" style="width:${(v / 20) * 100}%"></div></div>
+              <span class="mono">${v}/20</span>
+            </div>
+          `).join("")}
+          <div class="muted-xs mt-8">已制作范围: ${aud.coverage_summary || st.total_assets} · 总高清资源: ${st.total_assets} · 已修改帧: ${st.modified_poses} · 抽样平均白边率: ${st.avg_white_fringe_pct}%</div>
+          ${(aud.hard_errors || []).length ? `<ul class="alert-list alert-err">${aud.hard_errors.map((x) => `<li>❌ ${x}</li>`).join("")}</ul>` : ""}
+          ${(aud.warnings || []).length ? `<ul class="alert-list alert-warn">${aud.warnings.map((x) => `<li>⚠️ ${x}</li>`).join("")}</ul>` : ""}
+          ${tailBanner}
+        `;
+        if ($("btnAuditAlignGeom") && state.fkey) {
+          $("btnAuditAlignGeom").onclick = async () => {
+            try {
+              toast("正在按原版几何对齐当前角色全部帧（保护分离特效主体）...");
+              await api("POST", `/api/v1/projects/${encodeURIComponent(state.pid)}/fighters/${encodeURIComponent(state.fkey)}/align-vanilla-geometry`, { preserve_detached_fx_body: true });
+              await refreshAuditAndDiff();
+              toast("✅ 已完成原版几何对齐并刷新专项复检！");
+            } catch (e) { toast(e.message, "err"); }
+          };
+        }
+      }
 
       const fRows = (dif.fighters || []).map((f) => `
         <li><strong>${f.name_zh}</strong> (${f.fighter_key}): 改动帧 ×${f.modified_poses_cnt}${f.portrait_modified ? " · 头像已改" : ""}</li>
@@ -1094,11 +1269,20 @@
       const sRows = (dif.stages || []).map((s) => `
         <li><strong>${s.name_zh}</strong>: ${s.plane_b_modified ? "Plane B 已改 " : ""}${s.plane_a_modified ? "Plane A 已改" : ""}</li>
       `).join("");
+      // A6: NEVER tell a 0-asset empty HD pack "可直接导出完整包"!
+      ["btnTopExportFull", "btnTopExportPatch", "btnPubExportFull", "btnPubExportPatch"].forEach((bid) => {
+        const b = $(bid);
+        if (!b) return;
+        b.disabled = Boolean(isNotStarted);
+        b.title = isNotStarted ? "0 资源空包不可导出，请先在【角色 L4】导入第一张高清样图或头像" : "";
+      });
       $("diffSummaryBox").innerHTML = `
         <div class="muted-xs">来源底包：<code>${dif.base_pack_id || "全新原创工程"}</code></div>
-        ${dif.has_changes
-          ? `<ul class="alert-list">${fRows}${sRows}</ul>`
-          : `<p class="muted-text">当前尚未产生相对底包的增量修改（可直接导出完整包，或修改任意动作帧/头像/舞台后导出轻量补丁包）。</p>`}
+        ${isNotStarted
+          ? `<p class="muted-text" style="color:#fde68a;">⏳ 当前工程尚未导入任何高清素材（0 资源空包不可导出完整包或补丁包）。请先在【角色 L4】定位待机帧导入第一张样图，或导入头像后再质检与导出。</p>`
+          : (dif.has_changes
+            ? `<ul class="alert-list">${fRows}${sRows}</ul>`
+            : `<p class="muted-text">当前尚未产生相对底包的增量修改（已含 ${st.total_assets ?? 0} 项高清资源；修改任意动作帧/头像/舞台后可导出轻量补丁包）。</p>`)}
       `;
     } catch (err) {
       console.error(err);
@@ -1176,10 +1360,12 @@
   function buildHdAgentPrompt(preset = "auto") {
     const isEn = window.__yyhGetLang?.() === "en";
     const base = window.location.origin;
-    const pid = state.pid || "my_hd_pack";
-    const fkey = state.fkey || "custom:my_fighter";
+    const pid = state.pid || "";
+    const fkey = state.fkey || "";
+    const pidLbl = pid ? `"${pid}"` : (isEn ? "(no HD pack selected yet — create or pick one first)" : "（尚未选中高清包工程——请先新建或选定目标高清包）");
+    const fkeyLbl = fkey ? `"${fkey}"` : (isEn ? "(no fighter selected yet)" : "（尚未选中角色键）");
     const tabInfo = (isEn ? HD_TAB_INFO_EN : HD_TAB_INFO)[state.activeTab] || (isEn ? HD_TAB_INFO_EN.fighters : HD_TAB_INFO.fighters);
-    const isRemix = Boolean(state.project?.meta?.source_pack_id || state.project?.source_pack_id);
+    const isRemix = Boolean(state.project?.meta?.base_pack_id || state.project?.meta?.source_pack_id || state.project?.source_pack_id);
     const mode = preset === "auto" ? (isRemix ? "remix_patch" : "custom_hd") : preset;
 
     if (isEn) {
@@ -1191,7 +1377,7 @@
           `- HD Pack Studio URL: ${base} (first call GET ${base}/api/v1/agent-guide, ${base}/api/v1/openapi.json, ${base}/api/v1/catalog; locally you can use \`from hd_studio.studio_client import HDStudioClient; api = HDStudioClient("${base}")\`)`,
           `- If present in workspace, read: .agents/skills/yyh-hd-pack-creator/SKILL.md`,
           `- Compliance red line: Never modify original .md ROMs or package raw ROM reference images into exported .yyhpack files.`,
-          `- Active context: Project "${pid}" · Fighter Key "${fkey}" · Active Tab [${tabInfo.name}]`,
+          `- Active context: Project ${pidLbl} · Fighter Key ${fkeyLbl} · Active Tab [${tabInfo.name}]`,
           ``,
           `2. Remix Patch Workflow & Verification Gates:`,
           `- If not yet unpacked, check installed_hd_packs in /catalog and call POST /api/v1/projects/import-pack (e.g., yyh_hd_complete_v2).`,
@@ -1233,7 +1419,7 @@
         `2. Recommended End-to-End Workflow & Quality Gates:`,
         `- (1) Export Reference Grids: Call /export-ref-grids to export numbered 4×4 pose grids and 256×256 portrait refs.`,
         `- (2) Lock Style Before Scaling Up: Generate the portrait + Sheet 1 first for my visual approval (1990s cel-anime linework, crisp hard shadows, accurate details), then anchor all remaining sheets to Sheet 1 to prevent style drift.`,
-        `- (3) Smart Slicing & Calibration: Import each sheet via /poses/import-sheet (edge_inset=6, strip_bg="auto", use_ref_key=true for white-clothing-safe defringe + 1:1 foot-lock), run batch-calibrate as needed, and optionally derive 2P–4P alt skins via generate-alt-skin.`,
+        `- (3) Smart Slicing & Strict Native Geometry Lock: Import each sheet via /poses/import-sheet (edge_inset=6, strip_bg="auto", use_ref_key=true for white-clothing-safe defringe + 1:1 foot-lock), ALWAYS run POST /fighters/{fkey}/align-vanilla-geometry (preserve_detached_fx_body=true) & verify GET /fighters/{fkey}/geometry-audit?max_px_err=4.0 returns ok=true so ZERO frames jump in size, then optionally derive 2P–4P alt skins via generate-alt-skin.`,
         `- (4) Triple Verification Delivery: GET /audit (≥85/100, 0 hard errors, white fringe <5%) → inspect /contact-sheet.png → POST /playtest in live OpenGL 3.3 yyh_hd.dll stacked over active packs (confirming l4_hits[0]==true), then export/install .yyhpack (Ctrl+F7 hot-reload).`,
         ``,
         `[Fighters / skins / art-style requirements (leave blank to inspect /catalog options first):]`,
@@ -1248,7 +1434,7 @@
         `- 高清工坊地址：${base}（先调用 GET ${base}/api/v1/agent-guide、${base}/api/v1/openapi.json、${base}/api/v1/catalog；本地可用 \`from hd_studio.studio_client import HDStudioClient; api = HDStudioClient("${base}")\`）`,
         `- 若工作区存在请先阅读：.agents/skills/yyh-hd-pack-creator/SKILL.md`,
         `- 合规红线：严禁修改原版 .md ROM，严禁将原版参考图打入导出的 .yyhpack。`,
-        `- 当前上下文：工程 "${pid}" · 当前角色键 "${fkey}" · 当前板块【${tabInfo.name}】`,
+        `- 当前上下文：工程 ${pidLbl} · 当前角色键 ${fkeyLbl} · 当前板块【${tabInfo.name}】`,
         ``,
         `2. 增量精修工作流与验收门禁：`,
         `- 如尚未解包，请先查 /catalog 的 installed_hd_packs 并调用 POST /api/v1/projects/import-pack 解包底包（如 yyh_hd_complete_v2）。`,
@@ -1288,12 +1474,12 @@
       `- 高清工坊地址：${base}（先调用 GET ${base}/api/v1/agent-guide、${base}/api/v1/openapi.json、${base}/api/v1/catalog；本地可用 \`from hd_studio.studio_client import HDStudioClient; api = HDStudioClient("${base}")\`）`,
       `- 若工作区存在请先阅读：.agents/skills/yyh-hd-pack-creator/SKILL.md`,
       `- 合规红线：严禁修改原版 .md ROM，严禁将原版参考网格打入 .yyhpack；自定义角色使用 fighter_key="custom:<mod_id>" 与 ROM 槽位完全解耦。`,
-      `- 当前上下文：工程 "${pid}" · 当前角色键 "${fkey}" · 当前板块【${tabInfo.name}】`,
+      `- 当前上下文：工程 ${pidLbl} · 当前角色键 ${fkeyLbl} · 当前板块【${tabInfo.name}】`,
       ``,
       `2. 推荐全流程与质量门禁：`,
       `- ① 导出参考网格：调用 /export-ref-grids 导出带编号的 4×4 参考图与 256×256 头像参考。`,
       `- ② 先锁风格再铺量：先生成头像与第 1 张 4×4（Sheet 1）给我确认 1990s 赛璐璐描边、平涂硬阴影与角色细节，确认后再以 Sheet 1 为锚点批量绘制其余分页，杜绝画风漂移。`,
-      `- ③ 智能切片与校准：逐页调用 /poses/import-sheet（edge_inset=6, strip_bg="auto", use_ref_key=true 护白衣去白边 + 1:1 稳脚对齐），按需全局比例微调（batch-calibrate）与一键派生 2P-4P 异色皮肤（generate-alt-skin）。`,
+      `- ③ 智能切片 + 原版几何锁死（必跑防忽大忽小！）：逐页调用 /poses/import-sheet（edge_inset=6, strip_bg="auto", use_ref_key=true 护白衣去白边），导入后务必调用 POST /fighters/{fkey}/align-vanilla-geometry（preserve_detached_fx_body=true）并核验 GET /fighters/{fkey}/geometry-audit?max_px_err=4.0 全通过，再按需一键派生 2P-4P 异色皮肤（generate-alt-skin）。`,
       `- ④ 三重验收交付：GET /audit（≥85 分、0 硬错误、白边率<5%）→ 视觉复检 /contact-sheet.png → POST /playtest 在真实 OpenGL 3.3 yyh_hd.dll 叠层底包下实拍待机与必杀技（确认 l4_hits[0]==true），再导出/安装 .yyhpack（局内 Ctrl+F7 热重载）。`,
       ``,
       `【我想高清化的角色/皮肤/画风需求（可留空让你先查 /catalog 给我可选列表）：】`,
@@ -1328,11 +1514,12 @@
     if ($("txtAgentPrompt")) $("txtAgentPrompt").value = buildHdAgentPrompt("auto");
   }
 
-  function openHdPromptModal(preset = "auto") {
-    const isRemix = Boolean(state.project?.meta?.source_pack_id || state.project?.source_pack_id);
+  function openHdPromptModal(preset = "auto", prebuiltText = "") {
+    const isRemix = Boolean(state.project?.meta?.base_pack_id || state.project?.meta?.source_pack_id || state.project?.source_pack_id);
     let activePreset = preset === "auto" ? (isRemix ? "remix_patch" : "custom_hd") : preset;
     const tabName = (HD_TAB_INFO[state.activeTab] || HD_TAB_INFO.fighters).name;
     $("modalBox").classList.add("modal-prompt-wide");
+    const initText = prebuiltText || buildHdAgentPrompt(activePreset);
     openModal(
       "🤖 高清工坊 · AI Agent 快速启动提示词",
       `<p class="muted-xs" style="margin:0 0 8px">复制下方提示词发给你的 AI Agent（Codex / Claude Code / Antigravity / Cursor 等），可在末尾补充你的角色或画风想法。</p>
@@ -1341,14 +1528,23 @@
          <button type="button" class="btn btn-xs btn-ghost ${activePreset === "remix_patch" ? "active" : ""}" data-mp="remix_patch">🩹 导入二改增量补丁</button>
          <button type="button" class="btn btn-xs btn-ghost ${activePreset === "section" ? "active" : ""}" data-mp="section">🎯 当前板块：${tabName}</button>
        </div>
-       <textarea id="txtHdPromptModal" class="code-box" rows="14" style="width:100%;font-size:12px;line-height:1.5">${buildHdAgentPrompt(activePreset).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</textarea>`,
+       <textarea id="txtHdPromptModal" class="code-box" rows="14" style="width:100%;font-size:12px;line-height:1.5">${initText.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</textarea>`,
       `<button class="btn btn-ghost" id="mHdPrClose">关闭</button><button class="btn btn-primary" id="mHdPrCopy">📋 一键复制提示词</button>`
     );
+    const loadPresetIntoModal = async (p) => {
+      try {
+        const res = await buildHdUnifiedTask(p);
+        if ($("txtHdPromptModal")) $("txtHdPromptModal").value = res.prompt || "";
+      } catch (err) {
+        toast(`任务构建失败：${err.message}`, "err");
+      }
+    };
+    if (!prebuiltText) loadPresetIntoModal(activePreset);
     $("hdPromptModalTabs").querySelectorAll("[data-mp]").forEach((b) => {
       b.onclick = () => {
         activePreset = b.dataset.mp;
         $("hdPromptModalTabs").querySelectorAll("[data-mp]").forEach((x) => x.classList.toggle("active", x === b));
-        $("txtHdPromptModal").value = buildHdAgentPrompt(activePreset);
+        loadPresetIntoModal(activePreset);
       };
     });
     const cleanup = () => { $("modalBox").classList.remove("modal-prompt-wide"); closeModal(); };
@@ -1366,10 +1562,17 @@
   }
 
   async function copyHdPrompt(preset = "auto") {
-    const txt = buildHdAgentPrompt(preset);
+    let res;
+    try {
+      res = await buildHdUnifiedTask(preset);
+    } catch (err) {
+      toast(`高清工坊任务构建失败，未复制到剪贴板：${err.message}`, "err");
+      return;
+    }
+    const txt = res.prompt || "";
     const ok = await copyTextSafe(txt);
     const tabName = (HD_TAB_INFO[state.activeTab] || HD_TAB_INFO.fighters).name;
-    const isRemix = Boolean(state.project?.meta?.source_pack_id || state.project?.source_pack_id);
+    const isRemix = Boolean(state.project?.meta?.base_pack_id || state.project?.meta?.source_pack_id || state.project?.source_pack_id);
     const resolved = preset === "auto" ? (isRemix ? "remix_patch" : "custom_hd") : preset;
     const lblMap = { custom_hd: "L4 高清包全流程", remix_patch: "高清包二次精修", section: `当前板块「${tabName}」` };
     if (ok) {
@@ -1385,7 +1588,7 @@
         }, 1800);
       }
     } else {
-      openHdPromptModal(resolved);
+      openHdPromptModal(resolved, txt);
       toast("剪贴板受限，已在弹窗中展开提示词供手动复制", "err");
     }
   }
@@ -1857,11 +2060,7 @@
     runPlaytest(true, state.fkey);
   };
 
-  $("btnCopyPrompt").onclick = async () => {
-    const ok = await copyTextSafe($("txtAgentPrompt").value);
-    if (ok) toast("📋 已复制高清工坊 Agent 提示词！");
-    else openHdPromptModal("auto");
-  };
+  $("btnCopyPrompt").onclick = () => copyHdPrompt("auto");
   if ($("btnHeroCopyPrompt")) $("btnHeroCopyPrompt").onclick = () => copyHdPrompt("auto");
   const hdTopCopyBtn = $("btnTopCopyPrompt");
   const hdTopMenuBtn = $("btnTopPromptMenu");
@@ -1914,9 +2113,113 @@
     } catch (err) { toast(err.message, "err"); }
   };
 
+  function getActiveHdDraft() {
+    if (state.pid) {
+      return state.projectDrafts[state.pid] || { goal: "", preserve: "", agent_mode: "local", source_reference: null };
+    }
+    if (state.pendingHandoff && !state.pendingHandoff.boundPid) {
+      return state.pendingHandoff;
+    }
+    return { goal: "", preserve: "", agent_mode: "local", source_reference: null };
+  }
+
+  async function buildHdUnifiedTask(preset = "auto") {
+    const isEn = window.__yyhGetLang?.() === "en";
+    const hd = getActiveHdDraft();
+    const hasProj = Boolean(state.pid);
+    const payload = {
+      studio: "hd",
+      route: preset === "section" ? "continue" : "hd_skin",
+      project_mode: hasProj ? "existing" : "new",
+      lang: isEn ? "en" : "zh",
+      agent_mode: hd.agent_mode || "local",
+      studio_url: window.location.origin,
+      hd_studio_url: window.location.origin,
+      project: hasProj ? {
+        id: state.pid,
+        name: state.project?.meta?.name_zh || state.project?.meta?.name_en || state.pid,
+        revision: state.project?.revision || "",
+      } : {},
+      // A4: NEVER bleed another project's source_reference onto a newly created fighter pack!
+      source_reference: hd.source_reference || null,
+      selection: {
+        tab: state.activeTab || "fighters",
+        fighter_key: state.fkey || "",
+        pose_id: state.poseId || "",
+      },
+      goal: (hd.goal || "").trim(),
+      preserve: (hd.preserve || "").trim(),
+    };
+    const resp = await fetch("/api/v1/task/build", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const j = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (!resp.ok || j.ok === false || !j.prompt) {
+      throw new Error(j.error || `高清工坊任务构建失败 (HTTP ${resp.status})`);
+    }
+    return j;
+  }
+
+  window.__yyhGetStudioContext = () => {
+    const hd = getActiveHdDraft();
+    const hasProj = Boolean(state.pid);
+    return {
+      studio: "hd",
+      route: "hd_skin",
+      project_mode: hasProj ? "existing" : "new",
+      project_id: state.pid || "",
+      project_name: state.project?.meta?.name_zh || state.project?.meta?.name_en || state.pid || "",
+      revision: state.project?.revision || "",
+      lang: window.__yyhGetLang?.() || "zh",
+      agent_mode: hd.agent_mode || "local",
+      goal: (hd.goal || "").trim(),
+      preserve: (hd.preserve || "").trim(),
+      source_reference: hd.source_reference || null,
+      studio_url: window.location.origin,
+      selection: {
+        tab: state.activeTab || "fighters",
+        fighter_key: state.fkey || "",
+        pose_id: state.poseId || "",
+      },
+    };
+  };
+
+  window.__yyhCopyActiveTask = async () => {
+    try {
+      const mta = $("txtHdPromptModal");
+      if (mta && $("modalOverlay") && !$("modalOverlay").classList.contains("hidden") && mta.value.trim()) {
+        const txt = mta.value;
+        const copied = await copyTextSafe(txt);
+        return { ok: true, prompt: txt, copied, task: null };
+      }
+      const res = await buildHdUnifiedTask("auto");
+      const copied = await copyTextSafe(res.prompt || "");
+      return { ok: true, prompt: res.prompt || "", copied, task: res.task || null };
+    } catch (err) {
+      return { ok: false, blocked: true, error: "task_build_failed", message: err.message };
+    }
+  };
+
+  window.__yyhReceiveStudioHandoff = (draft) => {
+    if (!draft || typeof draft !== "object") return;
+    state.pendingHandoff = { ...draft, boundPid: null };
+    state.savedHandoffDraft = { ...draft };
+    toast(`🎨 已从共创引导带入换外观草稿：${draft.goal || "新建高清包"}`);
+    if (draft.project_mode === "new" && $("btnNewProject")) {
+      openHdPromptModal("custom_hd");
+    }
+  };
+  if (window.__yyhPendingHandoff) {
+    const h = window.__yyhPendingHandoff;
+    window.__yyhPendingHandoff = null;
+    window.__yyhReceiveStudioHandoff(h);
+  }
+
   window.__yyhOnLangChange?.(() => {
     updateAgentPrompt();
-    try { renderCanvas(); } catch {}
+    try { drawPoseCanvas(); } catch {}
     const mta = $("txtHdPromptModal");
     if (mta) {
       const actBtn = $("hdPromptModalTabs")?.querySelector("[data-mp].active");

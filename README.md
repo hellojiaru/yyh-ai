@@ -1,30 +1,30 @@
 <div align="center">
 
-# Yu Yu Hakusho: Makyou Toitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.2.0`)
+# Yu Yu Hakusho: Makyou Toitsusen — Deep RL AI, Rollback Netplay & Mod Studios (`yyh-ai v3.3.0`)
 
 **幽游白书·魔强统一战 AI · 幽遊白書 魔強統一戦 · *Yu Yu Hakusho: Makyo Toitsusen* (*Sunset Fighters*)**
 
-**An unofficial, non-commercial, source-available desktop platform for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (*Sunset Fighters*) — featuring V3.0 In-Round Adaptive RL AI, Live 60fps GGPO Rollback Netplay, Procedural HD-2D OpenGL 3.3, and 3 Embedded AI Mod Studios.**
+**An unofficial, non-commercial, source-available desktop platform for the 1994 SEGA Mega Drive / Genesis classic *Yu Yu Hakusho: Makyō Tōitsusen* (*Sunset Fighters*) — featuring V3.5 & V3.0 Deep RL AI, Live 60fps GGPO Rollback Netplay, Procedural HD-2D OpenGL 3.3, and 3 Embedded AI Mod Studios.**
 
-*All 11 Fighters · V3.0 "Three-Strikes" Adaptive 4-Tier Clean AI (`4f/8f/12f/16f`) · Public 60fps Rollback Lobby (`lobby.yyh-ai.com`) · Unified Electron 3.0 Client · Character / HD / Stage Studios + `.agents/skills` · 1994 Vanilla Menu AI Takeover · Ed25519 Signed Delta Updater · Pure CPU*
+*All 11 Fighters · New V3.5 Champion AI + Classic V3.0 4-Tier Clean AI (`4f/8f/12f/16f`) · Public 60fps Rollback Lobby (`lobby.yyh-ai.com`) · Unified Electron 3.3 Client · Character / HD / Stage Studios v2.2 + `.agents/skills` · 1994 Vanilla Menu AI Takeover · Ed25519 Signed Delta Updater · Pure CPU*
 
 [![Official Site](https://img.shields.io/badge/Official%20Site-yyh--ai.com-22e6ff.svg)](https://yyh-ai.com)
-[![Release](https://img.shields.io/badge/Release-v3.2.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v3.3.0-6366f1.svg)](https://github.com/hellojiaru/yyh-ai/releases/latest)
 [![Rollback Netplay](https://img.shields.io/badge/Netplay-60fps%20GGPO%20Live-10b981.svg)](#-live-60fps-ggpo-rollback-netplay-lobbyyyh-aicom)
 [![Renderer](https://img.shields.io/badge/Renderer-OpenGL%203.3%20HD--2D%201.09ms-ec4899.svg)](#-procedural-hd-2d-engine-opengl-33--zero-external-assets)
-[![CPU Only](https://img.shields.io/badge/AI%20Inference-CPU%20~0.33ms%20%40%2060fps-22c55e.svg)](#-ai-roster-verified-v30-benchmarks--fair-play)
+[![CPU Only](https://img.shields.io/badge/AI%20Inference-CPU%20~0.92ms%20%40%2060fps-22c55e.svg)](#-ai-roster-verified-v30-benchmarks--fair-play)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-0078D6.svg)](#-3-step-quick-start-no-python-no-gpu-required)
 [![ROM Support](https://img.shields.io/badge/ROM-JP%20%7C%20Brazil%20%7C%20CN%20Verified-f59e0b.svg)](#-rom-compatibility-no-rom-included)
 [![License](https://img.shields.io/badge/License-Source--Available%20NC-orange.svg)](LICENSE)
 [![QQ Group](https://img.shields.io/badge/QQ%20Group-958687155-12B7F5.svg)](#-credits--contact)
 
-**English** · [**简体中文**](README_CN.md) · [**Official Site (`yyh-ai.com`)**](https://yyh-ai.com) · [**Windows x64 (`v3.2.0`)**](https://updates.yyh-ai.com/releases/v3.2.0/YYH-AI-v3.2.0-Windows-x64.zip) · [**macOS Apple Silicon (`v3.2.0`)**](https://updates.yyh-ai.com/releases/v3.2.0/YYH-AI-v3.2.0-macOS-arm64.zip) · [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**Rollback Netplay**](#-live-60fps-ggpo-rollback-netplay-lobbyyyh-aicom) · [**3 Mod Studios**](#-unified-mods-hub--3-embedded-ai-mod-studios) · [**Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Hall of Fame**](#-human-challenger-hall-of-fame)
+**English** · [**简体中文**](README_CN.md) · [**Official Site (`yyh-ai.com`)**](https://yyh-ai.com) · [**Windows x64 (`v3.3.0`)**](https://updates.yyh-ai.com/releases/v3.3.0/YYH-AI-v3.3.0-Windows-x64.zip) · [**macOS Apple Silicon (`v3.3.0`)**](https://updates.yyh-ai.com/releases/v3.3.0/YYH-AI-v3.3.0-macOS-arm64.zip) · [**GitHub Releases**](https://github.com/hellojiaru/yyh-ai/releases/latest) · [**Rollback Netplay**](#-live-60fps-ggpo-rollback-netplay-lobbyyyh-aicom) · [**3 Mod Studios**](#-unified-mods-hub--3-embedded-ai-mod-studios) · [**Gameplay Videos**](#-gameplay-showcase-native-60fps-stereo-audio) · [**Hall of Fame**](#-human-challenger-hall-of-fame)
 
 <br>
 
 ![YYH-AI 3.0 Unified Electron Desktop Client (English UI)](docs/images/launcher_en_screenshot.png)
 
-*▲ **YYH-AI 3.2 Unified Desktop Client (`v3.2.0` · Windows x64 & macOS Apple Silicon · live `中文 | EN` toggle)**: authentic 1994 portraits & 8 dual-plane stages decoded directly from your local ROM (zero bundled IP art, instant HD pack hot-swap), **4 flexible match modes** (`1v1 / 2v2 / 1v3 / 4P FFA`) with independent per-seat Human / AI / ROM CPU assignment, **`🕹 Vanilla Menu` AI takeover**, **Public 60fps Rollback Netplay**, **3 lazy-loaded Mod Studios**, and **Ed25519 incremental auto-updates**.*
+*▲ **YYH-AI 3.3 Unified Desktop Client (`v3.3.0` · Windows x64 & macOS Apple Silicon · live `中文 | EN` toggle)**: authentic 1994 portraits & 8 dual-plane stages decoded directly from your local ROM (zero bundled IP art, instant HD pack hot-swap), **4 flexible match modes** (`1v1 / 2v2 / 1v3 / 4P FFA`) with independent per-seat Human / V3.5 & V3.0 AI / ROM CPU assignment, **`🕹 Vanilla Menu` AI takeover**, **Public 60fps Rollback Netplay**, **3 lazy-loaded Mod Studios v2.2**, and **Ed25519 incremental auto-updates**.*
 
 </div>
 
@@ -32,11 +32,16 @@
 
 ---
 
-## ✨ What's New in 3.2 (`v3.2.0` Latest)
+## ✨ What's New in 3.3 (`v3.3.0` Latest)
 
 > **Live Public Infrastructure**: Official Site **[yyh-ai.com](https://yyh-ai.com)** · Public Rollback Lobby **`https://lobby.yyh-ai.com`** (`relay-hk.yyh-ai.com:19991`) · Ed25519 Delta Update CDN **`https://updates.yyh-ai.com`**
 >
-> **`v3.2.0` Dual-Platform Milestone (Windows x64 + macOS Apple Silicon)** (existing `v3.0.x`/`v3.1.x` users upgrade in-app via Ed25519 delta OTA):
+> **`v3.3.0` Dual-Flagship Milestone (V3.5 Champion AI + Mod Studio v2.2 Co-Creation · Windows x64 + macOS Apple Silicon)** (existing `v3.x` users upgrade in-app via Ed25519 delta OTA — unchanged models and native cores are skipped automatically):
+> - **👑 New Flagship `V3.5 Champion` AI (Classic `V3.0S/A/B/C` Fully Preserved)**: Trained on 1,064 real human ladder replays (626 strictly bot-free human matches) and 664M self-play steps — achieves the project's first **385/385 (100%) anti-cheese & in-round adaptation sweep**, strongest 11-fighter balance to date, and **68.75% (+137 Elo)** symmetric H2H win rate over classic V3.0S (with P2-seat dominance). Runs zero-PyTorch via `models/v35_duel.onnx` at **~0.92 ms/step** on CPU while keeping classic V3.0S/A/B/C selectable anytime.
+> - **🛠️ Mod Studios v2.2 — Guided Co-Creation & Honest Native 68000 Verification** (walkthrough: [`character_studio/Mod-Studio-Quickstart.md`](character_studio/Mod-Studio-Quickstart.md)): Unified natural-language move targeting & task builder (`local` / `local_no_image` / `web_chat`), concurrency-safe 3-way merge & reversible snapshots across all 3 studios, shared-hitbox Copy-on-Write isolation, and **zero-BizHawk pure-RAM native 68000 5-dimension acceptance** separating editor damage from measured HP drop.
+> - **🌐 Netplay Relay & Launcher Hardening**: Stopped UDP relay from replaying cached `HELLO_ACK` for departed/stale peers on `BYE`; added safe cross-studio draft handoff, live Mod sync, and V3.5 custom room presets.
+>
+> **`v3.2.0` Dual-Platform Milestone (Windows x64 + macOS Apple Silicon)**:
 > - **Native macOS Apple Silicon (`arm64`) Support**: Ships native ARM64 `libgenesis_plus_gx_hd.dylib`, `libyyh_hd.dylib`, `libSDL2.dylib`, and a self-contained relocatable Python 3.12 + ONNX Runtime bundle (zero Homebrew/Xcode CLT required; run `xattr -cr <folder>` once if macOS Gatekeeper flags the extracted zip, then launch `Launch_YYH_AI_macOS.command`). Bit-exact 64-bit WRAM determinism verified cross-platform between Windows x64 and macOS ARM64.
 > - **BizHawk Completely Removed — Unified Native OpenGL 3.3 Engine**: Dropped the 45 MB legacy BizHawk dependency; HD-2D, Sony PVM CRT, and 1994 Raw Pixel modes all run natively on the pure DLL/dylib core, shrinking the Windows portable archive while adding native Windows icon shortcut management.
 > - **Custom Room Multi-AI & Minimal Mod Sync + Full Bilingual i18n + `YS42` Skins**: Flexible `1v1 / 2v2 / 1v3 / FFA` online rooms with multi-seat neural AI & 1994 ROM CPU mixing, on-demand minimal chunked Mod sync, complete Chinese/English localization across the launcher and all 3 Mod Studios, and `YS42` native-pixel character skin overlays.

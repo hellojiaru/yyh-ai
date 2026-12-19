@@ -51,6 +51,19 @@ from .stage_gen import (
     render_safe_zone_blueprint,
     strip_sky_background,
 )
+from character_studio.storage_core import (
+    RevisionConflictError,
+    atomic_write_bytes,
+    atomic_write_json,
+    create_project_snapshot,
+    list_project_snapshots,
+    load_project_review,
+    project_write_lock,
+    restore_project_snapshot,
+    save_project_review,
+    sync_project_revision,
+    three_way_merge,
+)
 
 try:
     from scripts.platform_runtime import find_ffmpeg as _pr_find_ffmpeg, resolve_hd_client_lib as _resolve_hd_lib
@@ -59,6 +72,34 @@ except Exception:
     _pr_find_ffmpeg = None
     HD_DLL = REPO_DIR / "hd_client" / "bin" / ("yyh_hd.dll" if sys.platform == "win32" else ("libyyh_hd.dylib" if sys.platform == "darwin" else "libyyh_hd.so"))
 USER_SETTINGS_PATH = REPO_DIR / "user_settings.json"
+_DEFAULT_PROJECTS_DIR = PROJECTS_DIR
+_DEFAULT_STAGE_MODS_DIR = STAGE_MODS_DIR
+_DEFAULT_USER_SETTINGS_PATH = USER_SETTINGS_PATH
+
+
+def get_projects_dir() -> Path:
+    if PROJECTS_DIR != _DEFAULT_PROJECTS_DIR:
+        return PROJECTS_DIR
+    env = os.environ.get("YYH_STAGE_PROJECTS_DIR", "").strip()
+    return Path(env) if env else PROJECTS_DIR
+
+
+def get_stage_mods_dir() -> Path:
+    if STAGE_MODS_DIR != _DEFAULT_STAGE_MODS_DIR:
+        return STAGE_MODS_DIR
+    env = os.environ.get("YYH_STAGE_MODS_DIR", "").strip()
+    return Path(env) if env else STAGE_MODS_DIR
+
+
+def get_user_settings_path() -> Path:
+    if USER_SETTINGS_PATH != _DEFAULT_USER_SETTINGS_PATH:
+        return USER_SETTINGS_PATH
+    env = os.environ.get("YYH_USER_SETTINGS_PATH", "").strip()
+    return Path(env) if env else USER_SETTINGS_PATH
+
+
+def _write_user_settings_atomic(settings_path: Path, settings: dict[str, Any]) -> None:
+    atomic_write_json(settings_path, settings)
 
 FORBIDDEN_EXTS: frozenset[str] = frozenset({
     ".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".py", ".sh", ".so", ".dylib", ".msi", ".com", ".scr",
@@ -79,7 +120,32 @@ def sanitize_id(raw: str, default: str = "custom_stage") -> str:
 
 
 def project_dir(pid: str) -> Path:
-    return PROJECTS_DIR / sanitize_id(pid)
+    return get_projects_dir() / sanitize_id(pid)
+
+
+def _save_pil_png_atomic(img: Image.Image, target: Path) -> None:
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    atomic_write_bytes(target, buf.getvalue())
+
+
+STAGE_ASSET_REL_PATHS: tuple[str, ...] = (
+    "plane_b.png",
+    "plane_a.png",
+    "overlay.png",
+    "thumbnail.png",
+    "bgm.wav",
+)
+
+
+def _sync_stage_revision(pd: Path, cfg: dict[str, Any] | None = None, *, force_bump: bool = False) -> dict[str, Any]:
+    if cfg is None:
+        sj = pd / "stage.json"
+        if sj.is_file():
+            cfg = normalize_stage_config(json.loads(sj.read_text(encoding="utf-8")), pd.name)
+        else:
+            cfg = {}
+    return sync_project_revision(pd, cfg, STAGE_ASSET_REL_PATHS, force_bump=force_bump)
 
 
 def _now_str() -> str:
@@ -222,9 +288,10 @@ def _get_rom_status_safe() -> dict[str, Any]:
 def scan_installed_stage_mods() -> list[dict[str, Any]]:
     """Scan installed `.yyhstage` files under `stage_mods/`."""
     out: list[dict[str, Any]] = []
-    if not STAGE_MODS_DIR.is_dir():
+    mods_dir = get_stage_mods_dir()
+    if not mods_dir.is_dir():
         return out
-    for fp in sorted(STAGE_MODS_DIR.glob("*.yyhstage"), key=lambda p: p.name.lower()):
+    for fp in sorted(mods_dir.glob("*.yyhstage"), key=lambda p: p.name.lower()):
         try:
             with zipfile.ZipFile(fp, "r") as zf:
                 if "stage.json" not in zf.namelist():
@@ -271,21 +338,64 @@ def load_stage_config(pid: str) -> dict[str, Any]:
     return normalize_stage_config(raw, pid)
 
 
-def save_stage_config(pid: str, cfg: dict[str, Any]) -> dict[str, Any]:
-    pd = project_dir(pid)
+def save_stage_config(
+    pid: str,
+    cfg: dict[str, Any],
+    *,
+    base_revision: str | None = None,
+    base_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    clean_id = sanitize_id(pid)
+    pd = project_dir(clean_id)
     pd.mkdir(parents=True, exist_ok=True)
-    norm = normalize_stage_config(cfg, pid)
-    if not norm.get("created_at"):
-        norm["created_at"] = _now_str()
-    norm["updated_at"] = _now_str()
-    (pd / "stage.json").write_text(json.dumps(norm, ensure_ascii=False, indent=2), encoding="utf-8")
-    return norm
+    with project_write_lock(pd):
+        norm = normalize_stage_config(cfg, clean_id)
+        if base_revision and (pd / "stage.json").is_file():
+            cur_cfg = load_stage_config(clean_id)
+            cur_rev = _sync_stage_revision(pd, cur_cfg)["revision"]
+            if cur_rev != base_revision:
+                if base_config is not None:
+                    base_norm = normalize_stage_config(base_config, clean_id)
+                    merged_cfg, conflicts = three_way_merge(
+                        base_norm,
+                        cur_cfg,
+                        norm,
+                    )
+                    if conflicts:
+                        raise RevisionConflictError(
+                            f"保存冲突：{clean_id} 的同一字段已在外部改动",
+                            current_revision=cur_rev,
+                            base_revision=base_revision,
+                            conflicts=conflicts,
+                            server_project=cur_cfg,
+                        )
+                    norm = normalize_stage_config(merged_cfg, clean_id)
+                else:
+                    raise RevisionConflictError(
+                        f"版本冲突：{clean_id} 基准版本 {base_revision} 已落后于 {cur_rev}",
+                        current_revision=cur_rev,
+                        base_revision=base_revision,
+                        conflicts=[{
+                            "path": "stage.json",
+                            "base": None,
+                            "server": cur_rev,
+                            "local": base_revision,
+                        }],
+                        server_project=cur_cfg,
+                    )
+        if not norm.get("created_at"):
+            norm["created_at"] = _now_str()
+        norm["updated_at"] = _now_str()
+        atomic_write_json(pd / "stage.json", norm)
+        _sync_stage_revision(pd, norm)
+        return norm
 
 
 def list_projects() -> list[dict[str, Any]]:
-    PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+    pdir = get_projects_dir()
+    pdir.mkdir(parents=True, exist_ok=True)
     out: list[dict[str, Any]] = []
-    for child in sorted(PROJECTS_DIR.iterdir(), key=lambda p: p.name.lower()):
+    for child in sorted(pdir.iterdir(), key=lambda p: p.name.lower()):
         sj = child / "stage.json"
         if not child.is_dir() or not sj.is_file():
             continue
@@ -337,17 +447,18 @@ def create_project(
 
     if generate_art and theme_id != "blank":
         pb, pa, th = generate_procedural_stage(eff_theme)
-        pb.save(pd / "plane_b.png", format="PNG")
-        pa.save(pd / "plane_a.png", format="PNG")
-        th.save(pd / "thumbnail.png", format="PNG")
+        _save_pil_png_atomic(pb, pd / "plane_b.png")
+        _save_pil_png_atomic(pa, pd / "plane_a.png")
+        _save_pil_png_atomic(th, pd / "thumbnail.png")
     elif theme_id == "blank":
         # Create minimal valid starter canvas so preview immediately renders cleanly
         pb = Image.new("RGB", (STAGE_W, STAGE_H), (18, 26, 48))
         pa = Image.new("RGBA", (STAGE_W, STAGE_H), (0, 0, 0, 0))
-        pb.save(pd / "plane_b.png", format="PNG")
-        pa.save(pd / "plane_a.png", format="PNG")
-        generate_thumbnail(pb, pa).save(pd / "thumbnail.png", format="PNG")
+        _save_pil_png_atomic(pb, pd / "plane_b.png")
+        _save_pil_png_atomic(pa, pd / "plane_a.png")
+        _save_pil_png_atomic(generate_thumbnail(pb, pa), pd / "thumbnail.png")
 
+    _sync_stage_revision(pd, cfg)
     return get_project_detail(clean_id)
 
 
@@ -395,9 +506,12 @@ def get_project_detail(pid: str) -> dict[str, Any]:
     clean_id = sanitize_id(pid)
     cfg = load_stage_config(clean_id)
     pd = project_dir(clean_id)
+    rev_state = _sync_stage_revision(pd, cfg)
     return {
         "ok": True,
         "id": clean_id,
+        "revision": rev_state["revision"],
+        "content_hash": rev_state["content_hash"],
         "config": cfg,
         "layers": {
             "plane_b": _layer_info(pd / "plane_b.png"),
@@ -407,25 +521,109 @@ def get_project_detail(pid: str) -> dict[str, Any]:
         },
         "bgm": _bgm_info(pd / "bgm.wav"),
         "audit": audit_project(clean_id),
+        "review": load_project_review(pd),
+        "snapshots": list_project_snapshots(pd),
     }
+
+
+def create_stage_snapshot(pid: str, label: str = "", source: str = "manual") -> dict[str, Any]:
+    clean_id = sanitize_id(pid)
+    pd = project_dir(clean_id)
+    if not (pd / "stage.json").is_file():
+        raise FileNotFoundError(f"找不到地图工程 '{clean_id}'")
+    cfg = load_stage_config(clean_id)
+    rev_state = _sync_stage_revision(pd, cfg)
+    rel_paths = ["stage.json"] + [p for p in STAGE_ASSET_REL_PATHS if (pd / p).is_file()]
+    return create_project_snapshot(
+        pd,
+        revision=rev_state["revision"],
+        content_hash=rev_state["content_hash"],
+        tracked_rel_paths=rel_paths,
+        label=label,
+        source=source,
+    )
+
+
+def list_stage_snapshots(pid: str) -> list[dict[str, Any]]:
+    clean_id = sanitize_id(pid)
+    pd = project_dir(clean_id)
+    if not (pd / "stage.json").is_file():
+        raise FileNotFoundError(f"找不到地图工程 '{clean_id}'")
+    return list_project_snapshots(pd)
+
+
+def restore_stage_snapshot(pid: str, snapshot_id: str) -> dict[str, Any]:
+    clean_id = sanitize_id(pid)
+    pd = project_dir(clean_id)
+    if not (pd / "stage.json").is_file():
+        raise FileNotFoundError(f"找不到地图工程 '{clean_id}'")
+    cur_cfg = load_stage_config(clean_id)
+    cur_rev = _sync_stage_revision(pd, cur_cfg)
+    cur_paths = ["stage.json"] + [p for p in STAGE_ASSET_REL_PATHS if (pd / p).is_file()]
+    res = restore_project_snapshot(
+        pd,
+        snapshot_id,
+        current_tracked_paths=cur_paths,
+        current_revision=cur_rev["revision"],
+        current_hash=cur_rev["content_hash"],
+    )
+    new_cfg = load_stage_config(clean_id)
+    new_rev = _sync_stage_revision(pd, new_cfg, force_bump=True)
+    detail = get_project_detail(clean_id)
+    detail["revision"] = new_rev["revision"]
+    detail["restored_from"] = res["restored_from"]
+    detail["backup_snapshot"] = res.get("backup_snapshot")
+    return detail
+
+
+def get_stage_review(pid: str) -> dict[str, Any]:
+    clean_id = sanitize_id(pid)
+    pd = project_dir(clean_id)
+    if not (pd / "stage.json").is_file():
+        raise FileNotFoundError(f"找不到地图工程 '{clean_id}'")
+    return load_project_review(pd)
+
+
+def update_stage_review(pid: str, patch: dict[str, Any]) -> dict[str, Any]:
+    clean_id = sanitize_id(pid)
+    pd = project_dir(clean_id)
+    if not (pd / "stage.json").is_file():
+        raise FileNotFoundError(f"找不到地图工程 '{clean_id}'")
+    cur = load_project_review(pd)
+    for k in ("status", "approved_items", "feedback_history", "last_agent_summary"):
+        if k in patch:
+            cur[k] = patch[k]
+    if "add_feedback" in patch and isinstance(patch["add_feedback"], dict):
+        fb = dict(patch["add_feedback"])
+        fb.setdefault("created_at", _now_str())
+        fb.setdefault("revision", _sync_stage_revision(pd)["revision"])
+        cur.setdefault("feedback_history", []).append(fb)
+        if fb.get("verdict") in ("approved", "needs_changes"):
+            cur["status"] = fb["verdict"]
+    return save_project_review(pd, cur)
 
 
 def update_stage_config(pid: str, patch: dict[str, Any]) -> dict[str, Any]:
     clean_id = sanitize_id(pid)
-    cur = load_stage_config(clean_id)
-    merged = dict(cur)
-    for k in ("name", "name_en", "version", "author", "description", "description_en", "theme", "base_stage_id"):
-        if k in patch:
-            merged[k] = patch[k]
-    for sec in ("visual", "audio", "rules"):
-        if isinstance(patch.get(sec), dict):
-            sub = dict(merged.get(sec) or {})
-            sub.update(patch[sec])
-            merged[sec] = sub
-    if isinstance(patch.get("gimmicks"), list):
-        merged["gimmicks"] = patch["gimmicks"]
-    save_stage_config(clean_id, merged)
-    return get_project_detail(clean_id)
+    pd = project_dir(clean_id)
+    base_revision = patch.get("base_revision")
+    base_config = patch.get("base_config") if isinstance(patch.get("base_config"), dict) else None
+    raw_cfg = patch.get("config") if isinstance(patch.get("config"), dict) else patch
+    with project_write_lock(pd):
+        cur = load_stage_config(clean_id)
+        merged = dict(cur)
+        for k in ("name", "name_en", "version", "author", "description", "description_en", "theme", "base_stage_id"):
+            if k in raw_cfg:
+                merged[k] = raw_cfg[k]
+        for sec in ("visual", "audio", "rules"):
+            if isinstance(raw_cfg.get(sec), dict):
+                sub = dict(merged.get(sec) or {})
+                sub.update(raw_cfg[sec])
+                merged[sec] = sub
+        if isinstance(raw_cfg.get("gimmicks"), list):
+            merged["gimmicks"] = raw_cfg["gimmicks"]
+        save_stage_config(clean_id, merged, base_revision=base_revision, base_config=base_config)
+        return get_project_detail(clean_id)
 
 
 # =============================================================================
@@ -496,6 +694,7 @@ def import_stage_layer(
 
     if layer in ("plane_b", "plane_a"):
         _refresh_thumbnail(pd)
+    _sync_stage_revision(pd)
     return get_project_detail(clean_id)
 
 
@@ -506,6 +705,7 @@ def delete_stage_layer(pid: str, layer: str) -> dict[str, Any]:
         raise ValueError("仅可选图层 (overlay) 支持直接删除")
     target = pd / f"{layer}.png"
     target.unlink(missing_ok=True)
+    _sync_stage_revision(pd)
     return get_project_detail(clean_id)
 
 
@@ -546,8 +746,9 @@ def process_stage_layer(
     else:
         raise ValueError(f"未知的图像处理操作: {op}")
 
-    img.save(fp, format="PNG")
+    _save_pil_png_atomic(img, fp)
     _refresh_thumbnail(pd)
+    _sync_stage_revision(pd)
     return get_project_detail(clean_id)
 
 
@@ -768,7 +969,7 @@ def import_bgm_wav(pid: str, wav_bytes: bytes, filename: str = "bgm.wav", bgm_mo
     if len(final_wav) > 96 * 1024 * 1024:
         raise ValueError("解码后的 44.1kHz 立体声 WAV 超过 96 MB 上限（约 9.5 分钟），请裁剪曲目长度后再上传")
 
-    (pd / "bgm.wav").write_bytes(final_wav)
+    atomic_write_bytes(pd / "bgm.wav", final_wav)
     cfg["audio"]["bgm_filename"] = Path(filename).name[:64]
     if cfg["audio"]["bgm_mode"] == "vanilla":
         cfg["audio"]["bgm_mode"] = bgm_mode if bgm_mode in ("mix", "override") else "mix"
@@ -908,9 +1109,12 @@ def audit_project(pid: str) -> dict[str, Any]:
         d5 += 6
     else:
         d5_notes.append("缺少 thumbnail.png 预览缩略图")
+    # Ensure bad_files never includes hidden studio metadata or playtest shots
     bad_files = [
         f.name for f in pd.iterdir()
-        if f.is_file() and (f.suffix.lower() in FORBIDDEN_EXTS or f.suffix.lower() in ROM_FORBIDDEN_EXTS or (f.suffix.lower() == ".md" and f.name.lower() != "readme.md"))
+        if f.is_file()
+        and not f.name.startswith(".")
+        and (f.suffix.lower() in FORBIDDEN_EXTS or f.suffix.lower() in ROM_FORBIDDEN_EXTS or (f.suffix.lower() == ".md" and f.name.lower() != "readme.md"))
     ]
     if not bad_files:
         d5 += 8
@@ -920,11 +1124,150 @@ def audit_project(pid: str) -> dict[str, Any]:
     total += d5
 
     grade = "S" if total >= 90 else ("A" if total >= 80 else ("B" if total >= 65 else "C"))
+    audio_mode = str((cfg.get("audio") or {}).get("bgm_mode") or "vanilla").lower()
+    has_custom_bgm = (pd / "bgm.wav").is_file() and audio_mode != "vanilla"
     return {
         "ok": total >= 70 and not bad_files and pb_p.is_file() and pa_p.is_file(),
         "score": total,
         "grade": grade,
         "checks": checks,
+        "visual_checks": {
+            "seam": {"ok": d1 >= 20, "score": d1, "max": 25, "notes": d1_notes},
+            "footing": {"ok": d2 >= 15, "score": d2, "max": 20, "notes": d2_notes},
+            "occlusion": {"ok": d2 >= 15, "notes": d2_notes},
+            "readability": {"ok": d3 >= 12, "score": max(0, d3), "max": 15, "notes": d3_notes},
+        },
+        "gimmick_count": len(active_gims),
+        "gimmick_status": "not_applicable" if len(active_gims) == 0 else "pending_runtime",
+        "audio_review": "pending_human_listen" if has_custom_bgm else "not_applicable",
+    }
+
+
+def evaluate_stage_verification(
+    cfg: dict[str, Any],
+    verify_data: dict[str, Any] | None,
+    *,
+    per_gimmick_results: list[dict[str, Any]] | None = None,
+    audit_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Honest Stage Studio runtime & visual verification evaluator (STAGE01).
+
+    - Always retains footing, seam, occlusion, and readability checks for ALL stages.
+    - 0 enabled gimmicks -> `gimmick_verification.status == "not_applicable"` (ok=True).
+    - >1 enabled gimmicks with only aggregate `total_triggers` -> `status == "inconclusive"` (ok=False),
+      because total_triggers cannot prove every individual gimmick triggered!
+    - Custom BGM stays `"pending_human_listen"` (never auto-marked audio pass).
+    """
+    cs = (verify_data or {}).get("custom_stage") or {}
+    enabled_gims = [g for g in (cfg.get("gimmicks") or []) if g.get("enabled", True)]
+    n_enabled = len(enabled_gims)
+    total_triggers = int(cs.get("triggers", 0) or 0)
+    tex_ok = bool(cs.get("active") and cs.get("tex_b") and cs.get("tex_a")) if cs else False
+
+    visual_checks = (audit_data or {}).get("visual_checks") or {
+        "seam": {"ok": True},
+        "footing": {"ok": True},
+        "occlusion": {"ok": True},
+        "readability": {"ok": True},
+    }
+    visual_checks = {
+        **visual_checks,
+        "textures_loaded": {
+            "ok": tex_ok,
+            "active": bool(cs.get("active")),
+            "tex_b": bool(cs.get("tex_b")),
+            "tex_a": bool(cs.get("tex_a")),
+        },
+    }
+
+    if n_enabled == 0:
+        gim_ver = {
+            "status": "not_applicable",
+            "ok": True,
+            "enabled_count": 0,
+            "total_triggers": total_triggers,
+            "per_gimmick": [],
+            "reason": "纯视觉舞台（无启用地形机关），机关验证项标记为 not_applicable",
+        }
+    elif n_enabled == 1:
+        g0 = enabled_gims[0]
+        g_ok = total_triggers > 0
+        gim_ver = {
+            "status": "pass" if g_ok else "fail",
+            "ok": g_ok,
+            "enabled_count": 1,
+            "total_triggers": total_triggers,
+            "per_gimmick": [{"name": g0.get("name"), "type": g0.get("type"), "triggers": total_triggers, "passed": g_ok}],
+            "reason": "" if g_ok else f"启用的机关「{g0.get('name')}」实机触发次数为 0",
+        }
+    else:
+        if per_gimmick_results is not None and len(per_gimmick_results) == n_enabled:
+            all_ok = all(bool(r.get("passed")) for r in per_gimmick_results)
+            confirmed_fails = [str(r.get("name") or r.get("type")) for r in per_gimmick_results if r.get("status") == "fail"]
+            not_reached = [str(r.get("name") or r.get("type")) for r in per_gimmick_results if r.get("status") == "not_reached"]
+            if all_ok:
+                g_status = "pass"
+                g_reason = ""
+            elif confirmed_fails:
+                g_status = "fail"
+                g_reason = f"已证实失效：{', '.join(confirmed_fails)}" + (f"；另 {len(not_reached)} 项未证实进入触发区：{', '.join(not_reached)}" if not_reached else "")
+            elif not_reached:
+                g_status = "not_reached"
+                g_reason = f"触发条件未证实满足（未证实进入触发区/线位，不足以判定失效）：{', '.join(not_reached)}"
+            else:
+                failed_names = [str(r.get("name") or r.get("type")) for r in per_gimmick_results if not r.get("passed")]
+                g_status = "fail"
+                g_reason = f"以下机关单独验证未触发：{', '.join(failed_names)}"
+            gim_ver = {
+                "status": g_status,
+                "ok": all_ok,
+                "enabled_count": n_enabled,
+                "passed_count": sum(1 for r in per_gimmick_results if r.get("passed")),
+                "not_reached_count": len(not_reached),
+                "failed_count": len(confirmed_fails),
+                "total_triggers": total_triggers,
+                "per_gimmick": per_gimmick_results,
+                "reason": g_reason,
+            }
+        else:
+            pending_gims = [
+                {
+                    "index": idx_g,
+                    "name": g.get("name") or f"机关 #{idx_g + 1}",
+                    "type": g.get("type") or "",
+                    "x_min": g.get("x_min"),
+                    "x_max": g.get("x_max"),
+                    "status": "inconclusive",
+                    "passed": False,
+                }
+                for idx_g, g in enumerate(enabled_gims)
+            ]
+            gim_ver = {
+                "status": "inconclusive",
+                "ok": False,
+                "enabled_count": n_enabled,
+                "total_triggers": total_triggers,
+                "per_gimmick": [],
+                "pending_gimmicks": pending_gims,
+                "can_retest_individually": True,
+                "reason": (
+                    f"启用了 {n_enabled} 个机关，合计触发 {total_triggers} 次；"
+                    "总计数不能证明全部机关均有效（有触发，单项未确认），请点击「逐个复测」做隔离验证。"
+                ),
+            }
+
+    aud_cfg = cfg.get("audio") or {}
+    audio_review = (
+        "pending_human_listen"
+        if str(aud_cfg.get("bgm_mode") or "vanilla").lower() != "vanilla" and bool(aud_cfg.get("bgm_filename"))
+        else "not_applicable"
+    )
+    overall_ok = bool(tex_ok and gim_ver["ok"])
+    return {
+        "ok": overall_ok,
+        "visual_checks": visual_checks,
+        "gimmick_verification": gim_ver,
+        "audio_review": audio_review,
     }
 
 
@@ -1044,28 +1387,49 @@ def install_project_to_launcher(
     enable: bool = True,
     select_in_launcher: bool = False,
 ) -> dict[str, Any]:
-    """Export `.yyhstage` directly into `stage_mods/<id>.yyhstage` and update Launcher settings."""
+    """Export `.yyhstage` directly into `stage_mods/<id>.yyhstage` with atomic write & SHA-256 readback."""
     raw, rep = export_yyhstage_bytes(pid)
-    STAGE_MODS_DIR.mkdir(parents=True, exist_ok=True)
-    dst = STAGE_MODS_DIR / f"{rep['id']}.yyhstage"
-    dst.write_bytes(raw)
+    mods_dir = get_stage_mods_dir()
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    dst = mods_dir / f"{rep['id']}.yyhstage"
+    atomic_write_bytes(dst, raw)
+    actual_sha = hashlib.sha256(dst.read_bytes()).hexdigest()
+    if actual_sha != rep["sha256"]:
+        raise RuntimeError(f"安装校验失败：SHA-256 不一致 ({actual_sha} != {rep['sha256']})")
 
-    settings: dict[str, Any] = {}
-    if USER_SETTINGS_PATH.is_file():
-        try:
-            settings = json.loads(USER_SETTINGS_PATH.read_text(encoding="utf-8"))
-        except Exception:
-            settings = {}
-    if enable:
-        dis = [str(x) for x in settings.get("disabled_stage_mods", []) if str(x) != rep["id"]]
-        settings["disabled_stage_mods"] = dis
-    if select_in_launcher:
-        settings["stage"] = f"stage_mod:{rep['id']}"
-    USER_SETTINGS_PATH.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
-
+    rep["installed"] = True
     rep["installed_path"] = str(dst.resolve())
-    rep["enabled_in_launcher"] = enable
-    rep["selected_in_launcher"] = select_in_launcher
+    rep["verified_sha256"] = actual_sha
+    rep["activated"] = False
+    rep["status"] = "installed"
+
+    settings_path = get_user_settings_path()
+    if enable or select_in_launcher:
+        settings: dict[str, Any] = {}
+        if settings_path.is_file():
+            try:
+                settings = json.loads(settings_path.read_text(encoding="utf-8"))
+            except Exception:
+                settings = {}
+        if enable:
+            dis = [str(x) for x in settings.get("disabled_stage_mods", []) if str(x) != rep["id"]]
+            settings["disabled_stage_mods"] = dis
+        if select_in_launcher:
+            settings["stage"] = f"stage_mod:{rep['id']}"
+        try:
+            _write_user_settings_atomic(settings_path, settings)
+            rep["activated"] = bool(select_in_launcher)
+            rep["enabled_in_launcher"] = bool(enable)
+            rep["selected_in_launcher"] = bool(select_in_launcher)
+        except Exception as exc:
+            rep["activated"] = False
+            rep["enabled_in_launcher"] = False
+            rep["selected_in_launcher"] = False
+            rep["status"] = "copied_not_activated"
+            rep["activation_error"] = str(exc)
+    else:
+        rep["enabled_in_launcher"] = False
+        rep["selected_in_launcher"] = False
     return rep
 
 
@@ -1138,21 +1502,137 @@ def _make_dll_runner_script(cli_args: list[str]) -> str:
     )
 
 
-def _build_stage_test_inputs(walk_to_center: bool = True, total_frames: int = 360) -> bytes:
-    """2-port retro pad stream that waits past intro (~300f) then walks P1 & P2 into center to test gimmicks!"""
-    R, L, U = 1 << 7, 1 << 6, 1 << 4
+def _build_stage_test_inputs(
+    walk_to_center: bool = True,
+    total_frames: int = 360,
+    *,
+    target_x_norm: float | None = None,
+    target_lane: str = "both",
+    add_jump: bool = True,
+) -> bytes:
+    """2-port retro pad stream that waits past intro (~300f) then walks fighters toward the target arena zone & lane!"""
+    # Exact Genesis Plus GX libretro pad bits: Up=4, Left=6, Right=7, MD_C(JOYPAD_A)=8, MD_X(JOYPAD_L)=10
+    R, L, U, C, X = 1 << 7, 1 << 6, 1 << 4, 1 << 8, 1 << 10
     n = max(120, int(total_frames))
+    want_back = str(target_lane or "both").strip().lower() == "back"
     buf = bytearray()
     for f in range(n):
         m1, m2 = 0, 0
-        if walk_to_center and f >= 305:
-            if f < 340:
-                m1, m2 = R, L
-            elif f < 350:
-                m1, m2 = U, 0
+        if f >= 302:
+            if want_back and 306 <= f <= 312:
+                # Hop to back lane (MD Up+C in YYH MD), then walk inward to reach center back-lane gimmicks
+                m1, m2 = U | C, U | C
+            elif target_x_norm is not None:
+                # Walk toward side zone for up to ~115f (~full walk to lava/corner), then hold inside zone
+                # so periodic gimmicks (e.g. interval_frames=240) catch the fighter during their active window!
+                if target_x_norm < 0.36:
+                    if f < min(n - 18, 418):
+                        m1, m2 = L, L
+                    elif add_jump and n - 18 <= f < n - 10:
+                        m1, m2 = U | L, L
+                elif target_x_norm > 0.64:
+                    if f < min(n - 18, 418):
+                        m1, m2 = R, R
+                    elif add_jump and n - 18 <= f < n - 10:
+                        m1, m2 = U | R, R
+                else:
+                    if f < min(n - 18, 365):
+                        m1, m2 = R, L
+                    elif add_jump and f < min(n - 18, 365) + 10:
+                        m1, m2 = U, 0
+            elif walk_to_center:
+                if f < 340:
+                    m1, m2 = R, L
+                elif add_jump and f < 350:
+                    m1, m2 = U, 0
         buf.extend(m1.to_bytes(2, "little"))
         buf.extend(m2.to_bytes(2, "little"))
     return bytes(buf)
+
+
+def _ensure_ascii_temp_dir(subdir_name: str) -> Path:
+    """Return a guaranteed pure-ASCII temp directory so C++ `stbi_write_png` / ANSI `fopen` never fails on CJK paths!"""
+    candidates = [Path(tempfile.gettempdir())]
+    if sys.platform == "win32":
+        candidates.extend([Path("C:/Windows/Temp"), Path("C:/Temp")])
+    for base in candidates:
+        try:
+            s = str(base.resolve())
+            s.encode("ascii")
+            d = base.resolve() / subdir_name
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+        except Exception:
+            continue
+    d = Path(tempfile.gettempdir()) / subdir_name
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _is_pure_ascii_path(p: Path) -> bool:
+    try:
+        str(p.resolve()).encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _stage_ascii_copy_if_needed(pd: Path, ascii_tmp: Path) -> Path:
+    """If `pd` contains non-ASCII chars or spaces, stage lightweight stage files into pure-ASCII dir for C++ DLL."""
+    s = str(pd.resolve())
+    if _is_pure_ascii_path(pd) and (" " not in s):
+        return pd.resolve()
+    staged = ascii_tmp / "stage_mod_ascii"
+    if staged.exists():
+        shutil.rmtree(staged, ignore_errors=True)
+    staged.mkdir(parents=True, exist_ok=True)
+    for fn in ("stage.json", "plane_b.png", "plane_a.png", "overlay.png", "bgm.wav"):
+        src = pd / fn
+        if src.is_file():
+            shutil.copy2(src, staged / fn)
+    return staged.resolve()
+
+
+def _verify_and_commit_screenshot(dll_shot_p: Path, final_shot_p: Path) -> dict[str, Any]:
+    """Decode-verify `dll_shot_p` via PIL and atomically copy to `final_shot_p` (even on CJK+space paths!)."""
+    if not dll_shot_p.is_file() or dll_shot_p.stat().st_size < 64:
+        return {
+            "ok": False,
+            "path": "",
+            "width": 0,
+            "height": 0,
+            "decoded": False,
+            "error": f"引擎未生成有效截图文件 ({dll_shot_p.name})",
+        }
+    try:
+        with Image.open(dll_shot_p) as im:
+            im.load()
+            w, h = im.size
+        if w <= 0 or h <= 0:
+            raise ValueError(f"截图尺寸无效 ({w}x{h})")
+        final_shot_p.parent.mkdir(parents=True, exist_ok=True)
+        if dll_shot_p.resolve() != final_shot_p.resolve():
+            atomic_write_bytes(final_shot_p, dll_shot_p.read_bytes())
+        with Image.open(final_shot_p) as im2:
+            im2.load()
+            w2, h2 = im2.size
+        return {
+            "ok": True,
+            "path": str(final_shot_p.resolve()),
+            "width": w2,
+            "height": h2,
+            "decoded": True,
+            "error": "",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "path": "",
+            "width": 0,
+            "height": 0,
+            "decoded": False,
+            "error": f"截图保存或解码失败: {exc}",
+        }
 
 
 _ACTIVE_PLAYTEST_LOCK = threading.Lock()
@@ -1241,14 +1721,31 @@ def launch_stage_playtest(
     hd_packs_str = ";".join(str(p) for p in hd_dirs)
 
     if headless or headless_shot_out is not None:
-        tmp_dir = Path(tempfile.gettempdir()) / f"yyh_stage_playtest_{clean_id}"
-        tmp_dir.mkdir(parents=True, exist_ok=True)
+        ascii_tmp = _ensure_ascii_temp_dir(f"yyh_stage_playtest_{clean_id}")
         shot_p = Path(headless_shot_out) if headless_shot_out else (pd / "playtest_shot.png")
         shot_p.parent.mkdir(parents=True, exist_ok=True)
-        rep_bin = tmp_dir / "stage_verify.bin"
+        # Never allow a stale screenshot from an earlier run to masquerade as this run's output (S01/S02)
+        if shot_p.is_file():
+            try:
+                shot_p.unlink()
+            except OSError:
+                pass
+        dll_shot_p = ascii_tmp / "stage_shot.png"
+        if dll_shot_p.is_file():
+            try:
+                dll_shot_p.unlink()
+            except OSError:
+                pass
+        stage_mod_arg = _stage_ascii_copy_if_needed(pd, ascii_tmp)
+        rep_bin = ascii_tmp / "stage_verify.bin"
         rep_bin.write_bytes(_build_stage_test_inputs(walk_to_center=True, total_frames=headless_frames))
-        ver_json = tmp_dir / "stage_verify.json"
-        cfg_p = tmp_dir / "stage_verify.cfg"
+        ver_json = ascii_tmp / "stage_verify.json"
+        if ver_json.is_file():
+            try:
+                ver_json.unlink()
+            except OSError:
+                pass
+        cfg_p = ascii_tmp / "stage_verify.cfg"
         st_dir = REPO_DIR / "hd_client" / "states"
         if not st_dir.is_dir():
             st_dir = REPO_DIR / "states"
@@ -1260,7 +1757,7 @@ def launch_stage_playtest(
             "rec_ports=2",
             f"replay_file={rep_bin.resolve()}",
             f"replay_verify_out={ver_json.resolve()}",
-            f"test_shot_out={shot_p.resolve()}",
+            f"test_shot_out={dll_shot_p.resolve()}",
             "ai_p1=0",
             "ai_p2=0",
             "sound_on=0",
@@ -1271,7 +1768,7 @@ def launch_stage_playtest(
             "s2=0",
             f"s3={p2_idx}",
             f"stage={int(cfg['base_stage_id'])}",
-            f"stage_mod={pd}",
+            f"stage_mod={stage_mod_arg}",
         ]
         if hd_packs_str:
             cfg_lines.append(f"hd_packs={hd_packs_str}")
@@ -1281,18 +1778,28 @@ def launch_stage_playtest(
         if inspector:
             cli_args.append("--hd-inspector")
         helper = _make_dll_runner_script(cli_args)
-        res = subprocess.run([sys.executable, "-c", helper], cwd=str(REPO_DIR), capture_output=True, text=True, timeout=60)
+        _nw = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        res = subprocess.run([sys.executable, "-c", helper], cwd=str(REPO_DIR), capture_output=True, text=True, timeout=60, creationflags=_nw)
         verify_data: dict[str, Any] = {}
         if ver_json.is_file():
             try:
                 verify_data = json.loads(ver_json.read_text(encoding="utf-8"))
             except Exception:
                 pass
+        shot_status = _verify_and_commit_screenshot(dll_shot_p, shot_p)
+        eval_rep = evaluate_stage_verification(cfg, verify_data, audit_data=audit_project(clean_id))
+        rendered_ok = bool(res.returncode == 0 and shot_status["ok"])
         return {
-            "ok": res.returncode == 0 and shot_p.is_file(),
+            "ok": bool(rendered_ok and eval_rep["ok"]),
+            "rendered_ok": rendered_ok,
+            "verified_ok": bool(eval_rep["ok"]),
             "returncode": res.returncode,
-            "screenshot": str(shot_p.resolve()) if shot_p.is_file() else "",
+            "screenshot": shot_status["path"],
+            "screenshot_status": shot_status,
             "verify": verify_data,
+            "visual_checks": eval_rep["visual_checks"],
+            "gimmick_verification": eval_rep["gimmick_verification"],
+            "audio_review": eval_rep["audio_review"],
             "stdout": res.stdout[-2000:],
             "stderr": res.stderr[-1000:],
         }
@@ -1328,4 +1835,218 @@ def launch_stage_playtest(
         "stacked_hd_packs": [p.name for p in hd_dirs],
         "quick_battle": f"{p1_slug} vs {p2_slug} (base={int(cfg['base_stage_id'])})",
         "hotkeys": "F5=快速重开 · Ctrl+F7=热重载地图与机关 · Ctrl+F8=实时机关探针HUD · F12=无损截图 · Esc=退出试玩",
+    }
+
+
+def verify_stage_gimmicks_isolated(
+    pid: str,
+    *,
+    p1_slug: str = "yusuke",
+    p2_slug: str = "toguro",
+    headless_frames: int = 365,
+) -> dict[str, Any]:
+    """Run isolated single-gimmick verification in temporary clones so every gimmick gets its own real verdict (S01).
+
+    NEVER modifies the original stage project on disk!
+    """
+    if not HD_DLL.is_file():
+        raise FileNotFoundError(f"未找到高清引擎 DLL: {HD_DLL}")
+    from character_studio.mod_patcher import verify_official_rom
+
+    rom_info = verify_official_rom()
+    clean_id = sanitize_id(pid)
+    pd = project_dir(clean_id).resolve()
+    cfg = load_stage_config(clean_id)
+    enabled_gims = [g for g in (cfg.get("gimmicks") or []) if g.get("enabled", True)]
+
+    p1_idx = FIGHTER_SLUG_TO_ROM_IDX.get(str(p1_slug).lower(), 4)
+    p2_idx = FIGHTER_SLUG_TO_ROM_IDX.get(str(p2_slug).lower(), 11)
+    if p2_idx == p1_idx:
+        p2_idx = 11 if p1_idx != 11 else 4
+
+    st_dir = REPO_DIR / "hd_client" / "states"
+    if not st_dir.is_dir():
+        st_dir = REPO_DIR / "states"
+
+    base_run = launch_stage_playtest(
+        clean_id,
+        p1_slug=p1_slug,
+        p2_slug=p2_slug,
+        headless=True,
+        headless_frames=headless_frames,
+    )
+    if len(enabled_gims) <= 1:
+        return base_run
+
+    ascii_root = _ensure_ascii_temp_dir(f"yyh_stage_gim_iso_{clean_id}")
+    per_results: list[dict[str, Any]] = []
+    for idx_g, g in enumerate(enabled_gims):
+        sub_dir = ascii_root / f"g_{idx_g:02d}"
+        if sub_dir.exists():
+            shutil.rmtree(sub_dir, ignore_errors=True)
+        sub_dir.mkdir(parents=True, exist_ok=True)
+        for fn in ("plane_b.png", "plane_a.png", "overlay.png"):
+            src = pd / fn
+            if src.is_file():
+                shutil.copy2(src, sub_dir / fn)
+        iso_cfg = json.loads(json.dumps(cfg))
+        iso_cfg["gimmicks"] = [json.loads(json.dumps(g))]
+        (sub_dir / "stage.json").write_text(json.dumps(iso_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        x0 = float(g.get("x_min", 0.35))
+        x1 = float(g.get("x_max", 0.65))
+        x_mid = max(0.05, min(0.95, 0.5 * (x0 + x1)))
+        req_lane = str(g.get("lane") or "both").strip().lower()
+        iv_f = int(g.get("interval_frames") or 0)
+        af_f = int(g.get("active_frames") or 30)
+        # Give side zones and periodic gimmicks enough frames to walk into the zone AND span an active eruption window!
+        run_frames = max(365, int(headless_frames))
+        if x_mid < 0.30 or x_mid > 0.70:
+            run_frames = max(run_frames, 430)
+        if iv_f > 0:
+            run_frames = max(run_frames, 340 + min(iv_f, 360) + min(af_f, 90))
+        rep_bin = sub_dir / "iso_verify.bin"
+        rep_bin.write_bytes(
+            _build_stage_test_inputs(
+                walk_to_center=True,
+                total_frames=run_frames,
+                target_x_norm=x_mid,
+                target_lane=req_lane,
+                add_jump=True,
+            )
+        )
+        ver_json = sub_dir / "iso_verify.json"
+        shot_tmp = sub_dir / "iso_shot.png"
+        cfg_p = sub_dir / "iso_verify.cfg"
+        cfg_lines = [
+            f"rom={rom_info['path']}",
+            f"state_dir={st_dir.resolve()}",
+            "mode=1v1",
+            "replay_mode=1",
+            "rec_ports=2",
+            f"replay_file={rep_bin.resolve()}",
+            f"replay_verify_out={ver_json.resolve()}",
+            f"test_shot_out={shot_tmp.resolve()}",
+            "ai_p1=0",
+            "ai_p2=0",
+            "sound_on=0",
+            "chromeless=1",
+            "zoom=3",
+            f"s0={p1_idx}",
+            "s1=0",
+            "s2=0",
+            f"s3={p2_idx}",
+            f"stage={int(cfg['base_stage_id'])}",
+            f"stage_mod={sub_dir.resolve()}",
+        ]
+        cfg_p.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+        helper = _make_dll_runner_script(["yyh_hd", "--ai-cfg", str(cfg_p)])
+        _nw = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        r_iso = subprocess.run([sys.executable, "-c", helper], cwd=str(REPO_DIR), capture_output=True, text=True, timeout=60, creationflags=_nw)
+        v_iso: dict[str, Any] = {}
+        if ver_json.is_file():
+            try:
+                v_iso = json.loads(ver_json.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        cs_i = v_iso.get("custom_stage") or {}
+        trigs = int(cs_i.get("triggers", 0) or 0)
+        passed_i = bool(r_iso.returncode == 0 and trigs > 0)
+
+        # A6: Inspect observed fighter coordinates & lanes from yyh_hd.dll to distinguish
+        # "conditions not met (not_reached)" vs "confirmed malfunction (fail)"!
+        obs_fighters: list[dict[str, Any]] = []
+        for frow in (v_iso.get("fighters") or []):
+            if isinstance(frow, list) and len(frow) >= 18:
+                sx_raw = int(frow[5])
+                loff_val = int(frow[17])
+                # Sprite screen X relative to center 288 across 440px arena_w (arena_half_w=220)
+                est_xn = round(max(0.0, min(1.0, 0.5 + (sx_raw - 288.0) / 440.0)), 3)
+                obs_fighters.append({
+                    "slot": int(frow[0]),
+                    "screen_x": sx_raw - 128,
+                    "est_x_norm": est_xn,
+                    "lane": "back" if loff_val < 0 else "front",
+                    "loff": loff_val,
+                })
+        reached_x = bool(passed_i or any((x0 - 0.04) <= f["est_x_norm"] <= (x1 + 0.04) for f in obs_fighters))
+        if req_lane in ("", "both", "all"):
+            reached_lane = True
+        else:
+            reached_lane = bool(passed_i or any(f["lane"] == req_lane for f in obs_fighters))
+        actual_play_frames = max(0, int(v_iso.get("total_frames") or run_frames) - 310)
+        reached_phase = bool(passed_i or iv_f <= 0 or actual_play_frames >= iv_f)
+        # Honesty guard (A6): yyh_hd.dll currently exports final-frame `screen_x` & `loff`, NOT per-frame
+        # `world_x` vs `arena_center_wx` or `active_now` overlap. Therefore only continuous center-corridor
+        # gimmicks (which fighters provably cross at spawn/walk) have proven reachability when triggers==0;
+        # side-edge or periodic gimmicks with 0 triggers MUST be reported as `not_reached` (unconfirmed),
+        # never falsely condemned as broken!
+        is_center_continuous = bool(x0 <= 0.50 <= x1 and iv_f <= 0 and req_lane in ("", "both", "all", "front"))
+        world_x_proven = bool(passed_i or is_center_continuous)
+        conditions_met = bool(passed_i or (world_x_proven and reached_x and reached_lane and reached_phase))
+
+        obs_xs = [f["est_x_norm"] for f in obs_fighters]
+        obs_lanes = sorted({f["lane"] for f in obs_fighters})
+        obs_summary = (
+            f"终态 screen 估算 X≈[{min(obs_xs):.2f}..{max(obs_xs):.2f}] · 线位={'/'.join(obs_lanes)}"
+            if obs_xs else "未采到角色坐标"
+        )
+        if passed_i:
+            st_i = "pass"
+            reason_i = f"隔离实测触发 {trigs} 次"
+        elif not conditions_met:
+            st_i = "not_reached"
+            miss_parts: list[str] = []
+            if not reached_x:
+                miss_parts.append(f"未证实到达 X[{x0:.2f}..{x1:.2f}]")
+            if not reached_lane:
+                miss_parts.append(f"未证实进入 {req_lane} 线位")
+            if not reached_phase:
+                miss_parts.append(f"未证实覆盖周期活跃窗口(interval={iv_f}f)")
+            if not world_x_proven and not miss_parts:
+                miss_parts.append("无头探针仅含终态 screen_x，未证实 world_x 与周期激活窗口重叠")
+            reason_i = f"触发条件未证实满足（{'；'.join(miss_parts)}，不足以判定机关失效，建议实机手操走位验证）"
+        else:
+            st_i = "fail"
+            reason_i = f"已证实失效：测试角色已满足中心常驻区域与线位条件但仍触发 0 次（请检查触发参数）"
+
+        per_results.append({
+            "index": idx_g,
+            "name": g.get("name") or f"机关 #{idx_g + 1}",
+            "type": g.get("type") or "",
+            "x_min": x0,
+            "x_max": x1,
+            "lane": req_lane,
+            "triggers": trigs,
+            "status": st_i,
+            "passed": passed_i,
+            "reachability": {
+                "required_x_range": [x0, x1],
+                "required_lane": req_lane,
+                "interval_frames": iv_f,
+                "observed_fighters": obs_fighters,
+                "reached_x": reached_x,
+                "reached_lane": reached_lane,
+                "reached_phase": reached_phase,
+                "world_x_proven": world_x_proven,
+                "conditions_met": conditions_met,
+                "summary": obs_summary,
+            },
+            "reason": reason_i,
+        })
+
+    eval_rep = evaluate_stage_verification(
+        cfg,
+        base_run.get("verify") or {},
+        per_gimmick_results=per_results,
+        audit_data=audit_project(clean_id),
+    )
+    return {
+        **base_run,
+        "ok": bool(base_run.get("rendered_ok") and eval_rep["ok"]),
+        "verified_ok": bool(eval_rep["ok"]),
+        "visual_checks": eval_rep["visual_checks"],
+        "gimmick_verification": eval_rep["gimmick_verification"],
+        "audio_review": eval_rep["audio_review"],
+        "isolated_retest": True,
     }

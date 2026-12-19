@@ -1,18 +1,16 @@
 ---
 name: yyh-character-creator
 description: >-
-  Community-portable end-to-end playbook to co-create, draw/import sprites & palettes, lock visual
-  samples before scaling up, cover all 117 slots / 49 catalog actions / 181 hitboxes, author 7
-  tactical specials (modular archetypes + Skill-Forge 68000 scripts) with complete Ultimate hit
-  arcs, craft 8-slot custom FX & 8-track Z80 DPCM voices (with preemption checks), pass the 85+/100
-  Quality Audit & 4-stage real-hardware acceptance (including continuous intro-to-results duel
-  recording), and export/install a brand-new Original Custom Character (.yyhchar) for Yu Yu
-  Hakusho: Makyou Toitsusen (Mega Drive Character Studio v2.0).
+  Community-portable end-to-end playbook (v2.2) to triage creation routes (vanilla move tuning, HD skin,
+  vanilla skill mod, or original fighter), adapt to any AI environment (local, no-image relay, or web chat),
+  co-create safely with revisioned saves & snapshots/rollback, apply 1994 Treasure pixel/palette/cadence DNA
+  without template bloat, pass Honest Multi-Dimension Acceptance (BizHawk or pure-RAM native_libretro),
+  and deliver cleanly with separated export / playtest-install / activate.
 ---
 
-# YYH Original Character Creator (v2.0) — Community Co-Creation Playbook
+# YYH Original Character Creator (v2.1) — Zero-Barrier Community Playbook
 
-Use this skill whenever asked to **design, build, iterate, audit, or deliver a brand-new Original Custom Character (`.yyhchar`)** for *Yu Yu Hakusho: Makyou Toitsusen* (1994 Mega Drive) using **YYH Character Studio**.
+Use this skill whenever asked to **design, build, iterate, audit, or deliver a brand-new Original Custom Character (`.yyhchar`)** for *Yu Yu Hakusho: Makyou Toitsusen* (1994 Mega Drive) using **YYH Character Studio v2.1**.
 
 > **Zero-Copyright & Mod-Only Law (NEVER Violate)**
 > - **NEVER** modify or write any `.md` ROM file to disk.
@@ -21,108 +19,140 @@ Use this skill whenever asked to **design, build, iterate, audit, or deliver a b
 
 ---
 
-## 1. Studio Discovery & Tool-Agnostic Graceful Degradation
+## 0. Fast 3-Route Triage & Environment Auto-Probe (DO THIS FIRST!)
 
-1. **Discover live capabilities first** (never assume hardcoded counts or budgets if the Studio upgrades):
-   - HTTP REST: `GET /api/v1/meta`, `GET /api/v1/agent-guide`, `GET /api/v1/openapi.json` (default `http://127.0.0.1:19940`, auto-probed on launch).
-   - Zero-boilerplate Python SDK (when running locally inside the repo):
-     ```python
-     from character_studio import StudioClient
+### 0.1 Route Triage — Don't Force a 117-Slot Scratch Build When a Lighter Route Fits Better!
+Before building from scratch, confirm which of the 3 routes actually matches the player's goal:
+1. **Route A — Vanilla Appearance Reskin / Genderbend / Anime Skin (~10 min, keeps 100% vanilla feel)**
+   - Example: *"Female Younger Toguro (Toguro-Mei) with identical moves"*, *"Skirt Chu"*, *"Anime-style Yusuke outfit"*.
+   - **Redirect immediately to HD Pack Studio (`19960`)** and follow [../yyh-hd-pack-creator/SKILL.md](../yyh-hd-pack-creator/SKILL.md) (lock Portrait + Sheet 1 first, then run `api.align_vanilla_geometry()` + `api.geometry_audit()` so zero frames jump in size!).
+2. **Route B — Vanilla 11-Fighter Skill / Balance Overhaul (~15 min, ZERO drawing required!)**
+   - Example: *"Give Genkai Spirit Mirror Reflect"*, *"Give Sensui 3-Red-Ball Kick"*, *"Unlock Red-HP supers"*.
+   - **Follow [../yyh-vanilla-fighter-mod/SKILL.md](../yyh-vanilla-fighter-mod/SKILL.md)** (`create_vanilla_project(..., skill_mode="hybrid")`).
+3. **Route C — Brand-New 100% Original Fighter (`.yyhchar`)**
+   - Continue below!
 
-     with StudioClient.local() as api:
-         rom = api.rom_status()
-         assert rom["ok"], f"Official ROM missing: {rom}"
-         guide = api.agent_guide()
-     ```
-2. **Player-chosen creative stack**: Art style, art pipeline (hand-drawn, procedural pixel art, commissioned sheets, AI-assisted, or hybrid), voice language (CN/JP/EN/non-verbal kiai), TTS/recording vendor, and screen-recording tools are **project inputs chosen by the player**, not fixed dependencies.
-3. **Graceful degradation under missing tools**:
-   - Missing image-gen/TTS plugins or emulator? Reuse player-provided assets, complete every reachable stage (API wiring, normalization, hitboxes, linter, audit, export), and **explicitly list every unverified gap** in the delivery report.
-   - Missing audio-listening capability? Render DPCM previews + real-match audio clips for the player to audition, and pair them with waveform checks and Z80 frame trigger logs to verify timing, duration, and truncation.
+### 0.2 Tool-Agnostic Environment Auto-Probe & Human-in-the-Loop Relay
+Community players use many different setups (Codex, Antigravity, Claude Code, Cursor, TraeWork, Qoder, MiniMax Code, WorkBuddy, Qwen Code, or web chat AI). **Probe what you have first and pick the matching mode**:
+- **Full-Auto Local Agent** (local HTTP/shell + image generation + TTS): Connect directly to `http://127.0.0.1:19940` (`StudioClient.local()`), generate sheets, import, test, and install end-to-end.
+- **No-ImageGen Agent (Human-in-the-Loop Art Relay)**: Do **NOT** fail or draw stick-figure placeholders! Output exact **copy-pasteable `4×4` sprite-sheet generation prompts** (pure flat `#FF00FF` magenta or `#00FF00` green background, 1994 16-bit anime cel shading, facing RIGHT, locked character anchor) for the player to run in JiMeng (即梦) / Doubao (豆包) / NanoBanana / Midjourney. Once the player provides the PNG path (or drops it in Studio), import with `preset="treasure_1994", lock_scale=True`!
+- **No-TTS / No-Audio Agent**: Call `api.synth_default_voices(pid)` so all 8 Z80 slots work immediately, AND hand the player a concise **8-line short-shout script card** (each `< 0.9s`, `super < 1.5s`) so they can either record directly via Studio's built-in microphone button or upload TTS clips later.
+- **Missing Emulator**: If BizHawk is absent, `auto_acceptance` automatically falls back to the pure-RAM **`native_libretro`** runner (`genesis_plus_gx_hd.{dll,dylib,so}`, zero BizHawk / zero ffmpeg required). If NO runtime runner or official ROM is available, `auto_acceptance` honestly reports `ok=False, runtime.status="not_run"` — NEVER claim full acceptance passed when runtime scenarios did not run! Complete static stages, save a snapshot, and explicitly list unverified runtime items.
+- **Concurrent Human + Agent Safety (v2.2)**: Always save a snapshot (`api.create_snapshot(pid, ...)`) before major edits, and pass `base_revision` (or use granular PATCH/PUT endpoints) so you never overwrite edits the player made in the Studio UI.
 
 ---
 
-## 2. Mega Drive Hardware & Studio Accounting Rules
+## 1. Studio Discovery & Starter Archetypes (Escape the `azure_fang` Clone Trap!)
 
-1. **Inventory Accounting (Do NOT Conflate Counts)**:
-   - Template baseline (`azure_fang`): **117 base meta-sprite slots** (plus expansion slots if specials need them), **192 animation table entries** (includes reuses & derivations), **181 hitbox table entries**, and **49 named real-hardware catalog actions** (`ANIM_CATALOG`). Always confirm current counts from `/api/v1/meta`.
-   - Every used base slot MUST bind to your character's original frames; **delete all unused template frames** and verify animation/frame/hitbox references leave zero template residue.
-2. **Sprite Canvas & Physique Calibration**:
-   - `112 × 112` 4-bit indexed PNG/NPY (`0..15`), ALWAYS drawn **facing RIGHT** (engine auto-H-flips left).
-   - Torso axis `center_x = 56`; grounded load-bearing feet touch `ground_y = 78`; air/tumble/knockdown frames follow their animation coordinates around `Y=56`.
-   - Canonical standing heights: **Yusuke `63 px`** (standard teen), **Kuwabara `71 px`** (recommended adult martial artist default), **Sensui `80 px`** (tall slender). Keep standing idle within `62..86 px` and never let non-crouch attacks shrink below `0.78 × idle_height`.
-   - VDP tile budget: recommended `<= 56 tiles/frame`, hard cap `60..64` (read `/api/v1/meta`), fighter bank `<= 4096 tiles` (`128 KB`).
-3. **9-bit CRAM Palette & HUD Law (16 Colors)**:
-   - Channels snap to `[0, 34, 68, 102, 136, 170, 204, 238]`.
-   - `0` Transparent · `1` Black outline `(0,0,0)` · `2` Pure white `(238,238,238)` (HUD borders, kanji, eye glints) · `3..5` Warm red/orange/gold HUD tones · `6..15` Character signature colors.
-   - Call `api.set_palettes(pid, p1=my_p1, auto_generate_alt=True)` for HUD-safe 2P/3P/4P swaps.
-   - **Runtime HUD Palette Trap**: Always check full/draining/low HP & SP bars with **two custom fighters on screen simultaneously** in the actual target launcher! Shared warm palette overrides can turn the cyan SP bar the same color as the HP bar; never mistake a recorder-only RAM color restore for default launcher behavior.
-4. **Hitbox Coordinates**: `{cx, cy, hw, hh}` where `cx` is relative to `center_x=56` (`+` forward) and `cy` is relative to `ground_y=78` (`-` upward).
+1. **Discover live capabilities first**:
+   ```python
+   from character_studio import StudioClient
+
+   with StudioClient.local() as api:
+       rom = api.rom_status()
+       assert rom["ok"], f"Official ROM missing: {rom}"
+       meta = api.meta()  # Check starter_templates, skill_forge_presets (14), budgets
+   ```
+2. **Choose the right starter skeleton (`clone_from`) — DO NOT blindly keep all 7 `azure_fang` filler moves**:
+   - **`clone_from="minimal_4slot"` (RECOMMENDED DEFAULT)**: Verified 192-anim / 181-hitbox skeleton with **authentic `30f` walk cadence** and only 4 core skill slots enabled (3 filler slots like `fusion_heal` / `air_barrage` / `sky_strike` start disabled — official 1994 fighters rarely have 7 moves; design with subtraction!).
+   - **`clone_from="jinrai"`** (if available locally): 100% original Thunder-Iaido reference skeleton with kickable stakes, `$A300` parry, decoy lane-switch, and 4-way steerable self-absorb super.
+   - **`clone_from="azure_fang"`**: Full 77-frame / 7-slot sandbox — **MUST** replace/delete ALL leftover `azure_fang` frames, rename/replace ALL demo skills, and upgrade walk `#5` cadence (`>= 24f`)!
+
+---
+
+## 2. 1994 Treasure 11-Fighter Aesthetics, Palette & Rhythm DNA (Hard Benchmarks)
+
+Auditing all 11 official 1994 Treasure fighters revealed **5 measurable secrets** that separate 90-point authentic fighters from 65-point generic mods:
+
+1. **Strict 10+2 Body Palette Law (Eliminates HUD SP-Bar & 2P–4P Bugs!)**:
+   - 9-bit CRAM levels: `[0, 34, 68, 102, 136, 170, 204, 238]`.
+   - `0` Transparent · `1` Pure Black `(0,0,0)` · `2` Pure White `(238,238,238)` · **`3..5` Warm HUD/Aura ONLY** (NEVER paint `3..5` onto regular body sprites — only on Spirit Charge `#19` aura or FX bursts!) · **`6..15` Character Body Ramps** (3-step primary garment `[6..8]`, 3-step secondary `[9..11]`, 2-step hair/accent `[12..13]`, 2-step warm anime skin `[14..15]`).
+   - Always use **`preset="treasure_1994"`** when importing frames or sprite sheets: Studio v2.1 automatically strips green/magenta/solid backdrops, despills 2px halo edges, **locks body pixels strictly to `[1, 2, 6..15]`**, removes 1px quantization speckles, applies **Selective Colored Outlines (`sel-out`)**, and locks ONE uniform scale factor across every cell (`lock_scale=True`)!
+2. **Canvas, Physique & VDP Rules**:
+   - `112 × 112` 4-bit indexed PNG/NPY, **facing RIGHT** (engine auto-flips left). Torso axis `X=56`, grounded feet `Y=78`.
+   - Canonical 1994 heights: **Yusuke `63 px`** (agile teen) · **Kuwabara `71 px`** (balanced martial artist) · **Sensui `80 px`** (tall slender) · **Toguro `84 px`** (hulking powerhouse). Keep standing idle within `62..86 px`; non-crouch attacks must never shrink below `0.78 × idle_height`.
+   - VDP cap: `<= 56 tiles/frame` recommended (`<= 60` hard), fighter bank `<= 4096 tiles` (`128 KB`).
+3. **Authentic 1994 Walk Cadence & Action Polish**:
+   - **NEVER ship an `18f` frantic walk cycle!** Reference official ROM walk cycles: agile fighters **`24..34 ticks`**, poised tall fighters (Sensui) **`36..52 ticks`**.
+   - Draw crisp **built-in motion smears / weapon arcs** directly into heavy attack keyframes (`#130`, `#131`, `#134`, `#149`) and a **3-frame animated aura** on Spirit Charge (`#19`) — this is where `idx 3..5` shines!
+4. **Authentic `32×32` HUD Portrait & `32×16` Kanji Nameplate**:
+   - Use a tight 1990s anime bust close-up facing right and pass **`add_treasure_border=True`** to `api.import_portrait(...)` for the exact 1994 1px black outer + 1px white inner HUD frame!
 5. **8-Track Z80 4-bit DPCM Voice Bank (`0x002E0000`, 8 kHz mono, 32 KB / ~8.18s total)**:
-   - Verified slot mapping (`character_studio/voice_bank.py`):
-     `0=kiai` (`0x06`, normals/charge) · `1=hurt` (`0x07`, heavy hit/knockdown) · `2=proj` (`0x08`, ground/shared air projectile) · `3=sky` (`0x09`, sky strike) · `4=rush` (`0x0A`, rush combo) · `5=blink` (`0x0B`, blink/counter) · `6=super` (`0x0C`, ultimate super) · `7=heal` (`0x0D`, heal/recovery).
+   - `0=kiai` · `1=hurt` · `2=proj` · `3=sky` · `4=rush` · `5=blink` · `6=super` · `7=heal`.
 
 ---
 
-## 3. Six-Phase End-to-End Co-Creation Workflow
+## 3. Anti-Template Rule-Breaking Combat Design Law (CRITICAL!)
 
-### Phase 1 — Combat Identity & 7-Slot Role Blueprint
-Before drawing or coding anything:
-1. State in **one sentence** how the character gains advantage and how opponents counter them.
-2. Lock silhouette, posture, physique, signature weapon/garment, primary color, iconic move, and how the Ultimate wins.
-3. Assign all **7 skill slots** (`rush_combo`, `ground_projectile`, `air_barrage`, `sky_strike`, `blink_clones`, `fusion_heal`, `super_storm`) so every slot serves a distinct tactical purpose without overlap.
+> **NEVER build another "7-Slot Swiss Army Knife + 5-Beat Rush-Explosion Ultimate" clone!**
+> Every official 1994 Treasure fighter breaks **ONE distinct engine rule**, and their Ultimate amplifies THAT exact rule:
+> - **Hiei**: 4-way steerable Black Dragon that can loop back to **self-absorb** into super-armor + `2×` attack speed!
+> - **Sensui**: Floating Red Spheres that he **kicks himself** into 4 trajectories + steerable Sacred Sphere!
+> - **Itsuki**: Remote-controlled Shadow Hand + full-screen **255f Time-Stop**!
+> - **Elder Toguro / Jin**: Decoy clones + player-steered Tornado/Chainsaw transformations!
+> - **Yusuke / Younger Toguro**: Hold-to-charge 8-tier beams & beam clashes!
 
-### Phase 2 — Visual Lock & Small-Sample Confirmation Gate (Confirm BEFORE Bulk Art!)
-Unless the player already supplied a complete sprite pack:
-1. Lock the character's design with a portrait or unified model sheet (mandatory when garments/weapons have fixed proportions).
-2. Produce **low-res MD-scale samples first** for 5 anchor categories: **Idle, Movement (walk/dash), Heavy Normal, Hitstun, and Signature Special** — present them as a contact sheet, keyframe strip, GIF, or short clip.
-3. Wait for player confirmation on silhouette, proportions, palette, and motion rhythm **before** generating the full pose library.
+**Mandatory Phase 1 Design Checklist**:
+1. State in **one sentence** which **ONE core combat rule** your fighter breaks, and how opponents counter it.
+2. Pick **1–2 signature Skill-Forge v2.1 mechanics** from the **14 built-in presets** / **18 primitives** (read [../yyh-skill-forge/SKILL.md](../yyh-skill-forge/SKILL.md)):
+   - `steerable_dragon_absorb` — 4-way D-pad steerable multi-hit summon + pull-back **self-absorb `2×` ATK armor awakening**!
+   - `kickable_stake_setup` + `stake_chain_detonate` — 3-distance floating setup props you can **slash/kick at 3 angles** OR **chain-detonate** into sky pillars!
+   - `true_parry_counter` — Authentic `$A300` metallic **melee parry** (0 dmg + freeze + warp behind) + `1.5×` projectile reflect!
+   - `orbit_body_bombs` — Depth-sorted **orbiting body bombs** that detonate & launch on your next melee hit!
+   - `decoy_lane_switch` — Leave a **delayed-fire 1:1 phantom decoy** on your old lane while hopping lanes (`switch_lane`)!
+   - `overcharge_reigun_triple` / `time_stop_barrage` — Hold-to-charge guard-grinding beam clash OR real time-stop + free-move setup!
+3. **Subtract filler moves**: You do **NOT** need all 7 slots enabled! Disable unused slots (especially never leave a meaningless `fusion_heal` that wastes SP unless healing is genuinely central to the fighter's identity!).
 
-### Phase 3 — Project Bootstrap, Full Sprite Coverage, Normalization & Hitboxes
-1. Create project (`clone_from="azure_fang"` for the verified 192-anim / 181-hitbox skeleton), customize profile, 16-color 4P palettes, original `32×32` portrait, and `32×16` kanji nameplate (`api.create_project`, `update_profile`, `set_palettes`, `import_portrait`, `generate_kanji`).
-2. Import complete original poses (typically 24–36+ distinct frames covering neutral, movement, normals, specials, reactions, cinematics) via `import_frame(..., preset="ai_concept")` / `import_sprite_sheet` / `batch_import_frames` (`mode="ground"` vs `mode="air"`), bind **100% of used ROM slots** via `api.bind_slots`, and delete all leftover `azure_fang` frames.
-3. **Mandatory Calibration**:
+---
+
+## 4. Five-Phase End-to-End Co-Creation Workflow
+
+### Phase 1 — Combat Identity, Silhouette & Rule-Breaking Blueprint
+Align with the player in one concise turn: core rule-breaking gimmick, counterplay, physique ruler (`63/71/80/84 px`), 10+2 color ramps, and 4–7 interlocking moves (no filler!).
+
+### Phase 2 — Visual Lock & 5-Anchor Sample Gate (Confirm BEFORE Bulk Art!)
+Unless the player already supplied a full sprite pack:
+1. Lock character design with a portrait + unified model sheet.
+2. Produce **5 low-res MD-scale anchor samples** (**Idle, Walk/Dash, Heavy Normal, Hitstun, Signature Special**) imported via `preset="treasure_1994"` and show them to the player for confirmation BEFORE scaling up to the full pose set.
+
+### Phase 3 — Full Sprite Coverage, Locked-Scale Import, Cadence & Hitboxes
+1. Bootstrap project (`clone_from="minimal_4slot"` or `"jinrai"` / `"azure_fang"`), set profile, 10+2 4P palettes (`auto_generate_alt=True`), bordered `32×32` portrait (`add_treasure_border=True`), and `32×16` kanji.
+2. Import full original pose library (typically 28–68 distinct frames covering all 49 catalog actions in [references/action_catalog_49.md](references/action_catalog_49.md)) using `import_sprite_sheet(..., preset="treasure_1994", lock_scale=True)` or `import_frame(..., preset="treasure_1994")`. Bind **100% of used ROM slots** (`api.bind_slots`) and delete all unused template frames.
+3. Run calibration & check cadence:
    ```python
    api.normalize_frames(pid, target_idle_height=71, center_x=56, ground_y=78)
-   # Optional whole-fighter rescale later: api.scale_all_frames(pid, target_stand_height=71, also_autofit_hitboxes=True)
    api.autofit_hitboxes(pid)
    ```
-4. **In-Motion & Edge-Case Polish** (read [references/action_catalog_49.md](references/action_catalog_49.md)):
-   - Check breathing, walk stride vs actual `walk_speed` (no foot sliding), jump anticipation/landing center of gravity, edge clipping/fringing/banding on wide swings & knockdowns.
-   - Hand-tune key hitboxes (`update_hitbox`) and animations (`update_animation`) after auto-fit — especially motion offsets (`dx/dy`), facing flips, crouching/low stances, and max-reach active frames.
-   - Explicitly test **Lane Switch (`#15`)** (front↔back, L/R, corners, landing & control return) and **Throw (`#184`)** (point-blank grab vs just-out-of-range whiff, both sides, snap positions, throw point, damage, knockdown, wakeup).
+   Verify Walk (`#5`) cycle is `>= 24 ticks` (e.g. `28–36f` balanced, `36–52f` graceful), plus hand-tune Throw (`#184`), Lane Switch (`#15`), and max-reach attack boxes.
 
-### Phase 4 — Physics, 7 Specials, Ultimate Hit Arc & Custom FX
-1. Tune combat physics (`api.update_physics`: `walk_speed`, `jump_velocity`, `gravity`, `air_speed`, `dash_impulse`, `dizzy_threshold`, `weight`).
-2. Get all **7 specials** working first with Studio's **9 modular archetypes** (`api.update_skills`). When a move requires bespoke mechanics (counter stance window, hit-confirm follow-up chase, multi-stage ultimate finisher, projectile reflection, time-stop, hold-charge beam), switch to `custom_script` and consult [../yyh-skill-forge/SKILL.md](../yyh-skill-forge/SKILL.md).
-3. **Ultimate (`super_storm`) Full Hit-Arc Law**: Design a complete sequence — *readable startup → catch/engage → hit progression → climactic finisher → recovery* — plus explicit whiff / blocked / interrupted recovery windows. Verify multi-hit continuity across close/mid/edge/corner/L-R/guarded/cross-lane spacing and confirm SP deducts only once.
-4. Check command conflicts (`command_conflicts == 0` warnings), adjacent-motion misfires, turnaround inputs, and ground/air jump-landing boundary inputs. **Save a known-good `.yyhchar` regression snapshot** before iterating on mechanics, and update the move list whenever inputs change.
-5. Configure the **8-slot Custom FX Workshop** (`api.update_fx_style` with optional `h_mirror`/`hv_quad` VRAM tile savings, or `api.import_fx_png`). Verify large bright FX alongside enemy projectiles and HUD for VRAM corruption or flicker.
-   - Detailed per-slot & Ultimate checklist: [references/specials_ultimate_and_voice_qa.md](references/specials_ultimate_and_voice_qa.md).
+### Phase 4 — Signature Specials, Custom FX & 8-Track Z80 Voices
+1. Wire signature moves with `api.install_skill_script(...)` (uses `auto_guard_box=True` automatically for `$A300` parry stances!) + modular archetypes where appropriate. Verify **0 command conflicts** and **0 Linter errors** (`api.lint_skills(pid)`).
+2. Configure the 8-slot Custom FX Workshop (`api.update_fx_style` with `h_mirror`/`hv_quad` tile savings or `api.import_fx_png`).
+3. Fill all 8 Z80 voice slots (`api.import_voice` / `batch_import_voices` / `synth_default_voices`), auditioning `1=hurt` and `6=super` after 8 kHz 4-bit DPCM encoding and verifying zero rapid-hit preemption (place `play_voice` at `at_kf(0, tick=1)` rather than `on_enter` alongside FX!).
 
-### Phase 5 — 8-Track Z80 DPCM Voice Bank & Preemption Audit
-1. **Audition the 2 hardest slots first**: `1 hurt` (interrupted-breath impact) and `6 super` (must stay intelligible over BGM + combat SFX).
-2. Fill all 8 slots via `api.import_voice` / `batch_import_voices` (or `api.synth_default_voices`), trimming silence, taming plosives/sibilance, and tuning pitch/gain (`api.update_voice_params`).
-3. **Always judge voice quality AFTER 8 kHz 4-bit DPCM encoding AND inside the real in-game mix** — prefer crisp onsets and clear accents over long breathy lines to fit the 32 KB / 8.18s budget.
-4. **Dual-Fighter Voice Preemption Check**: Verify all 8 tracks actually play in real combat, AND test simultaneous attacks/hits/supers. Rapid multi-hit moves can have their super shout immediately cut off by subsequent hit/hurt SFX — inspect Z80 trigger logs + raw game audio and shift `play_voice` to a safe keyframe or short gap. Re-verify after any animation, FX, or audio change!
-   - Full voice table & troubleshooting: [references/specials_ultimate_and_voice_qa.md](references/specials_ultimate_and_voice_qa.md).
-
-### Phase 6 — 4-Stage Acceptance, Target-Entry Reload & Delivery
-Follow [references/acceptance_and_delivery_template.md](references/acceptance_and_delivery_template.md) to complete all 4 gates:
-1. **Static Studio Gate**: `lint_skills` (`error_count == 0`), `quality_audit` (`score >= 85`, `hard_errors == []`), `validate` (`errors == []`), `verify_mod` (`zero_rom_modified_on_disk is True`), plus visual inspection of `contact_sheet.png` and boxed animation strips (`#0, #6, #19, #128, #130, #160, #164, #170`).
-2. **Clean-Savestate Scenario Matrix**: Run `api.run_bizhawk_test(pid, ...)` (supports `opponent_mod_id` for Dual-Mod checks!) covering movement, guard, throw, hit reactions, all 7 specials, all 8 voice tracks, L/R facing, both lanes, corners, spacing, hit & failure branches; visually inspect captured screenshots. Explicitly separate live-triggered actions from isolated-playback checks.
-3. **Continuous Intro-to-Results Duel**: Record a full continuous match with raw game audio (`api.record_showcase_video` or target launcher capture), confirming HUD/SP colors, 7 specials, dual-super coexistence, voice/FX stability, and clean match settlement; log ROM version, character version, and package SHA-256.
-4. **Export, Target Reload & Honest Delivery**:
+### Phase 5 — Honest Multi-Dimension Acceptance, Player Feedback & Separated Delivery
+1. **Run Honest Acceptance (`auto_acceptance`)**: Checks `technical`, `content` (rejects blank placeholders & untouched/renamed template copies), and `runtime` (via BizHawk or pure-RAM `native_libretro`, strictly reconciling every `case_id` with zero silent truncation!):
    ```python
-   pkg = api.export_yyhchar(pid, f"character_studio/projects/{pid}/build/{pid}.yyhchar")
-   # If user asks to install:
-   api.install_mod_to_launcher(pid, activate=True)
+   acc = api.auto_acceptance(pid)
+   # Check all 5 independent dimensions: technical, content, runtime, review, delivery
+   assert acc["ok"] and acc["zero_rom_modified_on_disk"]
+   # Visually inspect acc["acceptance_sheet_path"] AND contact_sheet.png via read_file!
    ```
-   When installing, reload from the actual target entry point to confirm the installed package matches the verified `.yyhchar`. Deliver the package, up-to-date 7-move command sheet, video/evidence summary, and an honest list of any untested routes or known limits.
+   - Never treat `run_emulator=False` or `runtime.status == "not_run"` as passed!
+2. **Playtest, Feedback & Round-2 Iteration**:
+   - Let the player playtest and record feedback (`POST /api/v1/projects/{pid}/review/feedback`); save a snapshot before each refinement round so the player can roll back to any prior round as a fresh revision anytime.
+3. **Separated Export / Playtest Install / Activation**:
+   ```python
+   # Install for playtest WITHOUT hijacking the player's currently active mod!
+   delivered = api.export_and_install(pid, activate=False)
+   # Pass activate=True ONLY after the player confirms they want this mod set active in Launcher.
+   ```
+   Deliver the package path, matching SHA-256, before/after comparison, updated move command sheet, and an honest list of any unverified gaps.
 
 ---
 
-## On-Demand Reference Guides (Load Only When Needed)
-- [references/action_catalog_49.md](references/action_catalog_49.md) — Full 49-action catalog table, coverage log format, isolated-vs-live reachability notes, Lane Switch `#15`, Throw `#184`, and Dual-Custom HUD checks.
-- [references/specials_ultimate_and_voice_qa.md](references/specials_ultimate_and_voice_qa.md) — 7-slot special acceptance matrix, Ultimate full hit-arc timeline audit, verified 8-track Z80 DPCM voice bank spec, and voice preemption fixes.
-- [references/acceptance_and_delivery_template.md](references/acceptance_and_delivery_template.md) — 4-stage acceptance gate table, evidence & hash template, graceful-degradation reporting checklist, and Cen Xian / Lu Zhao case-study patterns.
-- [../yyh-skill-forge/SKILL.md](../yyh-skill-forge/SKILL.md) — Programmable 68000 `custom_script` primitives, 5 hardware linter traps, and presets.
+## On-Demand Reference Guides
+- [references/action_catalog_49.md](references/action_catalog_49.md) — Full 49-action catalog table, Lane Switch `#15`, Throw `#184`, Dual-Custom HUD checks.
+- [references/specials_ultimate_and_voice_qa.md](references/specials_ultimate_and_voice_qa.md) — Special & Ultimate timeline QA, 8-track Z80 DPCM voice bank spec, voice preemption fixes.
+- [references/acceptance_and_delivery_template.md](references/acceptance_and_delivery_template.md) — 4-stage acceptance gate & delivery checklist.
+- [../yyh-skill-forge/SKILL.md](../yyh-skill-forge/SKILL.md) — Full 18-primitive / 14-preset 68000 Skill-Forge v2.1 API & 6 hardware linter traps.

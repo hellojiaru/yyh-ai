@@ -3,8 +3,10 @@
   const state = {
     catalog: null,
     pid: null,
+    revision: null,
     detail: null,
     cfg: null,
+    baseCfg: null,
     selGimmickIdx: -1,
     imgB: null,
     imgA: null,
@@ -12,8 +14,19 @@
     camX: 384,
     tSec: 0,
     dirtyTimer: null,
+    pendingSaves: new Map(),
+    loadSeq: 0,
     particles: [],
+    lastVerify: null,
+    // A4: Isolated per-project drafts + explicit unbound handoff tracking
+    pendingHandoff: null,
+    savedHandoffDraft: null,
+    projectDrafts: {},
   };
+
+  function deepClone(obj) {
+    return obj == null ? obj : JSON.parse(JSON.stringify(obj));
+  }
 
   const $ = (id) => document.getElementById(id);
   const canvas = $("stageCanvas");
@@ -37,6 +50,29 @@
     const data = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
     if (!resp.ok || data.ok === false) {
       throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  // Only for structured verification endpoints where HTTP 200 + ok:false carries valid breakdown (S01/S02)
+  async function apiStructuredVerify(method, path, body = null) {
+    const opts = { method, headers: {} };
+    if (body !== null) {
+      opts.headers["Content-Type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const resp = await fetch(path, opts);
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch {
+      data = null;
+    }
+    if (!resp.ok) {
+      throw new Error((data && data.error) || `HTTP ${resp.status}`);
+    }
+    if (!data || typeof data !== "object") {
+      throw new Error(`服务器返回无效 JSON (HTTP ${resp.status})`);
     }
     return data;
   }
@@ -336,14 +372,43 @@
   }
 
   async function openProject(pid) {
+    // Flush any pending debounced save for the PREVIOUS project directly to THAT project (never leaking into next pid!)
+    if (state.pid && state.pid !== pid && state.pendingSaves.has(state.pid)) {
+      const prevPid = state.pid;
+      const pending = state.pendingSaves.get(prevPid);
+      state.pendingSaves.delete(prevPid);
+      if (pending && pending.timer) clearTimeout(pending.timer);
+      if (pending && pending.flush) {
+        // Fire-and-forget flush targeting prevPid; late response will NOT touch new project's UI
+        pending.flush();
+      }
+    }
+    const prevPid = state.pid;
+    if (prevPid && prevPid !== pid) {
+      const prevCur = state.projectDrafts[prevPid] || {};
+      state.projectDrafts[prevPid] = {
+        goal: ($("stPromptGoal")?.value ?? prevCur.goal ?? "").trim(),
+        preserve: prevCur.preserve || "",
+        agent_mode: $("stPromptAgentMode")?.value || prevCur.agent_mode || "local",
+      };
+    }
+    const seq = ++state.loadSeq;
     state.pid = pid;
+    state.lastVerify = null;
+    if ($("verifyResultBox")) $("verifyResultBox").classList.add("hidden");
+    const nextDraft = state.projectDrafts[pid] || { goal: "", preserve: "", agent_mode: "local" };
+    if ($("stPromptGoal")) $("stPromptGoal").value = nextDraft.goal || "";
+    if ($("stPromptAgentMode") && nextDraft.agent_mode) $("stPromptAgentMode").value = nextDraft.agent_mode;
     const detail = await api("GET", `/api/v1/projects/${encodeURIComponent(pid)}`);
-    applyDetailToUI(detail, true);
+    if (seq !== state.loadSeq || state.pid !== pid) return;
+    await applyDetailToUI(detail, true);
   }
 
   async function applyDetailToUI(detail, reloadImages = false) {
     state.detail = detail;
-    state.cfg = detail.config;
+    state.revision = detail.revision || null;
+    state.cfg = deepClone(detail.config);
+    state.baseCfg = deepClone(detail.config);
     const cfg = state.cfg;
     const vis = cfg.visual;
     const aud = cfg.audio;
@@ -438,9 +503,40 @@
   function renderAudit(aud) {
     if (!aud) return;
     const pill = $("auditPill");
-    pill.textContent = `🏅 质检 ${aud.score}/100 (${aud.grade})`;
-    pill.className = "audit-pill" + (aud.score >= 85 ? "" : (aud.score >= 70 ? " warn" : " bad"));
-    $("auditSummary").textContent = `综合得分：${aud.score} / 100（${aud.grade} 级） · ${aud.ok ? "✅ 通过发布门禁（零 ROM 合规）" : "⚠️ 建议修复下方提示项后再导出"}`;
+    const gimsEnabled = (state.cfg?.gimmicks || []).filter((g) => g.enabled !== false).length;
+    const lv = state.lastVerify;
+    let runtimeTag = gimsEnabled > 0 ? "⏳ 实机机关待验收" : "⏳ 实机画面待抓拍";
+    let pillCls = aud.score >= 85 ? "" : (aud.score >= 70 ? " warn" : " bad");
+    if (lv) {
+      const gv = lv.gimmick_verification || {};
+      const per = Array.isArray(gv.per_gimmick) ? gv.per_gimmick : [];
+      if (lv.ok && lv.verified_ok) {
+        runtimeTag = gimsEnabled > 0 ? `✅ 实机 ${gimsEnabled}/${gimsEnabled} 已确认` : "✅ 实机画面已确认";
+      } else if (per.length > 0) {
+        const passN = per.filter((g) => g.passed).length;
+        const notReachN = per.filter((g) => g.status === "not_reached").length;
+        const failN = per.filter((g) => !g.passed && g.status !== "not_reached").length;
+        const detailBits = [];
+        if (notReachN > 0) detailBits.push(`${notReachN} 项未证实进入触发区`);
+        if (failN > 0) detailBits.push(`${failN} 项已证实失效`);
+        runtimeTag = `⚠️ 实机 ${passN}/${per.length} 已确认${detailBits.length ? `（${detailBits.join("，")}）` : ""}`;
+        pillCls = " warn";
+      } else if (gv.status === "inconclusive") {
+        runtimeTag = "⚠️ 实机有触发但单项未确认（需逐个复测）";
+        pillCls = " warn";
+      } else {
+        runtimeTag = "❌ 实机存在未通过项";
+        pillCls = " bad";
+      }
+    }
+    pill.textContent = lv
+      ? (lv.ok && lv.verified_ok ? `✅ 静态 ${aud.score} · 实机通过` : `⚠️ 静态 ${aud.score} · 实机待确认`)
+      : `🏅 静态合规 ${aud.score}/100 (${aud.grade})`;
+    pill.className = "audit-pill" + pillCls;
+    // A6: Separate Static Compliance from Runtime Verification (NEVER show "通过发布门禁" alongside unverified/failed gimmicks!)
+    $("auditSummary").textContent = aud.ok
+      ? `静态合规通过：${aud.score} / 100（${aud.grade} 级 · 零 ROM） · ${runtimeTag}`
+      : `静态检查：${aud.score} / 100（${aud.grade} 级） · ⚠️ 建议修复下方提示项后再导出`;
     const list = $("auditList");
     list.innerHTML = "";
     for (const c of aud.checks || []) {
@@ -509,21 +605,52 @@
 
   function scheduleSave(immediate = false) {
     if (!state.pid || !state.cfg) return;
-    clearTimeout(state.dirtyTimer);
-    const run = async () => {
+    const targetPid = state.pid;
+    const baseRevision = state.revision;
+    const baseCfgSnapshot = deepClone(state.baseCfg);
+    const cfgSnapshot = deepClone(state.cfg);
+
+    const existing = state.pendingSaves.get(targetPid);
+    if (existing && existing.timer) {
+      clearTimeout(existing.timer);
+    }
+
+    const flush = async () => {
+      const curPending = state.pendingSaves.get(targetPid);
+      if (curPending && curPending.flush === flush) {
+        state.pendingSaves.delete(targetPid);
+      }
       try {
-        const res = await api("PATCH", `/api/v1/projects/${encodeURIComponent(state.pid)}`, state.cfg);
+        const payload = {
+          config: cfgSnapshot,
+          base_revision: baseRevision,
+          base_config: baseCfgSnapshot,
+        };
+        const res = await api("PATCH", `/api/v1/projects/${encodeURIComponent(targetPid)}`, payload);
+        // Critical isolation: ONLY update UI state if user is STILL viewing targetPid!
+        if (state.pid !== targetPid) return res;
         state.detail = res;
-        state.cfg = res.config;
+        state.revision = res.revision || state.revision;
+        state.cfg = deepClone(res.config);
+        state.baseCfg = deepClone(res.config);
         $("stageHeaderName").textContent = state.cfg.name;
         $("stageHeaderMeta").textContent = `base=${String(state.cfg.base_stage_id).padStart(2, "0")} · ${state.cfg.visual.weather_type} · ${state.cfg.gimmicks.length} 机关`;
         renderAudit(res.audit);
+        return res;
       } catch (e) {
-        toast(`保存失败: ${e.message}`, true);
+        if (state.pid === targetPid) {
+          toast(`保存失败: ${e.message}`, true);
+        }
       }
     };
-    if (immediate) return run();
-    state.dirtyTimer = setTimeout(run, 380);
+
+    if (immediate) {
+      state.pendingSaves.delete(targetPid);
+      return flush();
+    }
+    const timer = setTimeout(flush, 380);
+    state.pendingSaves.set(targetPid, { timer, flush, cfgSnapshot });
+    state.dirtyTimer = timer;
   }
 
   // ---- Wire Inputs to state.cfg ----
@@ -751,9 +878,39 @@
         generate_art: true,
         overwrite: $("newProjOverwrite").checked,
       });
+      // A4: Bind pending handoff ONLY when newly created stage is compatible (never leak "雨夜车站不要机关" into a volcanic 4-gimmick template!)
+      const ph = state.pendingHandoff;
+      const newId = res.id;
+      if (ph && !ph.boundPid) {
+        const phText = `${ph.goal || ""} ${ph.preserve || ""}`.toLowerCase();
+        const wantsNoGimmicks = /不要机关|无机关|纯视觉|不改对战规则|no gimmick|visual only/.test(phText);
+        const createdGimmicks = (res.config?.gimmicks || []).filter((g) => g.enabled !== false).length;
+        const themeId = String($("newProjTheme").value || res.config?.theme || "").toLowerCase();
+        const createdName = String(res.config?.name || "").toLowerCase();
+        const presetConflict = Boolean(
+          (wantsNoGimmicks && createdGimmicks > 0)
+          || (themeId === "volcanic_caldera" && phText && !/火山|熔岩|岩浆|volcan|lava/.test(phText))
+          || (themeId === "cyber_neon" && phText && !/赛博|霓虹|cyber|neon/.test(phText))
+          || (themeId === "spirit_temple" && phText && !/神殿|灵界|竹林|temple/.test(phText))
+        );
+        if (presetConflict) {
+          state.savedHandoffDraft = { ...ph };
+          state.pendingHandoff = null;
+          state.projectDrafts[newId] = { goal: "", preserve: "", agent_mode: "local" };
+        } else {
+          state.projectDrafts[newId] = {
+            goal: (ph.goal || "").trim(),
+            preserve: (ph.preserve || "").trim(),
+            agent_mode: ph.agent_mode || "local",
+          };
+          ph.boundPid = newId;
+        }
+      } else {
+        state.projectDrafts[newId] = { goal: "", preserve: "", agent_mode: "local" };
+      }
       $("modalNew").classList.add("hidden");
-      await loadCatalog(res.id);
-      toast(`✅ 地图工程「${res.config.name}」创建完成！`);
+      await loadCatalog(newId);
+      toast(`✅ 地图工程「${res.config.name}」(${newId}) 创建完成！`);
     } catch (e) { toast(e.message, true); }
   });
 
@@ -845,22 +1002,149 @@
   $("btnLivePlaytest").addEventListener("click", doLivePlaytest);
   $("btnTopStopPlaytest").addEventListener("click", doStopPlaytest);
 
-  $("btnHeadlessShot").addEventListener("click", async () => {
+  function renderStageVerifyResult(res, reqPid) {
+    const cs = res.verify?.custom_stage || {};
+    const gimRep = res.gimmick_verification || {};
+    const shotSt = res.screenshot_status || {
+      ok: Boolean(res.rendered_ok && res.screenshot),
+      path: res.screenshot || "",
+      error: res.rendered_ok && res.screenshot ? "" : "本次运行未生成有效截图文件",
+    };
+    const texOk = Boolean(cs.active && cs.tex_b && cs.tex_a);
+    const enabledCnt = gimRep.enabled_count ?? cs.gimmicks ?? (state.cfg?.gimmicks || []).filter((g) => g.enabled !== false).length;
+    const totalTrigs = gimRep.total_triggers ?? cs.triggers ?? 0;
+    const perGim = Array.isArray(gimRep.per_gimmick) ? gimRep.per_gimmick : [];
+    const pendingGims = Array.isArray(gimRep.pending_gimmicks) && gimRep.pending_gimmicks.length
+      ? gimRep.pending_gimmicks
+      : (enabledCnt > 1 && perGim.length === 0
+        ? (state.cfg?.gimmicks || []).filter((g) => g.enabled !== false).map((g, i) => ({
+            index: i, name: g.name || `机关 #${i + 1}`, type: g.type || "", status: "inconclusive",
+          }))
+        : []);
+    const gimStatus = gimRep.status || (enabledCnt === 0 ? "not_applicable" : (totalTrigs > 0 ? (enabledCnt > 1 && perGim.length < enabledCnt ? "inconclusive" : "pass") : "fail"));
+    const passed = Boolean(res.ok && shotSt.ok && texOk && (gimStatus === "pass" || gimStatus === "not_applicable"));
+    state.lastVerify = res;
+    if (state.detail?.audit) renderAudit(state.detail.audit);
+
+    const badge = passed
+      ? "✅ OpenGL 3.3 实机通过"
+      : (gimStatus === "inconclusive"
+        ? "⚠️ 双层画面已加载 · 有触发但单项未确认"
+        : (gimStatus === "not_reached"
+          ? "⚠️ 双层画面已加载 · 部分机关未证实进入触发区（待人工/定向复测）"
+          : (!shotSt.ok ? "⚠️ 截图未成功保存（请查看原因或重试）" : "❌ 实机检查存在未通过项")));
+
+    $("verifyResultBox").classList.remove("hidden");
+    $("verifyMetrics").textContent =
+      `${badge} | active=${cs.active ?? false} | PlaneB=${cs.tex_b ?? false} PlaneA=${cs.tex_a ?? false} | weather=${cs.weather || "none"} | gimmicks=${enabledCnt} (${gimStatus}) | 合计触发=${totalTrigs}`;
+
+    const shotImg = $("verifyShotImg");
+    if (shotImg) {
+      if (shotSt.ok) {
+        shotImg.src = `/api/v1/projects/${encodeURIComponent(reqPid)}/playtest-shot.png?t=${Date.now()}`;
+        shotImg.classList.remove("hidden");
+      } else {
+        shotImg.removeAttribute("src");
+        shotImg.classList.add("hidden");
+      }
+    }
+
+    const bd = $("verifyBreakdown");
+    if (bd) {
+      const layerRow = texOk
+        ? `<div class="muted-xs">✅ <strong>1. 双层舞台画布：</strong>Plane B & Plane A 均已加载 (active=true, weather=${cs.weather || "none"})</div>`
+        : `<div class="muted-xs" style="color:#fca5a5;">❌ <strong>1. 双层舞台画布：</strong>未完整加载 (active=${cs.active ?? false}, PlaneB=${cs.tex_b ?? false}, PlaneA=${cs.tex_a ?? false})</div>`;
+
+      const shotRow = shotSt.ok
+        ? `<div class="muted-xs">✅ <strong>2. 本次实机截图：</strong>已解码确认 (${shotSt.width || "?"}×${shotSt.height || "?"}px)</div>`
+        : `<div class="muted-xs" style="color:#fde68a;">⚠️ <strong>2. 本次实机截图：</strong>${shotSt.error || "本次未输出有效截图（已隐藏旧图）"} <button type="button" id="btnRetryHeadlessShot" class="btn btn-xs btn-ghost" style="margin-left:6px;">🔄 重试抓拍</button></div>`;
+
+      let gimHtml = "";
+      if (gimStatus === "not_applicable") {
+        gimHtml = `<div class="muted-xs">ℹ️ <strong>3. 地形机关：</strong>不适用（当前为无机关纯视觉舞台，不冒充已通过机关测试）</div>`;
+      } else if (perGim.length > 0) {
+        const rows = perGim.map((g) => {
+          const st = g.status || (g.passed ? "pass" : "fail");
+          const ic = st === "pass"
+            ? "✅ 已证实触发"
+            : (st === "not_reached"
+              ? "⚠️ 触发条件未证实满足（未证实进入触发区/线位）"
+              : (st === "inconclusive" ? "⚠️ 待确认" : "❌ 已证实失效"));
+          const reachNote = g.reachability
+            ? ` · 区域要求 X[${Number(g.x_min ?? 0).toFixed(2)}..${Number(g.x_max ?? 1).toFixed(2)}]/${g.lane || "both"}，实测 ${g.reachability.summary || ""}`
+            : "";
+          return `<li><strong>${g.name || g.type}</strong> (${g.type || "-"}) — ${ic} · 触发 ${g.triggers ?? 0} 次${g.reason ? `（${g.reason}）` : ""}${reachNote}</li>`;
+        }).join("");
+        const passCnt = perGim.filter((g) => g.passed).length;
+        const notReachCnt = perGim.filter((g) => g.status === "not_reached").length;
+        const failCnt = perGim.filter((g) => !g.passed && g.status !== "not_reached").length;
+        gimHtml = `
+          <div class="muted-xs"><strong>3. 地形机关逐项结果（${passCnt}/${perGim.length} 已证实触发${notReachCnt ? ` · ${notReachCnt} 项未证实进入触发区` : ""}${failCnt ? ` · ${failCnt} 项已证实失效` : ""}）：</strong></div>
+          <ul class="muted-xs" style="margin:4px 0 4px 16px;padding:0;">${rows}</ul>
+          <button type="button" id="btnRetestGimmicksIso" class="btn btn-xs btn-secondary">🔬 重新逐个复测</button>
+        `;
+      } else if (gimStatus === "inconclusive") {
+        const rows = pendingGims.map((g) => `<li>⏳ <strong>${g.name}</strong> (${g.type || "-"}) — 待单项确认</li>`).join("");
+        gimHtml = `
+          <div class="muted-xs" style="color:#fde68a;">⚠️ <strong>3. 地形机关（有触发，单项未确认）：</strong>${enabledCnt} 个机关合计触发 ${totalTrigs} 次，单次联跑无法证明每个机关均生效。</div>
+          ${rows ? `<ul class="muted-xs" style="margin:4px 0 4px 16px;padding:0;">${rows}</ul>` : ""}
+          <button type="button" id="btnRetestGimmicksIso" class="btn btn-xs btn-primary">🔬 逐个复测 ${enabledCnt} 个机关</button>
+        `;
+      } else {
+        gimHtml = `
+          <div class="muted-xs" style="color:#fca5a5;">❌ <strong>3. 地形机关：</strong>${gimRep.reason || `实机触发次数为 ${totalTrigs}，未通过验证`}</div>
+          ${enabledCnt > 1 ? `<button type="button" id="btnRetestGimmicksIso" class="btn btn-xs btn-secondary mt-4">🔬 逐个复测</button>` : ""}
+        `;
+      }
+
+      const audioSt = res.audio_review || "not_applicable";
+      const audioRow = audioSt === "pending_human_listen"
+        ? `<div class="muted-xs">🎧 <strong>4. 自定义 BGM：</strong>待人工试听确认（机器不自动标音频通过）</div>`
+        : `<div class="muted-xs">ℹ️ <strong>4. 自定义 BGM：</strong>不适用（沿用原版音乐）</div>`;
+
+      bd.innerHTML = `${layerRow}${shotRow}${gimHtml}${audioRow}`;
+      if ($("btnRetryHeadlessShot")) $("btnRetryHeadlessShot").onclick = () => runHeadlessStageVerify();
+      if ($("btnRetestGimmicksIso")) $("btnRetestGimmicksIso").onclick = () => runIsolatedGimmicksRetest();
+    }
+    toast(
+      passed
+        ? "✅ 实机无头截图与地形机关验收完成！"
+        : (gimStatus === "inconclusive"
+          ? `⚠️ 双层画面已加载，${enabledCnt} 个机关合计触发 ${totalTrigs} 次，需逐个复测确认`
+          : "⚠️ 实机检查存在未通过或待重试项，请查看明细"),
+      !passed
+    );
+  }
+
+  async function runHeadlessStageVerify() {
     if (!state.pid) return;
+    const reqPid = state.pid;
     try {
       await scheduleSave(true);
       toast("📸 正在无头运行真实 yyh_hd.dll 365 帧并验收地形机关...");
-      const res = await api("POST", `/api/v1/projects/${encodeURIComponent(state.pid)}/playtest`, {
+      const res = await apiStructuredVerify("POST", `/api/v1/projects/${encodeURIComponent(reqPid)}/playtest`, {
         p1_slug: $("selTestP1").value, p2_slug: $("selTestP2").value, headless: true, headless_frames: 365, inspector: true,
       });
-      const cs = res.verify?.custom_stage || {};
-      $("verifyResultBox").classList.remove("hidden");
-      $("verifyMetrics").textContent =
-        `✅ OpenGL 3.3 实机通过 | active=${cs.active} | PlaneB=${cs.tex_b} PlaneA=${cs.tex_a} | weather=${cs.weather} | gimmicks=${cs.gimmicks} | 实机触发次数=${cs.triggers ?? 0}`;
-      $("verifyShotImg").src = `/api/v1/projects/${encodeURIComponent(state.pid)}/playtest-shot.png?t=${Date.now()}`;
-      toast("✅ 实机无头截图与地形机关验收完成！");
-    } catch (e) { toast(`实机验收失败: ${e.message}`, true); }
-  });
+      if (state.pid !== reqPid) return;
+      renderStageVerifyResult(res, reqPid);
+    } catch (e) { toast(`实机验收请求失败: ${e.message}`, true); }
+  }
+
+  async function runIsolatedGimmicksRetest() {
+    if (!state.pid) return;
+    const reqPid = state.pid;
+    try {
+      await scheduleSave(true);
+      toast("🔬 正在临时副本中逐个隔离复测每个地形机关（不改动当前地图）...");
+      const res = await apiStructuredVerify("POST", `/api/v1/projects/${encodeURIComponent(reqPid)}/verify-gimmicks`, {
+        p1_slug: $("selTestP1").value, p2_slug: $("selTestP2").value, headless_frames: 365,
+      });
+      if (state.pid !== reqPid) return;
+      renderStageVerifyResult(res, reqPid);
+    } catch (e) { toast(`逐个复测失败: ${e.message}`, true); }
+  }
+
+  $("btnHeadlessShot").addEventListener("click", runHeadlessStageVerify);
 
   // ---- Interactive Canvas Click to Select Gimmick & 60fps Live Preview ----
   $("rngCamX").addEventListener("input", () => {
@@ -1249,39 +1533,118 @@
   }
 
   let stageModalPreset = "new_stage";
+  let stageTaskSeq = 0;
+
+  function getActiveStageDraft() {
+    if (state.pid) {
+      return state.projectDrafts[state.pid] || { goal: "", preserve: "", agent_mode: "local" };
+    }
+    if (state.pendingHandoff && !state.pendingHandoff.boundPid) {
+      return state.pendingHandoff;
+    }
+    return { goal: "", preserve: "", agent_mode: "local" };
+  }
+
+  async function buildStageUnifiedTask(preset = "new_stage") {
+    const isEn = window.__yyhGetLang?.() === "en";
+    const route = preset === "section" ? "continue" : "stage";
+    const activeDraft = getActiveStageDraft();
+    const modalOpen = Boolean($("modalAgentPrompt") && !$("modalAgentPrompt").classList.contains("hidden"));
+    const agentMode = (modalOpen && $("stPromptAgentMode")?.value) || activeDraft.agent_mode || "local";
+    const goal = ((modalOpen && $("stPromptGoal")) ? $("stPromptGoal").value : (activeDraft.goal || "")).trim();
+    const preserve = (activeDraft.preserve || "").trim();
+    // A4: Whenever a real stage project is open (`state.pid`), ALWAYS bind it as `existing` with ID, name & revision!
+    const isNewMode = !state.pid;
+    const payload = {
+      studio: "stage",
+      route,
+      project_mode: isNewMode ? "new" : "existing",
+      lang: isEn ? "en" : "zh",
+      agent_mode: agentMode,
+      studio_url: window.location.origin,
+      stage_studio_url: window.location.origin,
+      project: isNewMode ? {} : {
+        id: state.pid || "",
+        name: state.cfg?.name || state.pid || "",
+        revision: state.revision || "",
+        weather_type: state.cfg?.visual?.weather_type || "none",
+        gimmick_count: (state.cfg?.gimmicks || []).filter((g) => g.enabled !== false).length,
+        has_bgm: Boolean(state.detail?.bgm?.exists),
+      },
+      selection: {
+        tab: getActiveStageTab(),
+      },
+      goal,
+      preserve,
+    };
+    const resp = await fetch("/api/v1/task/build", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const res = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+    if (!resp.ok || res.ok === false || !res.prompt) {
+      throw new Error(res.error || `地图工坊任务构建失败 (HTTP ${resp.status})`);
+    }
+    return res.prompt || "";
+  }
+
+  async function refreshStagePromptModal() {
+    const ta = $("txtAgentPromptModal");
+    if (!ta) return;
+    const seq = ++stageTaskSeq;
+    try {
+      const txt = await buildStageUnifiedTask(stageModalPreset);
+      if (seq !== stageTaskSeq) return;
+      ta.value = txt;
+    } catch (e) {
+      if (seq !== stageTaskSeq) return;
+      ta.value = "";
+      toast(e.message, true);
+    }
+  }
+
   function openStagePromptModal(preset = "new_stage") {
     updatePromptSectionLabel();
     stageModalPreset = preset;
     const modal = $("modalAgentPrompt");
     const ta = $("txtAgentPromptModal");
     if (!modal || !ta) return;
-    ta.value = buildStageAgentPrompt(stageModalPreset);
     modal.querySelectorAll("[data-mp]").forEach((b) => {
       b.classList.toggle("active", b.dataset.mp === stageModalPreset);
     });
     modal.classList.remove("hidden");
+    refreshStagePromptModal();
   }
 
   async function copyStagePrompt(preset = "new_stage") {
-    const txt = buildStageAgentPrompt(preset);
+    let txt = "";
+    try {
+      txt = await buildStageUnifiedTask(preset);
+    } catch (e) {
+      toast(e.message, true);
+      return { ok: false, blocked: true, error: "task_build_failed", message: e.message };
+    }
     const ok = await copyTextSafe(txt);
     const tabName = (STAGE_TAB_INFO[getActiveStageTab()] || STAGE_TAB_INFO.layers).name;
-    const lblMap = { new_stage: "原创舞台地图全流程", remix_stage: "已有地图二次魔改", section: `当前板块「${tabName}」` };
+    const lblMap = { new_stage: "舞台地图共创任务", remix_stage: "已有地图二次魔改", section: `当前板块「${tabName}」` };
     if (ok) {
-      toast(`📋 已复制「${lblMap[preset] || "地图工坊"}」Agent 提示词！直接粘贴给你的 Agent 即可开干`);
+      toast(`📋 已复制「${lblMap[preset] || "地图工坊"}」任务（等待外部 Agent 返回结果）`);
       const btn = $("btnTopCopyPrompt");
       if (btn) {
         btn.classList.add("copied");
-        btn.textContent = "✅ 已复制提示词";
+        btn.textContent = "✅ 已复制任务";
         clearTimeout(btn._t);
         btn._t = setTimeout(() => {
           btn.classList.remove("copied");
           btn.textContent = "🤖 复制提示词";
         }, 1800);
       }
+      return { ok: true, prompt: txt, copied: true };
     } else {
       openStagePromptModal(preset);
-      toast("剪贴板受限，已在弹窗中展开提示词供手动复制", true);
+      toast("剪贴板受限，已在弹窗中展开任务供手动复制（尚未复制成功）", true);
+      return { ok: true, prompt: txt, copied: false, manual_copy_available: true };
     }
   }
 
@@ -1329,9 +1692,25 @@
       b.addEventListener("click", () => {
         stageModalPreset = b.dataset.mp;
         stModal.querySelectorAll("[data-mp]").forEach((x) => x.classList.toggle("active", x === b));
-        $("txtAgentPromptModal").value = buildStageAgentPrompt(stageModalPreset);
+        refreshStagePromptModal();
       });
     });
+    if ($("stPromptAgentMode")) {
+      $("stPromptAgentMode").addEventListener("change", () => {
+        if (state.pid) {
+          state.projectDrafts[state.pid] = { ...(state.projectDrafts[state.pid] || {}), agent_mode: $("stPromptAgentMode").value };
+        }
+        refreshStagePromptModal();
+      });
+    }
+    if ($("stPromptGoal")) {
+      $("stPromptGoal").addEventListener("input", () => {
+        if (state.pid) {
+          state.projectDrafts[state.pid] = { ...(state.projectDrafts[state.pid] || {}), goal: $("stPromptGoal").value };
+        }
+        refreshStagePromptModal();
+      });
+    }
     stModal.addEventListener("click", (e) => { if (e.target === stModal) stModal.classList.add("hidden"); });
     if ($("btnCopyAgentPromptModal")) {
       $("btnCopyAgentPromptModal").addEventListener("click", async () => {
@@ -1355,9 +1734,8 @@
   updatePromptSectionLabel();
   window.__yyhOnLangChange?.(() => {
     const m = $("modalAgentPrompt");
-    const ta = $("txtAgentPromptModal");
-    if (m && ta && !m.classList.contains("hidden")) {
-      ta.value = buildStageAgentPrompt(stageModalPreset);
+    if (m && !m.classList.contains("hidden")) {
+      refreshStagePromptModal();
     }
   });
 
@@ -1367,6 +1745,55 @@
       scheduleSave(true).then(() => toast("💾 配置已保存"));
     }
   });
+
+  window.__yyhGetStudioContext = () => {
+    const isNewMode = !state.pid;
+    const activeDraft = getActiveStageDraft();
+    const modalOpen = Boolean($("modalAgentPrompt") && !$("modalAgentPrompt").classList.contains("hidden"));
+    return {
+      studio: "stage",
+      route: "stage",
+      project_mode: isNewMode ? "new" : "existing",
+      project_id: isNewMode ? "" : (state.pid || ""),
+      project_name: isNewMode ? "" : (state.cfg?.name || state.pid || ""),
+      revision: isNewMode ? "" : (state.revision || ""),
+      lang: window.__yyhGetLang?.() || "zh",
+      agent_mode: (modalOpen && $("stPromptAgentMode")?.value) || activeDraft.agent_mode || "local",
+      goal: ((modalOpen && $("stPromptGoal")) ? $("stPromptGoal").value : (activeDraft.goal || "")).trim(),
+      preserve: (activeDraft.preserve || "").trim(),
+      studio_url: window.location.origin,
+      selection: {
+        tab: getActiveStageTab(),
+      },
+    };
+  };
+
+  window.__yyhCopyActiveTask = async () => {
+    const modalOpen = Boolean($("modalAgentPrompt") && !$("modalAgentPrompt").classList.contains("hidden"));
+    if (modalOpen && $("txtAgentPromptModal")?.value.trim()) {
+      const txt = $("txtAgentPromptModal").value;
+      const copied = await copyTextSafe(txt);
+      return { ok: true, prompt: txt, copied };
+    }
+    return copyStagePrompt(stageModalPreset || "new_stage");
+  };
+
+  window.__yyhReceiveStudioHandoff = (draft) => {
+    if (!draft || typeof draft !== "object") return;
+    state.pendingHandoff = { ...draft, boundPid: null };
+    state.savedHandoffDraft = { ...draft };
+    if (!state.pid) {
+      if ($("stPromptGoal") && draft.goal !== undefined) $("stPromptGoal").value = draft.goal;
+      if ($("stPromptAgentMode") && draft.agent_mode) $("stPromptAgentMode").value = draft.agent_mode;
+    }
+    toast(`🏯 已带入地图共创草稿：${draft.goal || "新建自定义地图"}`);
+    openStagePromptModal("new_stage");
+  };
+  if (window.__yyhPendingHandoff) {
+    const h = window.__yyhPendingHandoff;
+    window.__yyhPendingHandoff = null;
+    window.__yyhReceiveStudioHandoff(h);
+  }
 
   initParticles();
   loadCatalog().catch((e) => toast(`初始化失败: ${e.message}`, true));

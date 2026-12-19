@@ -284,6 +284,37 @@ class HDStudioClient:
             scale_mul=scale_mul, dx=dx, dy=dy, keep_center=keep_center,
         )
 
+    def geometry_audit(self, pid: str, fkey: str, *, max_px_err: float = 4.0) -> dict[str, Any]:
+        """Audit every HD pose against its native 1994 MD bbox (`md_w`/`md_h`/center/foot) & detect detached FX."""
+        return self._req(
+            "GET",
+            f"/api/v1/projects/{urllib.parse.quote(pid)}/fighters/{urllib.parse.quote(fkey)}/geometry-audit?max_px_err={float(max_px_err)}",
+        )
+
+    def align_vanilla_geometry(
+        self,
+        pid: str,
+        fkey: str,
+        *,
+        pose_ids: list[str] | None = None,
+        height_scale: float = 1.0,
+        foot_y_bias: float = 0.0,
+        preserve_detached_fx_body: bool = True,
+    ) -> dict[str, Any]:
+        """One-click align all HD poses to native 1994 MD geometry (body-locked even on detached-FX poses!)."""
+        body: dict[str, Any] = {
+            "height_scale": float(height_scale),
+            "foot_y_bias": float(foot_y_bias),
+            "preserve_detached_fx_body": bool(preserve_detached_fx_body),
+        }
+        if pose_ids:
+            body["pose_ids"] = list(pose_ids)
+        return self._req(
+            "POST",
+            f"/api/v1/projects/{urllib.parse.quote(pid)}/fighters/{urllib.parse.quote(fkey)}/align-vanilla-geometry",
+            body,
+        )
+
     def generate_alt_skin(
         self,
         pid: str,

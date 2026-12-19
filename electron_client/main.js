@@ -328,6 +328,90 @@ function startPythonBackend() {
   });
 }
 
+function apiGet(apiPath) {
+  return new Promise((resolve, reject) => {
+    if (!apiConfig) {
+      reject(new Error("Backend not initialized"));
+      return;
+    }
+    const req = http.request(
+      {
+        hostname: apiConfig.host,
+        port: apiConfig.port,
+        path: apiPath,
+        method: "GET",
+        headers: { "X-YYH-Token": apiConfig.token },
+        timeout: 10000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          try {
+            resolve(JSON.parse(Buffer.concat(chunks).toString("utf-8")));
+          } catch (e) {
+            reject(e);
+          }
+        });
+      }
+    );
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("API GET timed out")));
+    req.end();
+  });
+}
+
+async function getLiveStudioServices() {
+  const services = {
+    character: { running: false, port: null, url: "" },
+    hd: { running: false, port: null, url: "" },
+    stage: { running: false, port: null, url: "" },
+  };
+  try {
+    const r = await apiGet("/api/v1/studios/status");
+    if (r && r.ok && r.studios) {
+      for (const k of ["character", "hd", "stage"]) {
+        if (r.studios[k]) services[k] = r.studios[k];
+      }
+    }
+  } catch (_) {}
+  for (const [k, entry] of studioViews.entries()) {
+    if (services[k] && entry?.url) {
+      services[k] = { running: true, port: entry.port, url: String(entry.url).replace(/\/+$/, "") };
+    }
+  }
+  return services;
+}
+
+async function broadcastHostServicesToStudioViews() {
+  const services = await getLiveStudioServices();
+  const payload = JSON.stringify(services);
+  for (const entry of studioViews.values()) {
+    try {
+      if (!entry.view.webContents.isDestroyed()) {
+        entry.view.webContents.executeJavaScript(
+          `window.__yyhHostServices = ${payload}; if (typeof window.__yyhOnHostServicesUpdate === 'function') window.__yyhOnHostServicesUpdate(window.__yyhHostServices);`,
+          true
+        ).catch(() => {});
+      }
+    } catch (_) {}
+  }
+  return services;
+}
+
+const pendingStudioHandoffs = new Map();
+
+function deliverPendingHandoff(studioKey, entry) {
+  const draft = pendingStudioHandoffs.get(studioKey);
+  if (!draft || !entry || entry.view.webContents.isDestroyed()) return;
+  pendingStudioHandoffs.delete(studioKey);
+  const serialized = JSON.stringify(draft);
+  entry.view.webContents.executeJavaScript(
+    `window.__yyhPendingHandoff = ${serialized}; if (typeof window.__yyhReceiveStudioHandoff === 'function') window.__yyhReceiveStudioHandoff(window.__yyhPendingHandoff);`,
+    true
+  ).catch(() => {});
+}
+
 function apiPost(apiPath, bodyObj) {
   return new Promise((resolve, reject) => {
     if (!apiConfig) {
@@ -423,6 +507,22 @@ function createStudioView(studioKey, url, port, lang) {
   view.setBackgroundColor("#080615");
 
   view.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+    if (targetUrl.startsWith("yyh-studio://open/")) {
+      try {
+        const parsed = new URL(targetUrl);
+        const targetStudio = String(parsed.pathname || "").replace(/^\/+/, "").split("/")[0].toLowerCase();
+        const rawDraft = parsed.searchParams.get("draft");
+        let draft = null;
+        if (rawDraft) {
+          try { draft = JSON.parse(rawDraft); } catch (_) {}
+        }
+        if (["character", "hd", "stage"].includes(targetStudio) && mainWindow && !mainWindow.isDestroyed()) {
+          if (draft) pendingStudioHandoffs.set(targetStudio, draft);
+          mainWindow.webContents.send("studio:switch-tab", { studio: targetStudio, draft });
+        }
+      } catch (_) {}
+      return { action: "deny" };
+    }
     if (targetUrl.startsWith("http://127.0.0.1:") || targetUrl.startsWith("http://localhost:")) {
       shell.openExternal(targetUrl);
     } else if (targetUrl.startsWith("http://") || targetUrl.startsWith("https://")) {
@@ -448,6 +548,10 @@ function createStudioView(studioKey, url, port, lang) {
   const embedUrl = `${url}${sep}embedded=1&lang=${encodeURIComponent(lg)}`;
   view.webContents.loadURL(embedUrl);
   const entry = { view, url, port, zoom: 1.0 };
+  view.webContents.on("did-finish-load", () => {
+    broadcastHostServicesToStudioViews().catch(() => {});
+    deliverPendingHandoff(studioKey, entry);
+  });
   studioViews.set(studioKey, entry);
   return entry;
 }
@@ -506,6 +610,7 @@ function createMainWindow() {
         path.join(REPO_ROOT, "hd_client", "assets", "yyh_icon.ico"),
       ];
   const icoPath = icoCandidates.find((p) => fs.existsSync(p));
+  const testHidden = process.env.YYH_TEST_HIDDEN === "1";
   const winOpts = {
     width: 1360,
     height: 840,
@@ -513,6 +618,10 @@ function createMainWindow() {
     minHeight: 680,
     backgroundColor: "#070512",
     show: false,
+    paintWhenInitiallyHidden: true,
+    ...(testHidden
+      ? { skipTaskbar: true, focusable: false, x: -24000, y: -24000 }
+      : {}),
     icon: icoPath || undefined,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -530,8 +639,22 @@ function createMainWindow() {
   }
   mainWindow = new BrowserWindow(winOpts);
 
-  mainWindow.once("ready-to-show", () => {
-    mainWindow.show();
+  let shownOnce = false;
+  const revealMainWindow = () => {
+    if (shownOnce || !mainWindow || mainWindow.isDestroyed()) return;
+    shownOnce = true;
+    if (testHidden) {
+      mainWindow.setPosition(-24000, -24000);
+      mainWindow.showInactive();
+    } else {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  };
+
+  mainWindow.once("ready-to-show", revealMainWindow);
+  mainWindow.webContents.once("did-finish-load", () => {
+    setTimeout(revealMainWindow, 400);
   });
 
   const syncBounds = () => {
@@ -686,7 +809,15 @@ function registerIpcHandlers() {
       pushLangToStudioView(entry, currentLang);
     }
     attachStudioView(studioKey, boundsHint);
+    broadcastHostServicesToStudioViews().catch(() => {});
+    if (pendingStudioHandoffs.has(studioKey) && !entry.view.webContents.isLoading()) {
+      deliverPendingHandoff(studioKey, entry);
+    }
     return { ok: true, studio: studioKey, url: entry.url, port: entry.port, zoom: entry.zoom };
+  });
+
+  ipcMain.handle("studio:get-services", async () => {
+    return { ok: true, services: await getLiveStudioServices() };
   });
 
   ipcMain.handle("studio:set-lang", (_ev, lang) => {
@@ -748,6 +879,70 @@ function registerIpcHandlers() {
     return { ok: Boolean(entry) };
   });
 
+  // Safe read-only context snapshot from active sandboxed Studio WebContentsView (no arbitrary eval)
+  ipcMain.handle("studio:get-context", async (_ev, studioKey) => {
+    const entry = studioViews.get(studioKey);
+    if (!entry) return { ok: false, context: null, error: "studio_view_not_open" };
+    try {
+      const ctx = await entry.view.webContents.executeJavaScript(
+        "(typeof window.__yyhGetStudioContext === 'function') ? window.__yyhGetStudioContext() : null",
+        true
+      );
+      if (ctx && typeof ctx === "object") {
+        return {
+          ok: true,
+          url: String(entry.url || "").replace(/\/+$/, ""),
+          port: entry.port,
+          context: {
+            studio: String(ctx.studio || studioKey),
+            route: String(ctx.route || ""),
+            project_mode: String(ctx.project_mode || ""),
+            project_id: String(ctx.project_id || ""),
+            project_name: String(ctx.project_name || ""),
+            project_kind: String(ctx.project_kind || ""),
+            revision: String(ctx.revision || ""),
+            is_example: Boolean(ctx.is_example),
+            lang: String(ctx.lang || resolveLang()),
+            agent_mode: String(ctx.agent_mode || "local"),
+            goal: String(ctx.goal || ""),
+            preserve: String(ctx.preserve || ""),
+            mechanics: Array.isArray(ctx.mechanics) ? ctx.mechanics : [],
+            source_reference: ctx.source_reference && typeof ctx.source_reference === "object" ? ctx.source_reference : null,
+            target_locked: Boolean(ctx.target_locked),
+            target_confirmed: Boolean(ctx.target_confirmed),
+            target_aspect: String(ctx.target_aspect || ""),
+            previous_round: ctx.previous_round && typeof ctx.previous_round === "object" ? ctx.previous_round : null,
+            selection: ctx.selection && typeof ctx.selection === "object" ? ctx.selection : {},
+            studio_url: String(ctx.studio_url || entry.url || "").replace(/\/+$/, ""),
+          },
+        };
+      }
+      return { ok: false, url: String(entry.url || "").replace(/\/+$/, ""), port: entry.port, context: null, error: "context_hook_missing" };
+    } catch (_) {
+      return { ok: false, url: String(entry.url || "").replace(/\/+$/, ""), port: entry.port, context: null, error: "context_read_failed" };
+    }
+  });
+
+  // Delegate Launcher's topbar Copy Prompt directly to the active Studio's unified copy pipeline (E02!)
+  ipcMain.handle("studio:copy-prompt", async (_ev, studioKey) => {
+    const entry = studioViews.get(studioKey);
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return { ok: false, error: "studio_view_not_open" };
+    }
+    try {
+      const res = await entry.view.webContents.executeJavaScript(
+        "(typeof window.__yyhCopyActiveTask === 'function') ? window.__yyhCopyActiveTask({ source: 'launcher' }) : { ok: false, error: 'copy_hook_missing' }",
+        true
+      );
+      if (res && typeof res === "object") {
+        return { ...res, studio_url: String(entry.url || "").replace(/\/+$/, ""), port: entry.port };
+      }
+      return { ok: false, error: "invalid_copy_result" };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err || "copy_delegate_failed") };
+    }
+  });
+
   ipcMain.handle("studio:close", async (_ev, studioKey) => {
     const entry = studioViews.get(studioKey);
     if (entry) {
@@ -763,6 +958,7 @@ function registerIpcHandlers() {
     try {
       await apiPost("/api/v1/studios/stop", { studio: studioKey });
     } catch (_) {}
+    broadcastHostServicesToStudioViews().catch(() => {});
     return { ok: true };
   });
 }
@@ -791,15 +987,20 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
+      if (process.env.YYH_TEST_HIDDEN !== "1" && !mainWindow.isVisible()) {
+        mainWindow.show();
+      }
       mainWindow.focus();
     }
   });
 
   app.whenReady().then(async () => {
     try {
-      syncRootAndExistingDesktopShortcuts();
+      if (!allowMultiInstance && process.env.YYH_SKIP_SHORTCUTS !== "1") {
+        syncRootAndExistingDesktopShortcuts();
+      }
       await startPythonBackend();
       registerIpcHandlers();
       createMainWindow();
@@ -822,7 +1023,7 @@ if (!gotLock) {
   });
 
   app.on("activate", () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow && !mainWindow.isDestroyed() && process.env.YYH_TEST_HIDDEN !== "1") {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();

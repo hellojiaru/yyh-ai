@@ -526,7 +526,8 @@
               </div>
               <div id="verifyResultBox" class="verify-box hidden mt-8">
                 <div id="verifyMetrics" class="muted-xs mono"></div>
-                <img id="verifyShotImg" class="verify-shot mt-6" alt="OpenGL 3.3 实机验收截图" />
+                <div id="verifyBreakdown" class="mt-6"></div>
+                <img id="verifyShotImg" class="verify-shot mt-6 hidden" alt="OpenGL 3.3 实机验收截图" />
               </div>
             </div>
 
@@ -620,9 +621,23 @@
       <div class="modal-body">
         <p class="muted-xs" style="margin:0 0 8px">复制下方提示词发给你的 AI Agent（Codex / Claude Code / Antigravity / Cursor 等），可在末尾补充你的舞台主题、天气与机关想法。</p>
         <div class="apm-tabs" id="stagePromptModalTabs">
-          <button type="button" class="btn btn-xs btn-ghost active" data-mp="new_stage">🏯 原创舞台全流程</button>
+          <button type="button" class="btn btn-xs btn-ghost active" data-mp="new_stage">🏯 原创/精修舞台</button>
           <button type="button" class="btn btn-xs btn-ghost" data-mp="remix_stage">♻️ 导入二次魔改</button>
           <button type="button" class="btn btn-xs btn-ghost" data-mp="section" id="btnModalPresetSection">🎯 当前板块：舞台画布</button>
+        </div>
+        <div class="form-grid-2" style="margin:8px 0">
+          <div>
+            <label class="block-lbl">协作方式</label>
+            <select id="stPromptAgentMode" class="select-ctrl full-w">
+              <option value="local">🤖 本地 Agent（直连地图工坊）</option>
+              <option value="local_no_image">🎨 本地 Agent 无生图（人机接力）</option>
+              <option value="web_chat">💬 纯网页聊天 AI（纯界面操作清单）</option>
+            </select>
+          </div>
+          <div>
+            <label class="block-lbl">这一轮想改什么（最高优先级）</label>
+            <input id="stPromptGoal" class="input-ctrl full-w" placeholder="例如：改成雨夜车站，不要改变对战规则" />
+          </div>
         </div>
         <textarea id="txtAgentPromptModal" class="code-area" rows="14" style="width:100%;font-size:12px;line-height:1.5"></textarea>
       </div>

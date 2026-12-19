@@ -43,6 +43,16 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import play_vs_ai as pva  # noqa: E402
 import netplay_client as npc  # noqa: E402
+
+# Optional test/sandbox environment overrides (never touches real workspace settings/mods when set)
+if os.environ.get("YYH_USER_SETTINGS_PATH", "").strip():
+    pva.SETTINGS_PATH = Path(os.environ["YYH_USER_SETTINGS_PATH"].strip())
+if os.environ.get("YYH_CHAR_MODS_DIR", "").strip():
+    pva.CHAR_MODS_DIR = Path(os.environ["YYH_CHAR_MODS_DIR"].strip())
+if os.environ.get("YYH_HD_PACKS_DIR", "").strip():
+    pva.HD_PACKS_DIR = Path(os.environ["YYH_HD_PACKS_DIR"].strip())
+if os.environ.get("YYH_STAGE_MODS_DIR", "").strip():
+    pva.STAGE_MODS_DIR = Path(os.environ["YYH_STAGE_MODS_DIR"].strip())
 import vanilla_rom_assets as vra  # noqa: E402
 from launcher_help import _build_help_sections  # noqa: E402
 from multi_ai_runtime import MultiSeatAIRuntime, resolve_brain_ckpt_and_params  # noqa: E402
@@ -365,11 +375,17 @@ class UnifiedLauncherController:
         if not isinstance(hd_order, list):
             hd_order = [p["id"] for p in pva.scan_hd_packs()]
 
+        raw_preset = str(raw.get("preset") or "v35_release")
+        if raw_preset in pva.PRESET_ALIASES:
+            raw_preset = pva.PRESET_ALIASES[raw_preset]
+        if raw_preset not in pva.PRESET_MAP:
+            raw_preset = "v35_release"
+
         return {
             "lang": lang,
             "rom_path": str(raw.get("rom_path") or ""),
             "mode": mode,
-            "preset": str(raw.get("preset") or "v22_pro"),
+            "preset": raw_preset,
             "single_lane": bool(raw.get("single_lane", False)),
             "roster_by_mode": roster_by_mode,
             "key_scheme": "custom",
@@ -562,6 +578,16 @@ class UnifiedLauncherController:
             return {str(i): {"connected": False, "kind": "", "name": "", "pressed": []} for i in range(4)}
 
     def get_mods_payload(self) -> dict[str, Any]:
+        # Re-sync mod enable/order keys from disk user_settings.json so Studio installs are reflected immediately!
+        try:
+            disk_cfg = pva.load_user_settings()
+            if isinstance(disk_cfg, dict):
+                with self.lock:
+                    for k in ("enabled_hd_packs", "hd_pack_order", "disabled_char_mods", "disabled_stage_mods", "active_char_mod", "stage"):
+                        if k in disk_cfg:
+                            self.settings[k] = disk_cfg[k]
+        except Exception:
+            pass
         packs = pva.scan_hd_packs()
         order = list(self.settings.get("hd_pack_order") or [])
         order_idx = {pid: i for i, pid in enumerate(order)}
@@ -1105,16 +1131,28 @@ class UnifiedLauncherController:
             existing = self.studios.get(studio_key)
             if existing is not None:
                 return {"ok": True, "studio": studio_key, "port": existing["port"], "url": existing["url"]}
+            # Optional isolated port overrides (e.g. non-default port testing / parallel sandboxes)
+            port_env_map = {
+                "character": ("YYH_CHAR_STUDIO_PORT", 19940),
+                "hd": ("YYH_HD_STUDIO_PORT", 19960),
+                "stage": ("YYH_STAGE_STUDIO_PORT", 19970),
+            }
+            env_name, def_port = port_env_map[studio_key]
+            raw_port = os.environ.get(env_name, "").strip()
+            try:
+                bind_port = int(raw_port) if raw_port != "" else def_port
+            except ValueError:
+                bind_port = def_port
             try:
                 if studio_key == "character":
                     import character_studio.server as cs
-                    srv = cs.start_server(host="127.0.0.1", port=19940)
+                    srv = cs.start_server(host="127.0.0.1", port=bind_port)
                 elif studio_key == "hd":
                     import hd_studio.server as hs
-                    srv = hs.start_server(host="127.0.0.1", port=19960)
+                    srv = hs.start_server(host="127.0.0.1", port=bind_port)
                 else:
                     import stage_studio.server as ss
-                    srv = ss.start_server(host="127.0.0.1", port=19970)
+                    srv = ss.start_server(host="127.0.0.1", port=bind_port)
                 port = int(srv.server_address[1])
                 url = f"http://127.0.0.1:{port}/"
                 th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.4}, daemon=True)
@@ -1123,6 +1161,18 @@ class UnifiedLauncherController:
                 return {"ok": True, "studio": studio_key, "port": port, "url": url}
             except Exception as exc:
                 return {"ok": False, "error": self._tr(f"启动工坊失败: {exc}", f"Failed to start Studio: {exc}")}
+
+    def get_studios_status(self) -> dict[str, Any]:
+        with self.studio_lock:
+            out: dict[str, Any] = {}
+            for k in ("character", "hd", "stage"):
+                st = self.studios.get(k)
+                out[k] = {
+                    "running": st is not None,
+                    "port": int(st["port"]) if st else None,
+                    "url": str(st["url"]).rstrip("/") if st else "",
+                }
+            return out
 
     def stop_studio(self, studio_key: str) -> dict[str, Any]:
         with self.studio_lock:
@@ -3423,6 +3473,10 @@ def make_handler(ctrl: UnifiedLauncherController, srv_holder: dict[str, Any]):
 
                 if path == "/api/v1/bootstrap":
                     self._send_json({"ok": True, **ctrl.get_bootstrap_payload()})
+                    return
+
+                if path == "/api/v1/studios/status":
+                    self._send_json({"ok": True, "studios": ctrl.get_studios_status()})
                     return
 
                 if path == "/api/v1/status":

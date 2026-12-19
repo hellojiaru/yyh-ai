@@ -41,4 +41,12 @@ contextBridge.exposeInMainWorld("yyhDesktop", {
   zoomStudio: (studioKey, action) => ipcRenderer.invoke("studio:zoom", studioKey, action),
   openStudioExternal: (studioKey) => ipcRenderer.invoke("studio:open-external", studioKey),
   toggleStudioDevTools: (studioKey) => ipcRenderer.invoke("studio:devtools", studioKey),
+  getStudioContext: (studioKey) => ipcRenderer.invoke("studio:get-context", studioKey),
+  copyStudioPrompt: (studioKey) => ipcRenderer.invoke("studio:copy-prompt", studioKey),
+  getStudioServices: () => ipcRenderer.invoke("studio:get-services"),
+  onStudioSwitchTab: (cb) => {
+    const fn = (_ev, payload) => cb(payload);
+    ipcRenderer.on("studio:switch-tab", fn);
+    return () => ipcRenderer.removeListener("studio:switch-tab", fn);
+  },
 });

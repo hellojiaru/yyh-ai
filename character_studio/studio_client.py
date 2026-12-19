@@ -29,6 +29,7 @@ from contextlib import contextmanager
 import json
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Iterator
@@ -55,7 +56,7 @@ class StudioClient:
                 probe = cls(preferred_url, timeout=2.5)
                 meta = probe.meta()
                 caps = set(meta.get("capabilities") or meta.get("features") or [])
-                if "video_recorder_v2.0" in caps:
+                if "honest_acceptance_v2.2" in caps:
                     yield cls(preferred_url, timeout=timeout)
                     return
             except Exception:
@@ -187,8 +188,19 @@ class StudioClient:
         if p4 is not None: payload["p4"] = p4
         return self._req("PUT", f"/api/v1/projects/{pid}/palettes", payload)
 
-    def import_portrait(self, pid: str, file_path: str | Path) -> dict[str, Any]:
-        return self._req("POST", f"/api/v1/projects/{pid}/portrait", {"file_path": str(file_path)})
+    def import_portrait(
+        self,
+        pid: str,
+        file_path: str | Path,
+        *,
+        exclude_hud_slots: bool = True,
+        add_treasure_border: bool = False,
+    ) -> dict[str, Any]:
+        return self._req("POST", f"/api/v1/projects/{pid}/portrait", {
+            "file_path": str(file_path),
+            "exclude_hud_slots": exclude_hud_slots,
+            "add_treasure_border": add_treasure_border,
+        })
 
     def generate_kanji(self, pid: str, text: str) -> dict[str, Any]:
         return self._req("POST", f"/api/v1/projects/{pid}/kanji", {"text": text})
@@ -209,8 +221,12 @@ class StudioClient:
         auto_fit: bool = True,
         bind_slots: list[int] | None = None,
         preset: str = "standard",
+        fixed_scale: float | None = None,
+        exclude_hud_slots: bool | None = None,
+        sel_out: bool | None = None,
+        despeckle: bool | None = None,
     ) -> dict[str, Any]:
-        return self._req("POST", f"/api/v1/projects/{pid}/frames/import", {
+        payload: dict[str, Any] = {
             "name": name,
             "file_path": str(file_path),
             "mode": mode,
@@ -219,7 +235,16 @@ class StudioClient:
             "auto_fit": auto_fit,
             "bind_slots": bind_slots or [],
             "preset": preset,
-        })
+        }
+        if fixed_scale is not None:
+            payload["fixed_scale"] = fixed_scale
+        if exclude_hud_slots is not None:
+            payload["exclude_hud_slots"] = exclude_hud_slots
+        if sel_out is not None:
+            payload["sel_out"] = sel_out
+        if despeckle is not None:
+            payload["despeckle"] = despeckle
+        return self._req("POST", f"/api/v1/projects/{pid}/frames/import", payload)
 
     def batch_import_frames(self, pid: str, frames: list[dict[str, Any]]) -> dict[str, Any]:
         return self._req("POST", f"/api/v1/projects/{pid}/frames/batch-import", {"frames": frames})
@@ -233,12 +258,18 @@ class StudioClient:
         names: list[str],
         *,
         mode: str = "ground",
+        modes: list[str] | None = None,
         target_height: int = 68,
         strip_greenscreen: bool = False,
         auto_fit: bool = True,
         preset: str = "standard",
+        edge_inset: int | None = None,
+        lock_scale: bool | None = None,
+        ref_cell_index: int = 0,
+        fixed_scale: float | None = None,
+        exclude_hud_slots: bool | None = None,
     ) -> dict[str, Any]:
-        return self._req("POST", f"/api/v1/projects/{pid}/frames/import-sheet", {
+        payload: dict[str, Any] = {
             "file_path": str(file_path),
             "cols": cols,
             "rows": rows,
@@ -248,7 +279,19 @@ class StudioClient:
             "strip_greenscreen": strip_greenscreen,
             "auto_fit": auto_fit,
             "preset": preset,
-        })
+            "ref_cell_index": ref_cell_index,
+        }
+        if modes is not None:
+            payload["modes"] = modes
+        if edge_inset is not None:
+            payload["edge_inset"] = edge_inset
+        if lock_scale is not None:
+            payload["lock_scale"] = lock_scale
+        if fixed_scale is not None:
+            payload["fixed_scale"] = fixed_scale
+        if exclude_hud_slots is not None:
+            payload["exclude_hud_slots"] = exclude_hud_slots
+        return self._req("POST", f"/api/v1/projects/{pid}/frames/import-sheet", payload)
 
     def bind_slots(self, pid: str, slot_to_frame: dict[int | str, str]) -> dict[str, Any]:
         return self._req("PUT", f"/api/v1/projects/{pid}/slots", {"slot_to_frame": {str(k): v for k, v in slot_to_frame.items()}})
@@ -343,8 +386,29 @@ class StudioClient:
     def list_hitboxes(self, pid: str) -> list[dict[str, Any]]:
         return self._req("GET", f"/api/v1/projects/{pid}/hitboxes")["hitboxes"]
 
+    def get_hitbox_info(self, pid: str, hb_id: int) -> dict[str, Any]:
+        """Get a hitbox record along with all referencing animations (`anims`, `references`, `is_shared`, `can_isolate`)."""
+        return self._req("GET", f"/api/v1/projects/{pid}/hitboxes/{hb_id}")
+
     def get_hitbox(self, pid: str, hb_id: int) -> dict[str, Any]:
-        return self._req("GET", f"/api/v1/projects/{pid}/hitboxes/{hb_id}")["hitbox"]
+        return self.get_hitbox_info(pid, hb_id)["hitbox"]
+
+    def isolate_hitbox(
+        self,
+        pid: str,
+        hb_id: int,
+        anim_id: int,
+        *,
+        keyframe_indices: list[int] | None = None,
+        base_revision: str | None = None,
+    ) -> dict[str, Any]:
+        """Allocate an isolated hitbox slot cloned from `hb_id` exclusively for `anim_id` (B01 CoW)."""
+        payload: dict[str, Any] = {"anim_id": int(anim_id)}
+        if keyframe_indices is not None:
+            payload["keyframe_indices"] = [int(i) for i in keyframe_indices]
+        if base_revision:
+            payload["base_revision"] = base_revision
+        return self._req("POST", f"/api/v1/projects/{pid}/hitboxes/{hb_id}/isolate", payload)
 
     def update_hitbox(
         self,
@@ -352,13 +416,23 @@ class StudioClient:
         hb_id: int,
         data: dict[str, Any] | None = None,
         /,
+        target_anim_id: int | None = None,
+        allow_shared_edit: bool = False,
+        base_revision: str | None = None,
         **fields: Any,
     ) -> dict[str, Any]:
-        """Update a single Treasure hitbox slot (0..180). Accepts EITHER a positional dict OR keyword arguments."""
+        """Update a Treasure hitbox slot. On shared slots, pass `target_anim_id` to auto-isolate exclusively for that move,
+        or `allow_shared_edit=True` to explicitly confirm linked multi-move modification (B01)."""
         payload: dict[str, Any] = {}
         if isinstance(data, dict):
             payload.update(data)
         payload.update(fields)
+        if target_anim_id is not None:
+            payload["target_anim_id"] = int(target_anim_id)
+        if allow_shared_edit:
+            payload["allow_shared_edit"] = True
+        if base_revision:
+            payload["base_revision"] = base_revision
         return self._req("PUT", f"/api/v1/projects/{pid}/hitboxes/{hb_id}", payload)
 
     def autofit_hitboxes(
@@ -577,14 +651,108 @@ class StudioClient:
         """Backward-compatible alias for `verify_mod()` (ZERO modified ROMs written to disk!)."""
         return self.verify_mod(pid, base_rom=base_rom)
 
-    def install_mod_to_launcher(self, pid: str, activate: bool = True) -> dict[str, Any]:
+    def install_mod_to_launcher(self, pid: str, activate: bool = False) -> dict[str, Any]:
         return self._req("POST", f"/api/v1/projects/{pid}/install-mod", {"activate": activate})
+
+    def export_and_install(self, pid: str, activate: bool = False) -> dict[str, Any]:
+        """Export `.yyhchar` to `build/{pid}.yyhchar` AND install the exact same bytes into Launcher `char_mods/`."""
+        return self._req("POST", f"/api/v1/projects/{pid}/export-and-install", {"activate": activate})
+
+    def create_snapshot(self, pid: str, label: str = "手动快照", note: str = "") -> dict[str, Any]:
+        res = self._req("POST", f"/api/v1/projects/{pid}/snapshots", {"label": label, "note": note})
+        snap = res.get("snapshot") if isinstance(res.get("snapshot"), dict) else {}
+        return {**res, **snap}
+
+    def list_snapshots(self, pid: str) -> list[dict[str, Any]]:
+        return self._req("GET", f"/api/v1/projects/{pid}/snapshots")["snapshots"]
+
+    def restore_snapshot(self, pid: str, snapshot_id: str) -> dict[str, Any]:
+        return self._req("POST", f"/api/v1/projects/{pid}/snapshots/{snapshot_id}/restore", {})
+
+    def get_review(self, pid: str) -> dict[str, Any]:
+        return self._req("GET", f"/api/v1/projects/{pid}/review")["review"]
+
+    def update_review(self, pid: str, **patch: Any) -> dict[str, Any]:
+        return self._req("PATCH", f"/api/v1/projects/{pid}/review", patch)
+
+    def submit_feedback(self, pid: str, **payload: Any) -> dict[str, Any]:
+        return self._req("POST", f"/api/v1/projects/{pid}/review/feedback", payload)
+
+    def submit_agent_result(self, pid: str, **payload: Any) -> dict[str, Any]:
+        return self._req("POST", f"/api/v1/projects/{pid}/agent-result", payload)
+
+    def compare_animation(self, pid: str, anim_id: int, snapshot_id: str | None = None) -> dict[str, Any]:
+        qs = f"?snapshot_id={urllib.parse.quote(str(snapshot_id))}" if snapshot_id else ""
+        return self._req("GET", f"/api/v1/projects/{pid}/animations/{int(anim_id)}/compare{qs}")
+
+    def build_task(self, **payload: Any) -> dict[str, Any]:
+        return self._req("POST", "/api/v1/task/build", payload)
+
+    def auto_acceptance(
+        self,
+        pid: str,
+        *,
+        opponent_slot: int | None = None,
+        opponent_mod_id: str | None = None,
+        base_rom: str | None = None,
+        timeout_sec: int = 160,
+        run_emulator: bool = True,
+        scope: str | None = None,
+        focus_anim_id: int | None = None,
+        backend: str = "auto",
+        acceptance_intent: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """One-call honest acceptance gate: technical + content integrity + scenario runner."""
+        body: dict[str, Any] = {
+            "timeout_sec": timeout_sec,
+            "run_emulator": run_emulator,
+            "backend": backend,
+        }
+        if opponent_slot is not None:
+            body["opponent_slot"] = opponent_slot
+        if opponent_mod_id:
+            body["opponent_mod_id"] = opponent_mod_id
+        if base_rom:
+            body["base_rom"] = base_rom
+        if scope:
+            body["scope"] = scope
+        if focus_anim_id is not None:
+            body["focus_anim_id"] = int(focus_anim_id)
+        if isinstance(acceptance_intent, dict) and acceptance_intent:
+            body["acceptance_intent"] = acceptance_intent
+        return self._req("POST", f"/api/v1/projects/{pid}/auto-acceptance", body)
 
     def smoke_test(self, pid: str, frames: int = 95, base_rom: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {"frames": frames}
         if base_rom:
             payload["base_rom"] = base_rom
         return self._req("POST", f"/api/v1/projects/{pid}/smoke-test", payload)
+
+    def run_native_test(
+        self,
+        pid: str,
+        *,
+        scenarios: list[dict[str, Any]] | None = None,
+        opponent_slot: int | None = None,
+        opponent_mod_id: str | None = None,
+        screenshot_dir: str | Path | None = None,
+        stage_id: int = 6,
+        base_rom: str | None = None,
+        timeout_sec: int = 120,
+    ) -> dict[str, Any]:
+        """Run combat scenarios purely in RAM via windowless `native_libretro` (ZERO ROM modified, ZERO windows!)."""
+        payload: dict[str, Any] = {"timeout_sec": int(timeout_sec), "stage_id": int(stage_id)}
+        if scenarios is not None:
+            payload["scenarios"] = scenarios
+        if opponent_slot is not None:
+            payload["opponent_slot"] = int(opponent_slot)
+        if opponent_mod_id:
+            payload["opponent_mod_id"] = str(opponent_mod_id)
+        if screenshot_dir is not None:
+            payload["screenshot_dir"] = str(screenshot_dir)
+        if base_rom:
+            payload["base_rom"] = str(base_rom)
+        return self._req("POST", f"/api/v1/projects/{pid}/native-test", payload)
 
     def run_bizhawk_test(
         self,
@@ -597,24 +765,10 @@ class StudioClient:
         base_rom: str | None = None,
         timeout_sec: int = 120,
     ) -> dict[str, Any]:
-        """Run 1..12 snapshot-isolated combat scenarios on real headless BizHawk (in-RAM `.yyhpatch`, ZERO ROM modified!)
-        with full 68000 RAM telemetry, Dual-Mod P2 support (`opponent_mod_id`), state/anim frame histograms,
-        scanline saturation estimates, sub-object separation, reflection checks & PNG screenshots.
-
-        Pass `scenarios=None` to auto-generate scenarios covering all enabled skills + native preservation!
-        """
-        payload: dict[str, Any] = {"timeout_sec": int(timeout_sec)}
-        if scenarios is not None:
-            payload["scenarios"] = scenarios
-        if opponent_slot is not None:
-            payload["opponent_slot"] = int(opponent_slot)
-        if opponent_mod_id:
-            payload["opponent_mod_id"] = str(opponent_mod_id)
-        if screenshot_dir is not None:
-            payload["screenshot_dir"] = str(screenshot_dir)
-        if base_rom:
-            payload["base_rom"] = str(base_rom)
-        return self._req("POST", f"/api/v1/projects/{pid}/bizhawk-test", payload)
+        """[RETIRED] BizHawk is permanently disabled; use `run_native_test()` or `auto_acceptance()` instead."""
+        raise RuntimeError(
+            "BizHawk 已彻底停用，请改用纯内存无窗口原生核 `run_native_test()` 或 `auto_acceptance()`。"
+        )
 
     def record_showcase_video(
         self,

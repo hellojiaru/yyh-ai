@@ -63,10 +63,11 @@ PREFERRED_BORROW_SLOTS = (3, 10, 4, 1, 5, 0, 2, 6, 7, 8, 9)
 VANILLA_SLOT_NAMES_ZH = (
     "幻海", "藏马", "桑原", "幽助", "飞影", "仙水", "阵", "树", "户愚吕兄", "酎", "户愚吕弟"
 )
-NEURAL_AI_BRAINS = {"v22_master", "v22_pro", "v22_veteran", "v22_casual", "v50_crowd", "agile"}
+NEURAL_AI_BRAINS = {"v35_release", "v22_master", "v22_pro", "v22_veteran", "v22_casual", "v50_crowd", "agile"}
 ROM_CPU_BRAINS = {"rom_super": 6, "rom_hard": 4, "rom_normal": 2, "rom_easy": 0}
 ALL_AI_BRAINS = NEURAL_AI_BRAINS | set(ROM_CPU_BRAINS.keys())
 AI_BRAIN_LABELS_ZH = {
+    "v35_release": "AI · V3.5 巅峰冠军",
     "v22_master": "AI · V3.0S 宗师",
     "v22_pro": "AI · V3.0A 高手",
     "v22_veteran": "AI · V3.0B 进阶",
